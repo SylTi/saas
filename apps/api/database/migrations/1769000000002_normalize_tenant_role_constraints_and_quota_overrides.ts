@@ -86,38 +86,6 @@ export default class extends BaseSchema {
       END;
       $$;
     `)
-
-    await this.db.rawQuery(`
-      DO $$
-      DECLARE
-        constraint_name text;
-      BEGIN
-        IF to_regclass('public.tenant_sso_configs') IS NOT NULL THEN
-          FOR constraint_name IN
-            SELECT con.conname
-            FROM pg_constraint con
-            JOIN pg_class rel ON rel.oid = con.conrelid
-            JOIN pg_namespace nsp ON nsp.oid = rel.relnamespace
-            JOIN pg_attribute att ON att.attrelid = rel.oid
-            WHERE nsp.nspname = 'public'
-              AND rel.relname = 'tenant_sso_configs'
-              AND con.contype = 'c'
-              AND att.attnum = ANY (con.conkey)
-              AND att.attname = 'default_role'
-          LOOP
-            EXECUTE format(
-              'ALTER TABLE public.tenant_sso_configs DROP CONSTRAINT IF EXISTS %I',
-              constraint_name
-            );
-          END LOOP;
-
-          ALTER TABLE public.tenant_sso_configs
-          ADD CONSTRAINT tenant_sso_configs_default_role_check
-          CHECK (default_role IN ('owner', 'admin', 'member', 'viewer'));
-        END IF;
-      END;
-      $$;
-    `)
   }
 
   async down(): Promise<void> {

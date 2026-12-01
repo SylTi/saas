@@ -34,16 +34,6 @@ export default class extends BaseSchema {
         ADD CONSTRAINT tenant_invitations_role_check
         CHECK (role IN ('admin', 'member', 'viewer'));
       `)
-
-      await db.rawQuery(`
-        ALTER TABLE tenant_sso_configs
-        DROP CONSTRAINT IF EXISTS tenant_sso_configs_default_role_check;
-      `)
-      await db.rawQuery(`
-        ALTER TABLE tenant_sso_configs
-        ADD CONSTRAINT tenant_sso_configs_default_role_check
-        CHECK (default_role IN ('owner', 'admin', 'member', 'viewer'));
-      `)
     })
   }
 
@@ -71,16 +61,6 @@ export default class extends BaseSchema {
         ALTER TABLE tenant_invitations
         ADD CONSTRAINT tenant_invitations_role_check
         CHECK (role IN ('admin', 'member'));
-      `)
-
-      await db.rawQuery(`
-        ALTER TABLE tenant_sso_configs
-        DROP CONSTRAINT IF EXISTS tenant_sso_configs_default_role_check;
-      `)
-      await db.rawQuery(`
-        ALTER TABLE tenant_sso_configs
-        ADD CONSTRAINT tenant_sso_configs_default_role_check
-        CHECK (default_role IN ('owner', 'admin', 'member'));
       `)
     })
   }
