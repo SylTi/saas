@@ -33,6 +33,7 @@ export interface CreateUserDTO {
   email: string;
   password: string;
   fullName?: string;
+  invitationToken?: string;
 }
 
 export interface UpdateUserDTO {

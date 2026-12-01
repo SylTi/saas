@@ -1,0 +1,262 @@
+openapi: 3.1.1
+info:
+  title: SaaS public starter API
+  version: '1'
+  description: Session, workspace, onboarding, billing portal, and Notes entry points.
+servers:
+  - url: http://localhost:3333/api/v1
+    description: Local API
+security:
+  - session: []
+paths:
+  /auth/register:
+    post:
+      operationId: registerAccount
+      summary: Register an account
+      description: An invitation token can select the invited workspace if the pending invitation matches the registration email.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string, format: email }
+                password: { type: string, format: password }
+                fullName: { type: string }
+                invitationToken: { type: string }
+      responses:
+        '201':
+          description: Acknowledgement. The response includes workspace details when the account joined through an invitation.
+        '400':
+          description: The invitation could not be used.
+        '422':
+          description: Invalid registration fields.
+        '429':
+          description: Registration rate limit reached.
+  /auth/login:
+    post:
+      operationId: signIn
+      summary: Sign in with email and password
+      description: Keep the session cookies. If the response contains data.requiresMfa, repeat login with mfaCode.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string, format: email }
+                password: { type: string, format: password }
+                mfaCode: { type: string }
+      responses:
+        '200':
+          description: Session established with user data, or an MFA challenge that requires a second login request.
+        '401':
+          description: Invalid credentials or MFA code.
+        '422':
+          description: Invalid login fields.
+        '429':
+          description: Login rate limit reached.
+  /auth/verify-email/{token}:
+    get:
+      operationId: verifyEmail
+      summary: Redeem an email verification token
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/TokenPath'
+      responses:
+        '200':
+          description: The email address is verified.
+        '400':
+          description: The token could not be redeemed.
+  /invitations/{token}:
+    get:
+      operationId: getWorkspaceInvitation
+      summary: Read a pending workspace invitation
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/TokenPath'
+      responses:
+        '200':
+          description: Invitation details under data.
+        '400':
+          description: The invitation is expired or has already been resolved.
+        '404':
+          description: The invitation was not found.
+  /invitations/{token}/accept:
+    post:
+      operationId: acceptWorkspaceInvitation
+      summary: Accept a workspace invitation
+      parameters:
+        - $ref: '#/components/parameters/TokenPath'
+      responses:
+        '200':
+          description: The authenticated user joined and selected the workspace.
+        '400':
+          description: The invitation could not be accepted.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: The user's email does not match the invitation.
+        '404':
+          description: The invitation was not found.
+  /auth/me:
+    get:
+      operationId: getCurrentUser
+      summary: Read the signed-in user and the selected workspace
+      responses:
+        '200':
+          description: User data including currentTenantId.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /tenants:
+    get:
+      operationId: listWorkspaces
+      summary: List the current user's workspaces
+      responses:
+        '200':
+          description: Workspaces with membership roles and the current-workspace flag.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+  /tenants/{id}/switch:
+    post:
+      operationId: switchWorkspace
+      summary: Select a workspace
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: integer, minimum: 1 }
+      responses:
+        '200':
+          description: Workspace selected.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: The signed-in user does not belong to the workspace.
+  /billing/tiers:
+    get:
+      operationId: listBillingTiers
+      summary: List plans and prices
+      security: []
+      responses:
+        '200':
+          description: Active tiers and prices for the configured payment provider.
+  /billing/subscription:
+    get:
+      operationId: getBillingSubscription
+      summary: Read the current subscription and billing permissions
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+        - name: tenantId
+          in: query
+          required: true
+          description: Must match the selected workspace in the request.
+          schema: { type: integer, minimum: 1 }
+      responses:
+        '200':
+          description: Billing state under data.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [subscription, canManage, hasPaymentMethod]
+                    properties:
+                      subscription: { type: ['object', 'null'] }
+                      canManage: { type: boolean }
+                      hasPaymentMethod: { type: boolean }
+        '400':
+          description: Missing workspace context or mismatch with tenantId.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: The user lacks workspace membership or billing access.
+  /billing/portal:
+    post:
+      operationId: createBillingPortal
+      summary: Open the provider's billing portal
+      description: Requires billing-management permission and a provider customer for this workspace. Request a fresh URL for payment history, receipts, or payment recovery.
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [tenantId]
+              properties:
+                tenantId:
+                  type: integer
+                  minimum: 1
+                  description: Must match the selected workspace in the request.
+                returnUrl:
+                  type: string
+                  format: uri
+                  description: Optional URL on the configured frontend origin.
+      responses:
+        '200':
+          description: Provider portal created.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [url]
+                    properties:
+                      url: { type: string, format: uri }
+        '400':
+          description: Invalid workspace context or portal unavailable.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: The user lacks workspace membership or billing-management permission.
+  /apps/notes/notes:
+    get:
+      operationId: listNotes
+      summary: List notes in the workspace
+      description: Requires the enabled Notes plugin and its note-read ability.
+      parameters:
+        - $ref: '#/components/parameters/TenantHeader'
+      responses:
+        '200':
+          description: Workspace notes under data.
+        '400':
+          description: Missing workspace context.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: Workspace, plugin, or Notes access denied.
+components:
+  securitySchemes:
+    session:
+      type: apiKey
+      in: cookie
+      name: adonis-session
+      description: Send the cookies issued by login, including any companion cookie from the session driver.
+  parameters:
+    TokenPath:
+      name: token
+      in: path
+      required: true
+      schema: { type: string }
+    TenantHeader:
+      name: X-Tenant-ID
+      in: header
+      description: Workspace ID. A browser can use its tenant_id cookie in place of this header.
+      schema: { type: integer, minimum: 1 }
+  responses:
+    Unauthorized:
+      description: A valid authenticated session is required.

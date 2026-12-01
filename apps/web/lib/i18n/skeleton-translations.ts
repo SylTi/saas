@@ -693,6 +693,9 @@ export const SKELETON_TRANSLATIONS: PluginTranslations = {
     'billing.upToTeamMembers': 'Up to {count} team members',
     'billing.freeForever': 'Free Forever',
     'billing.upgradeToTier': 'Upgrade to {tier}',
+    'billing.openPortal': 'Open billing portal',
+    'billing.portalHistoryDescription':
+      'View payment history and receipts, update your payment method, or resolve outstanding payments with your provider.',
     'billing.portalOpenError': 'Failed to open billing portal',
     'billing.cancelSubscriptionError': 'Failed to cancel subscription',
     'billing.subscription': 'Subscription',
@@ -701,7 +704,6 @@ export const SKELETON_TRANSLATIONS: PluginTranslations = {
     'billing.accessUntil': 'Access until: ',
     'billing.renewsOn': 'Renews on: ',
     'billing.managedVia': 'Managed via {provider}',
-    'billing.manageBilling': 'Manage Billing',
     'billing.cancelling': 'Cancelling...',
     'billing.cancelSubscription': 'Cancel Subscription',
     'billing.cancelSubscriptionTitle': 'Cancel Subscription?',
@@ -805,6 +807,9 @@ export const SKELETON_TRANSLATIONS: PluginTranslations = {
       "You don't have permission to access this plugin. Contact your administrator if you believe this is an error.",
   },
   fr: {
+    'billing.openPortal': 'Ouvrir le portail de facturation',
+    'billing.portalHistoryDescription':
+      'Consultez vos paiements et reçus, mettez à jour votre moyen de paiement ou régularisez un paiement auprès de votre prestataire.',
     'header.dashboard': 'Tableau de bord',
     'header.admin': 'Admin',
     'header.signIn': 'Connexion',

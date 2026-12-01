@@ -7,6 +7,7 @@ import type {
   UserDTO,
   LoginDTO,
   CreateUserDTO,
+  RegisterResponseDTO,
   MfaSetupDTO,
   MfaStatusDTO,
   LoginHistoryDTO,
@@ -18,9 +19,9 @@ export const authApi = {
   /**
    * Register a new user
    */
-  async register(data: CreateUserDTO): Promise<UserDTO> {
-    const response = await api.post<UserDTO>("/api/v1/auth/register", data);
-    return response.data!;
+  async register(data: CreateUserDTO): Promise<RegisterResponseDTO | undefined> {
+    const response = await api.post<RegisterResponseDTO>("/api/v1/auth/register", data);
+    return response.data;
   },
 
   /**

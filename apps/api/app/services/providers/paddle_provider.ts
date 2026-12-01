@@ -123,30 +123,12 @@ export default class PaddleProvider implements PaymentProvider {
       return { url: returnUrl }
     }
 
-    // Find active subscription for the tenant
-    const subscription = await Subscription.query()
-      .where('tenantId', tenant.tenantId)
-      .where('providerName', this.name)
-      .where('status', 'active')
-      .first()
-
-    if (!subscription || !subscription.providerSubscriptionId) {
-      throw new Error('No active subscription found for this tenant')
-    }
-
     const session = await this.paddle.customerPortalSessions.create(
       paymentCustomer.providerCustomerId,
-      [subscription.providerSubscriptionId]
+      []
     )
 
-    const portalUrl = (session as unknown as { customerPortalUrl?: string }).customerPortalUrl
-    if (!portalUrl) {
-      throw new Error('Failed to create Paddle customer portal session URL')
-    }
-
-    return {
-      url: portalUrl,
-    }
+    return { url: session.urls.general.overview }
   }
 
   /**

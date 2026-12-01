@@ -2,7 +2,7 @@ import {
   lemonSqueezySetup,
   createCheckout,
   cancelSubscription as lsCancelSubscription,
-  getSubscription as lsGetSubscription,
+  getCustomer as lsGetCustomer,
 } from '@lemonsqueezy/lemonsqueezy.js'
 import crypto from 'node:crypto'
 import app from '@adonisjs/core/services/app'
@@ -134,48 +134,31 @@ export default class LemonSqueezyProvider implements PaymentProvider {
 
   /**
    * Create a customer portal session
-   * LemonSqueezy provides a customer_portal URL on the subscription object
+   * LemonSqueezy provides a signed portal URL on the customer object
    */
   async createCustomerPortalSession(params: CustomerPortalParams): Promise<CustomerPortalResult> {
     const { tenant, returnUrl } = params
 
-    // Find active subscription for tenant
-    const subscription = await Subscription.query()
-      .where('tenantId', tenant.tenantId)
-      .where('providerName', this.name)
-      .where('status', 'active')
-      .first()
-
-    if (!subscription || !subscription.providerSubscriptionId) {
-      throw new Error('No active LemonSqueezy subscription found for this tenant')
+    const customer = await PaymentCustomer.findByTenant(tenant.tenantId, this.name)
+    if (!customer) {
+      throw new Error('No payment customer found for this tenant')
     }
 
     if (app.inTest) {
       return { url: returnUrl }
     }
 
-    const { data, error } = await lsGetSubscription(subscription.providerSubscriptionId)
-
+    const { data, error } = await lsGetCustomer(customer.providerCustomerId)
     if (error) {
-      throw new Error(`Failed to retrieve LemonSqueezy subscription: ${error.message}`)
+      throw new Error(`Failed to retrieve LemonSqueezy customer: ${error.message}`)
     }
 
-    if (!data?.data) {
-      throw new Error('LemonSqueezy subscription not found')
+    const url = data?.data.attributes.urls.customer_portal
+    if (!url) {
+      throw new Error('Customer portal URL not available for this customer')
     }
 
-    const urls = data.data.attributes.urls as {
-      customer_portal?: string
-      update_payment_method?: string
-    }
-
-    if (!urls?.customer_portal) {
-      throw new Error('Customer portal URL not available for this subscription')
-    }
-
-    return {
-      url: urls.customer_portal,
-    }
+    return { url }
   }
 
   /**

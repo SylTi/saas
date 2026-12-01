@@ -23,6 +23,7 @@ import { AuditContext } from '#services/audit_context'
 import { AUDIT_EVENT_TYPES } from '#constants/audit_events'
 import { systemOps } from '#services/system_operation_service'
 import { hookRegistry } from '@saas/plugins-core'
+import type { RegisterResponseDTO } from '@saas/shared'
 import { tenantQuotaService } from '#services/tenant_quota_service'
 
 export default class AuthController {
@@ -304,7 +305,7 @@ export default class AuthController {
           personalTenantId: personalTenant.id,
           joinedTenant,
           emailVerified: user.emailVerified,
-        },
+        } satisfies RegisterResponseDTO,
         message: `Registration successful. You have been added to tenant "${joinedTenant.name}".`,
       })
       return

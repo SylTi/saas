@@ -20,7 +20,7 @@ function InviteContent(): React.ReactElement {
   const router = useRouter()
   const searchParams = useSearchParams()
   const token = searchParams.get('token')
-  const { isAuthenticated, isLoading: authLoading } = useAuth()
+  const { isAuthenticated, isLoading: authLoading, refreshUser } = useAuth()
 
   const [state, setState] = useState<InviteState>(() => (token ? 'loading' : 'no-token'))
   const [invitation, setInvitation] = useState<InvitationDetailsDTO | null>(null)
@@ -73,6 +73,7 @@ function InviteContent(): React.ReactElement {
       const result = await invitationsApi.accept(token)
       // Switch to the new tenant
       setTenantId(result.tenantId)
+      await refreshUser()
       setState('accepted')
     } catch (err) {
       setState('error')

@@ -1,5 +1,7 @@
 # API Documentation
 
+Start with the [Public starter API](public-api.md) for sessions, workspace selection, and examples.
+
 This document provides an overview of all REST API endpoints available in the application.
 
 Base URL: `/api/v1`

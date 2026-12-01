@@ -15,6 +15,14 @@ export interface RegisterResponseDTO {
   fullName: string | null
   role: string
   emailVerified: boolean
+  currentTenantId?: number | null
+  personalTenantId?: number
+  joinedTenant?: {
+    id: number
+    name: string
+    slug: string
+    role: string
+  }
 }
 
 // Forgot Password

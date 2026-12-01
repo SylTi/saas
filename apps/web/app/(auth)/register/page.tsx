@@ -1,7 +1,7 @@
 "use client";
 
-import { useState, useEffect } from "react";
-import { useRouter } from "next/navigation";
+import { Suspense, useState, useEffect } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -19,12 +19,25 @@ import { oauthApi } from "@/lib/auth";
 import { ApiError } from "@/lib/api";
 import { registerSchema, type RegisterFormData } from "@/lib/validations";
 
-export default function RegisterPage(): React.ReactElement {
+function RegisterForm(): React.ReactElement {
   const { t } = useI18n("skeleton");
   const router = useRouter();
+  const searchParams = useSearchParams();
   const { isAuthenticated, isLoading: authLoading } = useAuth();
   const [error, setError] = useState<string | null>(null);
-  const [success, setSuccess] = useState(false);
+  const [success, setSuccess] = useState<{ joinedWorkspace: boolean } | null>(null);
+
+  const returnTo = searchParams.get("returnTo");
+  const invitationPrefix = "/tenant/invite?";
+  const invitationToken = returnTo?.startsWith(invitationPrefix)
+    ? new URLSearchParams(returnTo.slice(invitationPrefix.length)).get("token") || undefined
+    : undefined;
+  const invitationUrl = invitationToken
+    ? `${invitationPrefix}${new URLSearchParams({ token: invitationToken })}`
+    : undefined;
+  const loginUrl = invitationUrl
+    ? `/login?${new URLSearchParams({ returnTo: invitationUrl })}`
+    : "/login";
 
   const {
     register,
@@ -35,22 +48,22 @@ export default function RegisterPage(): React.ReactElement {
     mode: "onBlur",
   });
 
-  // Redirect authenticated users to dashboard
   useEffect(() => {
     if (!authLoading && isAuthenticated) {
-      router.push("/dashboard");
+      router.push(invitationUrl ?? "/dashboard");
     }
-  }, [isAuthenticated, authLoading, router]);
+  }, [isAuthenticated, authLoading, router, invitationUrl]);
 
   const onSubmit = async (data: RegisterFormData): Promise<void> => {
     try {
       setError(null);
-      await authApi.register({
+      const account = await authApi.register({
         email: data.email,
         password: data.password,
         fullName: data.fullName,
+        invitationToken,
       });
-      setSuccess(true);
+      setSuccess({ joinedWorkspace: Boolean(account?.joinedTenant) });
     } catch (err) {
       if (err instanceof ApiError) {
         setError(err.message);
@@ -61,7 +74,7 @@ export default function RegisterPage(): React.ReactElement {
   };
 
   const handleOAuthLogin = (provider: "google" | "github"): void => {
-    window.location.href = oauthApi.getRedirectUrl(provider);
+    window.location.href = oauthApi.getRedirectUrl(provider, invitationUrl);
   };
 
   if (success) {
@@ -74,7 +87,7 @@ export default function RegisterPage(): React.ReactElement {
           <p className="mt-4 text-muted-foreground">
             {t("auth.register.checkEmailMessage")}
           </p>
-          <Button className="mt-6" onClick={() => router.push("/login")}>
+          <Button className="mt-6" onClick={() => router.push(success.joinedWorkspace ? "/login" : loginUrl)}>
             {t("common.goToLogin")}
           </Button>
         </div>
@@ -91,7 +104,7 @@ export default function RegisterPage(): React.ReactElement {
         <p className="mt-2 text-sm text-muted-foreground">
           {t("auth.register.alreadyHaveAccount")}{" "}
           <Link
-            href="/login"
+            href={loginUrl}
             className="font-medium text-primary hover:text-primary/80"
           >
             {t("auth.register.signInLink")}
@@ -214,5 +227,13 @@ export default function RegisterPage(): React.ReactElement {
         </div>
       </form>
     </>
+  );
+}
+
+export default function RegisterPage(): React.ReactElement {
+  return (
+    <Suspense fallback={<Loader2 className="mx-auto h-6 w-6 animate-spin text-primary" />}>
+      <RegisterForm />
+    </Suspense>
   );
 }

@@ -142,7 +142,9 @@ export default function LoginPage(): React.ReactElement {
         <p className="mt-2 text-sm text-muted-foreground">
           {t("auth.login.createAccountPrefix")}{" "}
           <Link
-            href="/register"
+            href={redirectUrl.startsWith("/tenant/invite?")
+              ? `/register?${new URLSearchParams({ returnTo: redirectUrl })}`
+              : "/register"}
             className="font-medium text-primary hover:text-primary/80"
           >
             {t("auth.login.createAccountLink")}

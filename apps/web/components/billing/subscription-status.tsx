@@ -17,6 +17,7 @@ import {
 import type { BillingSubscriptionDTO } from '@saas/shared'
 import { billingApi } from '@/lib/api'
 import { useI18n } from '@/contexts/i18n-context'
+import { cn } from '@saas/ui/utils'
 import { CreditCard, ExternalLink } from 'lucide-react'
 
 interface SubscriptionStatusProps {
@@ -35,6 +36,7 @@ export function SubscriptionStatus({
 
   const { subscription: sub, canManage, hasPaymentMethod } = subscription
   const tier = sub?.tier
+  const canOpenPortal = canManage && hasPaymentMethod
 
   const handleManageBilling = async (): Promise<void> => {
     setIsLoading(true)
@@ -118,14 +120,20 @@ export function SubscriptionStatus({
           </div>
         )}
 
+        {canOpenPortal && (
+          <p className={cn('text-sm text-muted-foreground', tier && 'mt-4')}>
+            {t('billing.portalHistoryDescription')}
+          </p>
+        )}
+
         {error && (
-          <div className="mt-4 p-3 bg-destructive/10 text-destructive rounded text-sm">
+          <div role="alert" className="mt-4 p-3 bg-destructive/10 text-destructive rounded text-sm">
             {error}
           </div>
         )}
       </CardContent>
-      <CardFooter className="flex gap-2">
-        {hasPaymentMethod && canManage && (
+      <CardFooter className="flex flex-wrap gap-2">
+        {canOpenPortal && (
           <Button
             variant="outline"
             onClick={handleManageBilling}
@@ -136,7 +144,7 @@ export function SubscriptionStatus({
             ) : (
               <>
                 <ExternalLink className="h-4 w-4 mr-2" />
-                {t('billing.manageBilling')}
+                {t('billing.openPortal')}
               </>
             )}
           </Button>

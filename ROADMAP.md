@@ -1,6 +1,10 @@
-# Roadmap SaaS - Fonctionnalités à Ajouter
+# Roadmap SaaS
 
-Ce document détaille les fonctionnalités et améliorations à implémenter pour transformer le SaaS Monorepo Starter en une plateforme SaaS complète et professionnelle.
+Le starter public fournit le socle commun et embarque `main-app`, `nav-links` et
+`notes`. Enterprise y ajoute ses modules privés et sa configuration. L’onboarding, la facturation et l’API du starter
+suivent cette même roadmap. Voir [la configuration des plugins](packages/config/plugins.config.ts).
+
+`[x]` indique du code disponible dans l’édition ou le plugin nommé. `[~]` indique une couverture partielle. `[ ]` indique une fonctionnalité à construire. Les plugins séparés doivent être ajoutés à la configuration du déploiement pour être actifs.
 
 ## 🎯 Objectifs Principaux
 
@@ -16,11 +20,11 @@ Transformer le template actuel en une solution SaaS complète avec :
 ### 1. 🔐 Système d'Authentification et Autorisation Complet
 
 - [x] Authentification multi-facteurs (MFA) avec TOTP
-- [~] OAuth 2.0 / OpenID Connect (Google, GitHub, Microsoft, etc.)
-- [~] RBAC (Role-Based Access Control) avec rôles personnalisables
+- [x] OAuth 2.0 / OpenID Connect (Google, GitHub, Microsoft, etc.)
+- [x] RBAC (Role-Based Access Control) avec rôles personnalisables
 - [x] Gestion des permissions fines (par ressource)
 - [x] Invitations d'équipe avec liens sécurisés
-- [x] SSO (Single Sign-On) pour les entreprises
+- [x] SSO (Single Sign-On), édition Enterprise
 - [~] Récupération de compte avancée
 - [~] Vérification d'email et téléphone
 
@@ -30,13 +34,13 @@ Transformer le template actuel en une solution SaaS complète avec :
 - [x] Intégration Stripe complet (Payment Intents, Subscriptions)
 - [~] Intégration lemonsqueezy complet (Payment Intents, Subscriptions)
 - [~] Factures PDF générées automatiquement
-- [~] Reçus et historique de paiements
-- [~] Gestion des essais gratuits (7/14/30 jours)
+- [~] Reçus et historique de paiements accessibles depuis la page de facturation via le portail du prestataire. Historique natif à évaluer.
+- [x] Gestion des essais gratuits (7/14/30 jours)
 - [x] Mises à niveau/downgrade de plans
 - [~] Proration des paiements
 - [x] Coupons et promotions
 - [x] Webhooks pour les événements de paiement
-- [~] Dunning management (relances de paiement)
+- [~] Les webhooks reçoivent les échecs de paiement. La récupération et les relances dépendent du prestataire.
 - [ ] Taxes automatiques (TVA, etc.)
 
 ### 3. 🏢 Gestion des Organisations/Espaces de Travail
@@ -52,6 +56,8 @@ Transformer le template actuel en une solution SaaS complète avec :
 
 ### 4. 🤝 Fonctionnalités de Collaboration
 
+Le partage, les commentaires et les mentions sont disponibles dans le plugin séparé `collab`. La réservation est disponible dans `calendar`.
+
 - [x] Partage de ressources entre utilisateurs/organisations
 - [x] Commentaires et mentions (@utilisateur)
 - [x] Agenda multi-tenant + page publique de réservation (type Calendly)
@@ -64,17 +70,19 @@ Transformer le template actuel en une solution SaaS complète avec :
 
 ### 5. 🔌 API Publique et Marketplace
 
-- [~] Génération et gestion de clés API
-- [ ] Documentation API interactive (Swagger/OpenAPI)
+- [~] Jetons d’intégration pour les plugins qui déclarent des types de jeton. Accès limité aux routes et portées déclarées.
+- [~] Guide [API du starter public](docs/public-api.md) et référence [API.md](docs/API.md). Premier [contrat OpenAPI](docs/public-api.openapi.yaml) disponible. Interface interactive et couverture complète à préparer.
 - [~] Rate limiting et quotas API
-- [ ] Webhooks pour les intégrations tierces
-- [ ] SDKs clients (JavaScript, Python, etc.)
-- [~] Marketplace d'intégrations
-- [~] Authentification API (JWT, OAuth2)
+- [x] Webhooks sortants disponibles via le plugin `webhooks` séparé, configuré dans l’édition privée.
+- [~] SDK de plugins dans `packages/plugins-core` et `packages/shared`. SDK clients REST à faire.
+- [~] Marketplace d’intégrations. Paquets SDK et essai Analytics vérifiés localement. Publication et distribution hébergées à faire.
+- [~] Sessions pour l’API du starter. Jetons Bearer limités aux intégrations déclarées. OAuth de connexion disponible.
 - [~] Versioning d'API
 - [ ] Dépréciations progressives
 
 ### 6. 📊 Analytique et Reporting
+
+Les fonctions de cette section sont implémentées dans le plugin séparé `analytics`.
 
 - [x] Tableau de bord d'utilisation (MAU, DAU)
 - [x] Metrics clés (MRR, ARR, Churn Rate)
@@ -88,7 +96,7 @@ Transformer le template actuel en une solution SaaS complète avec :
 
 ### 7. 🛡️ Sécurité Avancée
 
-- [x] Audit logs complets (qui a fait quoi, quand)
+- [x] Événements d’audit dans le starter. Persistance et export avancés dans l’édition Enterprise.
 - [~] Gestion des appareils et sessions
 - [~] Politiques de mot de passe avancées
 - [~] Détection des activités suspectes
@@ -96,7 +104,7 @@ Transformer le template actuel en une solution SaaS complète avec :
 - [ ] Geo-restrictions
 - [x] Security headers (CSP, HSTS)
 - [ ] Scan de vulnérabilités régulier
-- [x] Chiffrement des données sensibles
+- [x] Chiffrement des données au repos en édition Enterprise.
 
 ### 8. 🌍 Internationalisation et Localisation
 
@@ -112,9 +120,10 @@ Transformer le template actuel en une solution SaaS complète avec :
 ### 9. 🎛️ Gestion des Fonctionnalités (Feature Flags)
 
 - [x] Activation/désactivation de fonctionnalités
-- [ ] A/B testing framework
+- [x] Catalogue unifié des features (core/main-app/plugins) + gestion admin des tiers/features/quotas
+- [x] A/B testing framework (via plugin `experiments`)
 - [ ] Déploiement progressif (canary releases)
-- [~] Feature flags par utilisateur/organisation
+- [x] Feature flags par utilisateur/organisation
 - [ ] Analytics des feature flags
 - [x] Gestion des dépendances entre features
 
@@ -158,7 +167,9 @@ Transformer le template actuel en une solution SaaS complète avec :
 - [ ] Recherche sémantique
 - [ ] Synonymes et corrections
 
-### 4. 🚀 Files d'Attente et Workers
+### 4. 🚀 Files d’Attente et Workers
+
+Ces fonctions sont disponibles dans le plugin séparé `workers`.
 
 - [x] Traitement asynchrone des tâches longues
 - [x] Retry mechanisms
@@ -168,66 +179,19 @@ Transformer le template actuel en une solution SaaS complète avec :
 
 ### 5. 📦 CDN et Optimisation des Assets
 
-- [ ] Upload et gestion des fichiers
+- [x] Upload et gestion des fichiers dans le plugin séparé `files`.
 - [~] Optimisation des images (resizing, compression)
 - [ ] CDN integration (Cloudflare, AWS CloudFront)
 - [ ] Asset versioning
 - [~] Lazy loading
 - [ ] Preloading stratégique
 
-## 📅 Roadmap Recommandée
+## Ordre de réalisation
 
-### Phase 1 - Fondations (1-2 semaines)
-- [~] Authentification avancée (OAuth, MFA)
-- [~] RBAC et gestion des rôles
-- [x] Multi-tenancy de base
-- [x] Audit logs complets
-- [x] Feature flags basiques
-
-### Phase 2 - Monétisation (2-3 semaines)
-- [x] Intégration Stripe/Paddle complète
-- [x] Plans et abonnements
-- [~] Factures et reçus
-- [~] Essais gratuits et coupons
-- [x] Webhooks de paiement
-- [~] Dunning management
-
-### Phase 3 - Collaboration (2 semaines)
-- [~] Gestion complète des organisations
-- [x] Partage et commentaires
-- [x] Agenda interne + réservation publique (durée fixe configurable)
-- [ ] Notifications en temps réel
-- [x] Activité et historique
-- [ ] Workflows d'approbation
-
-### Phase 4 - API et Intégrations (1-2 semaines)
-- [ ] API publique avec documentation
-- [~] Génération de clés API
-- [ ] Webhooks pour intégrations
-- [~] Rate limiting
-- [~] Versioning d'API
-
-### Phase 5 - Évolutivité (1-2 semaines)
-- [ ] Caching Redis avancé
-- [x] Files d'attente et workers
-- [~] Optimisation des performances
-- [~] Monitoring avancé
-- [ ] Alertes proactives
-
-### Phase 6 - Expérience Utilisateur (1 semaine)
-- [x] Internationalisation complète
-- [~] Support multi-devises
-- [ ] Centre d'aide intégré
-- [x] Système de feedback
-- [ ] Onboarding amélioré
-
-## 🎯 Priorités Critiques
-
-1. **Authentification et sécurité** - Fondamentale pour tout SaaS
-2. **Facturation et abonnements** - Monétisation essentielle
-3. **Multi-tenancy** - Isolation des données clients
-4. **API publique** - Permet les intégrations clients
-5. **Analytique** - Suivi de la santé du business
+1. **Onboarding.** L’inscription depuis une invitation transmet le jeton et sélectionne l’espace rejoint. Poursuivre les essais de bout en bout avec la vérification d’adresse.
+2. **Facturation.** Rendre l’historique, les reçus et la récupération après échec accessibles dans le portail de facturation. Évaluer les relances propres au starter après vérification des parcours chez les prestataires.
+3. **API publique.** Documenter les routes exposées, les mécanismes d’authentification, les portées et le contexte d’organisation.
+4. **Évolutivité.** Reporter Redis, le découpage en microservices et la recherche avancée jusqu’à un besoin mesuré.
 
 ## 📝 Notes Techniques
 
@@ -248,13 +212,13 @@ Transformer le template actuel en une solution SaaS complète avec :
 
 ---
 
-## ✅ Fonctionnalités Enterprise Additionnelles (Implémentées)
+## Fonctionnalités dans l’édition Enterprise privée
 
-Ces fonctionnalités ne figuraient pas dans le roadmap initial mais ont été implémentées:
+Ces fonctionnalités sont maintenues dans le dépôt Enterprise privé.
 
 - [x] **Encrypted Vaults (E2EE)** - Client-side encryption avec recovery keys
 - [x] **Encrypted Backups** - Backup/restore chiffrés avec support BYOK
-- [x] **BYOK (Bring Your Own Key)** - AWS KMS, Azure Key Vault, GCP KMS, Vault Transit
+- [x] **BYOK (Bring Your Own Key)** - AWS KMS
 - [x] **At-Rest Encryption** - Chiffrement des données au repos avec rotation des clés
 - [x] **Audit Sink Forwarding** - Export vers S3, Splunk, Datadog avec retry mechanism
 - [x] **RBAC Extensions (Rule Packs)** - Règles d'autorisation dynamiques par tenant
