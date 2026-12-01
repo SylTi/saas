@@ -24,6 +24,7 @@
     "dev": "tsc -p tsconfig.build.json --watch"
   },
   "dependencies": {
+    "@adonisjs/lucid": "^21.6.1",
     "@saas/plugins-core": "workspace:*",
     "@saas/shared": "workspace:*",
     "@saas/ui": "workspace:*",
