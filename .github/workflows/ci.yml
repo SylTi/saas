@@ -13,20 +13,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: pnpm/action-setup@v3
-        with:
-          version: 8
+      - uses: pnpm/action-setup@v4
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 18
+          node-version: 24
           cache: 'pnpm'
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Build shared package
-        run: pnpm --filter shared run build
+      - name: Build workspace dependencies
+        run: pnpm exec turbo run build --filter=api^... --filter=web^...
 
       - name: Lint
         run: pnpm run lint
@@ -59,20 +57,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: pnpm/action-setup@v3
-        with:
-          version: 8
+      - uses: pnpm/action-setup@v4
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 18
+          node-version: 24
           cache: 'pnpm'
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Build shared package
-        run: pnpm --filter shared run build
+      - name: Build workspace dependencies
+        run: pnpm exec turbo run build --filter=api^... --filter=web^...
 
       - name: Run backend migrations
         working-directory: apps/api
