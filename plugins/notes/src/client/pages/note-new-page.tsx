@@ -2,7 +2,7 @@
 
 import { useState } from 'react'
 import { notesApi } from '../api'
-import { useNotesI18n } from '../../translations'
+import { useNotesI18n } from '../../use_notes_i18n'
 import { Button } from '@saas/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@saas/ui/card'
 import { Input } from '@saas/ui/input'

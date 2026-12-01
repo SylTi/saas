@@ -2,6 +2,9 @@ import React from "react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen } from "@testing-library/react";
 import { Header } from "@/components/header";
+import { I18nProvider } from "@/contexts/i18n-context";
+
+vi.mock("next/navigation", () => ({ usePathname: () => "/dashboard" }));
 
 const mockUseAuth = vi.fn();
 const mockUseDesign = vi.fn();
@@ -70,7 +73,11 @@ describe("Header override", () => {
       isSafeMode: false,
     });
 
-    render(<Header />);
+    render(
+      <I18nProvider initialLocale="en">
+        <Header />
+      </I18nProvider>
+    );
 
     expect(screen.getByTestId("plugin-header")).toBeInTheDocument();
     expect(screen.getByText("Tenant Slot")).toBeInTheDocument();
@@ -93,7 +100,11 @@ describe("Header override", () => {
       isSafeMode: false,
     });
 
-    render(<Header />);
+    render(
+      <I18nProvider initialLocale="en">
+        <Header />
+      </I18nProvider>
+    );
 
     expect(screen.getByRole("button", { name: "Dashboard" })).toBeInTheDocument();
     expect(screen.getByText("Tenant Slot")).toBeInTheDocument();

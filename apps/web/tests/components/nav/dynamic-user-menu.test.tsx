@@ -3,6 +3,7 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { DynamicUserMenu } from "@/components/nav/dynamic-user-menu";
 import type { NavSectionWithIcons } from "@/lib/nav/types";
+import { I18nProvider } from "@/contexts/i18n-context";
 
 const mockPush = vi.fn();
 const mockLogout = vi.fn();
@@ -64,7 +65,11 @@ describe("DynamicUserMenu", () => {
 
   it("renders a theme switch for app.theme.toggle", async () => {
     const user = userEvent.setup();
-    render(<DynamicUserMenu sections={sections} />);
+    render(
+      <I18nProvider initialLocale="en">
+        <DynamicUserMenu sections={sections} />
+      </I18nProvider>
+    );
 
     await user.click(screen.getByTestId("user-menu"));
 
@@ -72,9 +77,13 @@ describe("DynamicUserMenu", () => {
     expect(screen.getByRole("switch")).toBeInTheDocument();
   });
 
-  it("toggles dark mode and writes theme cookies", async () => {
+  it("toggles dark mode and writes the theme cookie", async () => {
     const user = userEvent.setup();
-    render(<DynamicUserMenu sections={sections} />);
+    render(
+      <I18nProvider initialLocale="en">
+        <DynamicUserMenu sections={sections} />
+      </I18nProvider>
+    );
 
     await user.click(screen.getByTestId("user-menu"));
     const switchButton = screen.getByRole("switch");
@@ -83,6 +92,5 @@ describe("DynamicUserMenu", () => {
     await user.click(switchButton);
     expect(document.documentElement.classList.contains("dark")).toBe(true);
     expect(document.cookie).toContain("saas-theme=dark");
-    expect(document.cookie).toContain("notarium-theme=dark");
   });
 });

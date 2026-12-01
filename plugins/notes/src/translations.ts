@@ -1,5 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
-import { getActiveLocale, subscribeToLocale, translatePlugin, type PluginTranslations } from '@saas/plugins-core'
+import { translatePlugin, type PluginTranslations } from '@saas/plugins-core'
 
 const NOTES_EN_CATALOG = {
   'widget.recentNotes': 'Recent Notes',
@@ -128,28 +127,4 @@ export function notesText(
   })
 }
 
-export function useNotesI18n(): {
-  locale: string
-  t: (key: NotesTranslationKey, values?: NotesTranslationValues) => string
-} {
-  const [locale, setLocale] = useState<string>(() => getActiveLocale())
-
-  useEffect(() => {
-    const unsubscribe = subscribeToLocale((nextLocale: string) => {
-      setLocale(nextLocale)
-    })
-    return unsubscribe
-  }, [])
-
-  const t = useCallback(
-    (key: NotesTranslationKey, values?: NotesTranslationValues) =>
-      translatePlugin('notes', key, {
-        locale,
-        values,
-        defaultValue: NOTES_EN_CATALOG[key],
-      }),
-    [locale]
-  )
-
-  return { locale, t }
-}
+export type { NotesTranslationKey, NotesTranslationValues }

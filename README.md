@@ -32,19 +32,19 @@ Projet SaaS fullstack avec architecture monorepo, TypeScript strict et stack mod
 
 ### Prérequis
 
-- Node.js >= 18
-- pnpm >= 8
+- Node.js 24
+- pnpm (version déclarée dans `package.json`)
 - **Docker** (pour les tests avec PostgreSQL local)
 - PostgreSQL (via Supabase pour dev/prod)
 
 ### Setup Initial
 
 ```bash
-# Installer toutes les dépendances
-pnpm install
+# Installer les dépendances verrouillées
+pnpm install --frozen-lockfile
 
-# Compiler le package shared
-cd packages/shared && pnpm run build && cd ../..
+# Compiler les dépendances des applications
+pnpm exec turbo run build --filter=api^... --filter=web^...
 ```
 
 ### Configuration Backend

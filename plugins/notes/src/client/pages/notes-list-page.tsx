@@ -3,7 +3,7 @@
 import { useEffect, useState, useCallback } from 'react'
 import { notesApi } from '../api'
 import type { NoteDTO } from '../../types'
-import { useNotesI18n } from '../../translations'
+import { useNotesI18n } from '../../use_notes_i18n'
 import { Button } from '@saas/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@saas/ui/card'
 import {

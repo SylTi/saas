@@ -8,7 +8,8 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import type { NoteDTO } from './types'
-import { notesText, translations, useNotesI18n } from './translations'
+import { notesText, translations } from './translations'
+import { useNotesI18n } from './use_notes_i18n'
 import { notesApi, type PluginStatusDTO } from './client/api'
 import { NotesListPage } from './client/pages/notes-list-page'
 import { NoteNewPage } from './client/pages/note-new-page'

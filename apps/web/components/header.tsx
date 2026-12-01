@@ -17,20 +17,32 @@ import type { NavSectionWithIcons } from '@/lib/nav/types'
 import { detectShellArea } from '@/lib/routing/area'
 import type { HeaderOverrideProps, HeaderLayoutModel, HeaderLayoutSlot } from '@saas/plugins-core'
 import { useI18n } from '@/contexts/i18n-context'
+import { hasClientEntrypoint, loadClientPlugin } from '@saas/config/plugins/client'
 
 /**
  * Lazily load the NotificationBell from the notifications plugin.
- * This decouples the header from the plugin's component directory.
+ * This decouples the header from direct plugin package imports.
  * Falls back to an empty component when the plugin is not available.
  */
-const EmptyComponent = (): null => null
-const NotificationBell = lazy(() =>
-  import('@plugins/notifications/client')
-    .then((mod: Record<string, unknown>) => ({
-      default: mod.NotificationBell as React.ComponentType,
-    }))
-    .catch(() => ({ default: EmptyComponent }))
-)
+const EmptyComponent: React.ComponentType = () => null
+const NOTIFICATIONS_PLUGIN_ID = 'notifications'
+const NotificationBell = lazy(async () => {
+  if (!hasClientEntrypoint(NOTIFICATIONS_PLUGIN_ID)) {
+    return { default: EmptyComponent }
+  }
+
+  const loaded = await loadClientPlugin(NOTIFICATIONS_PLUGIN_ID)
+  if (!loaded || typeof loaded !== 'object') {
+    return { default: EmptyComponent }
+  }
+
+  const bell = (loaded as { NotificationBell?: unknown }).NotificationBell
+  if (typeof bell !== 'function') {
+    return { default: EmptyComponent }
+  }
+
+  return { default: bell as React.ComponentType }
+})
 
 /**
  * Hook to safely get navigation context.
