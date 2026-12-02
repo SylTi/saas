@@ -5,6 +5,8 @@ import type {
   WebhookResult,
   TenantInfo,
 } from '#services/types/payment_provider'
+import type PluginPurchasablePrice from '#models/plugin_purchasable_price'
+import { buildPurchaseMetadata } from '#services/plugin_purchases/purchase_metadata'
 import { createPaymentProvider } from '#services/providers/payment_provider_factory'
 import Tenant from '#models/tenant'
 import Price from '#models/price'
@@ -72,6 +74,34 @@ export default class PaymentService {
       priceId,
       successUrl,
       cancelUrl,
+    })
+  }
+
+  /**
+   * Create a one-off purchase checkout for a plugin purchasable price
+   */
+  async createPurchaseCheckout(input: {
+    tenantId: number
+    price: PluginPurchasablePrice
+    purchasedByUserId: number | null
+    successUrl: string
+    cancelUrl: string
+  }): Promise<CheckoutSessionResult> {
+    if (input.price.provider !== this.provider.name || !input.price.isActive) {
+      throw new Error('Purchasable price is not active for the configured payment provider')
+    }
+
+    const tenantInfo = await this.getTenantInfo(input.tenantId)
+    return this.provider.createPurchaseCheckout({
+      tenant: tenantInfo,
+      providerPriceId: input.price.providerPriceId,
+      successUrl: input.successUrl,
+      cancelUrl: input.cancelUrl,
+      metadata: buildPurchaseMetadata({
+        tenantId: input.tenantId,
+        purchasablePriceId: input.price.id,
+        purchasedByUserId: input.purchasedByUserId,
+      }),
     })
   }
 

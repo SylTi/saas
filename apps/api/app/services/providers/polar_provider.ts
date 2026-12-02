@@ -9,6 +9,7 @@ import type {
   PaymentProvider,
   CheckoutSessionParams,
   CheckoutSessionResult,
+  PurchaseCheckoutParams,
   CustomerPortalParams,
   CustomerPortalResult,
   WebhookEvent,
@@ -22,6 +23,11 @@ import { auditEventEmitter } from '#services/audit_event_emitter'
 import { AUDIT_EVENT_TYPES } from '#constants/audit_events'
 import { setRlsContext, setSystemRlsContext } from '#utils/rls_context'
 import { hookRegistry } from '@saas/plugins-core'
+import { extractPolarPurchase } from '#services/plugin_purchases/provider_purchase_extractors'
+import { isPurchaseMetadata } from '#services/plugin_purchases/purchase_metadata'
+import { pluginPurchaseFulfillmentService } from '#services/plugin_purchases/plugin_purchase_fulfillment_service'
+import { extractPolarRefund } from '#services/plugin_purchases/provider_refund_extractors'
+import { pluginPurchaseRefundService } from '#services/plugin_purchases/plugin_purchase_refund_service'
 import { PaymentProviderConfigError, WebhookVerificationError } from '#exceptions/billing_errors'
 
 const WEBHOOK_TIMESTAMP_TOLERANCE_SECONDS = (() => {
@@ -115,6 +121,29 @@ export default class PolarProvider implements PaymentProvider {
       sessionId: result.id,
       url: result.url,
     }
+  }
+
+  /**
+   * Create a one-off purchase checkout (plugin purchasable)
+   * providerPriceId maps to a Polar one-time product ID. Checkout metadata is
+   * copied onto the resulting order, which is fulfilled on order.paid.
+   */
+  async createPurchaseCheckout(params: PurchaseCheckoutParams): Promise<CheckoutSessionResult> {
+    const { tenant, providerPriceId, successUrl, cancelUrl, metadata } = params
+
+    if (app.inTest) {
+      return { sessionId: 'test_purchase_session', url: successUrl }
+    }
+
+    const result = await this.polar.checkouts.create({
+      products: [providerPriceId],
+      successUrl,
+      returnUrl: cancelUrl,
+      customerEmail: tenant.email,
+      metadata,
+    })
+
+    return { sessionId: result.id, url: result.url }
   }
 
   /**
@@ -276,6 +305,14 @@ export default class PolarProvider implements PaymentProvider {
           await this.handlePaymentSucceeded(data, trx)
           break
 
+        case 'order.paid':
+          await this.handlePurchaseOrderPaid(data, trx)
+          break
+
+        case 'order.refunded':
+          await this.handleOrderRefunded(data, trx)
+          break
+
         default:
           // Unhandled event type - still mark as processed
           break
@@ -316,6 +353,11 @@ export default class PolarProvider implements PaymentProvider {
     data: Record<string, unknown>,
     trx: TransactionClientContract
   ): Promise<void> {
+    // Purchase checkouts are fulfilled from the order (order.paid), not here
+    if (isPurchaseMetadata(data.metadata)) {
+      return
+    }
+
     // Only process completed/succeeded checkouts
     const status = data.status as string | undefined
     if (status !== 'succeeded' && status !== 'confirmed') {
@@ -567,12 +609,46 @@ export default class PolarProvider implements PaymentProvider {
   }
 
   /**
+   * Handle order.paid: fulfil plugin purchases (orders carrying the purchase
+   * metadata). Subscription orders are handled on order.created.
+   */
+  private async handlePurchaseOrderPaid(
+    data: Record<string, unknown>,
+    trx: TransactionClientContract
+  ): Promise<void> {
+    const purchase = extractPolarPurchase(data)
+    if (purchase) {
+      await pluginPurchaseFulfillmentService.fulfill(purchase, trx)
+    }
+  }
+
+  /**
+   * Handle order.refunded: claw back plugin purchases (orders carrying the
+   * purchase metadata). Subscription order refunds are not handled here.
+   */
+  private async handleOrderRefunded(
+    data: Record<string, unknown>,
+    trx: TransactionClientContract
+  ): Promise<void> {
+    const refund = extractPolarRefund(data)
+    if (refund) {
+      await pluginPurchaseRefundService.refund(refund, trx)
+    }
+  }
+
+  /**
    * Handle order.created event (payment succeeded / renewal)
    */
   private async handlePaymentSucceeded(
     data: Record<string, unknown>,
     trx: TransactionClientContract
   ): Promise<void> {
+    const purchase = extractPolarPurchase(data)
+    if (purchase) {
+      await pluginPurchaseFulfillmentService.fulfill(purchase, trx)
+      return
+    }
+
     // Set system RLS context for initial lookup
     await setSystemRlsContext(trx)
 

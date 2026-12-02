@@ -4,7 +4,7 @@
   "version": "1.0.0",
   "tier": "B",
   "displayName": "Notes",
-  "description": "Simple note-taking app with full CRUD and RBAC",
+  "description": "Simple note-taking app with full CRUD, RBAC and a demo credit pack",
   "requestedCapabilities": [
     {
       "capability": "app:routes",
@@ -21,11 +21,15 @@
     {
       "capability": "app:authz",
       "reason": "Authorize note operations"
+    },
+    {
+      "capability": "app:billing:purchase",
+      "reason": "Sell the demo note credit pack and claw credits back on refund"
     }
   ],
   "migrations": {
     "dir": "./database/migrations",
-    "schemaVersion": 1
+    "schemaVersion": 2
   },
   "authzNamespace": "notes.",
   "tables": [
@@ -44,6 +48,17 @@
     {
       "name": "plugin_notes_role_abilities",
       "hasTenantId": true
+    },
+    {
+      "name": "plugin_notes_credit_balances",
+      "hasTenantId": true
+    }
+  ],
+  "purchasables": [
+    {
+      "sku": "notes-credits-100",
+      "displayName": "100 note credits",
+      "description": "Demo one-off purchase: adds 100 credits to the workspace balance"
     }
   ],
   "routePrefix": "/api/v1/apps/notes"

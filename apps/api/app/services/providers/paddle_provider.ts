@@ -9,6 +9,7 @@ import type {
   PaymentProvider,
   CheckoutSessionParams,
   CheckoutSessionResult,
+  PurchaseCheckoutParams,
   CustomerPortalParams,
   CustomerPortalResult,
   WebhookEvent,
@@ -23,6 +24,10 @@ import { auditEventEmitter } from '#services/audit_event_emitter'
 import { AUDIT_EVENT_TYPES } from '#constants/audit_events'
 import { setRlsContext, setSystemRlsContext } from '#utils/rls_context'
 import { hookRegistry } from '@saas/plugins-core'
+import { extractPaddlePurchase } from '#services/plugin_purchases/provider_purchase_extractors'
+import { pluginPurchaseFulfillmentService } from '#services/plugin_purchases/plugin_purchase_fulfillment_service'
+import { extractPaddleRefund } from '#services/plugin_purchases/provider_refund_extractors'
+import { pluginPurchaseRefundService } from '#services/plugin_purchases/plugin_purchase_refund_service'
 
 const WEBHOOK_TIMESTAMP_TOLERANCE_SECONDS = (() => {
   const parsed = Number.parseInt(process.env.PAYMENT_WEBHOOK_TOLERANCE_SECONDS ?? '', 10)
@@ -104,6 +109,37 @@ export default class PaddleProvider implements PaymentProvider {
       sessionId: transaction.id ?? 'unknown',
       url: checkoutUrl,
     }
+  }
+
+  /**
+   * Create a one-off purchase checkout (plugin purchasable)
+   * Paddle transactions with a one-time price carry no subscription.
+   */
+  async createPurchaseCheckout(params: PurchaseCheckoutParams): Promise<CheckoutSessionResult> {
+    const { tenant, providerPriceId, successUrl, cancelUrl, metadata } = params
+    const existingCustomer = await PaymentCustomer.findByTenant(tenant.tenantId, this.name)
+
+    if (app.inTest) {
+      return { sessionId: 'test_purchase_session', url: successUrl }
+    }
+
+    const transactionRequest: Record<string, unknown> = {
+      items: [{ priceId: providerPriceId, quantity: 1 }],
+      customData: { ...metadata, success_url: successUrl, cancel_url: cancelUrl },
+    }
+    if (existingCustomer) {
+      transactionRequest.customerId = existingCustomer.providerCustomerId
+    }
+
+    const transaction = await this.paddle.transactions.create(
+      transactionRequest as unknown as Parameters<typeof this.paddle.transactions.create>[0]
+    )
+    const checkoutUrl = (transaction as unknown as { checkout?: { url?: string } }).checkout?.url
+    if (!transaction.id || !checkoutUrl) {
+      throw new Error('Failed to create Paddle purchase checkout')
+    }
+
+    return { sessionId: transaction.id, url: checkoutUrl }
   }
 
   /**
@@ -240,6 +276,11 @@ export default class PaddleProvider implements PaymentProvider {
           await this.handlePaymentFailed(data, trx)
           break
 
+        case EventName.AdjustmentCreated:
+        case EventName.AdjustmentUpdated:
+          await this.handleAdjustment(data, trx)
+          break
+
         default:
           // Unhandled event type - still mark as processed
           break
@@ -264,6 +305,21 @@ export default class PaddleProvider implements PaymentProvider {
   }
 
   /**
+   * Handle adjustment.created / adjustment.updated: claw back plugin purchases
+   * once a refund adjustment is approved. Adjustments of other transactions
+   * (subscriptions) match no purchase and are ignored.
+   */
+  private async handleAdjustment(
+    data: Record<string, unknown>,
+    trx: TransactionClientContract
+  ): Promise<void> {
+    const refund = extractPaddleRefund(data)
+    if (refund) {
+      await pluginPurchaseRefundService.refund(refund, trx)
+    }
+  }
+
+  /**
    * Cancel a subscription
    */
   async cancelSubscription(providerSubscriptionId: string): Promise<void> {
@@ -280,6 +336,12 @@ export default class PaddleProvider implements PaymentProvider {
     data: Record<string, unknown>,
     trx: TransactionClientContract
   ): Promise<void> {
+    const purchase = extractPaddlePurchase(data)
+    if (purchase) {
+      await pluginPurchaseFulfillmentService.fulfill(purchase, trx)
+      return
+    }
+
     // Extract tenant info from custom data
     const customData = data.customData as Record<string, string> | null
     if (!customData || !customData.tenant_id) {

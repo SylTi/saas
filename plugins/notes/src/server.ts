@@ -5,6 +5,7 @@
  * - CRUD routes under /api/v1/apps/notes
  * - Tenant-scoped database tables with RLS
  * - Plugin-specific authorization
+ * - A one-off purchase (demo credit pack) sold and refunded via host billing
  *
  * ⚠️ ═══════════════════════════════════════════════════════════════════════ ⚠️
  * ⚠️  DEMO ONLY - NOT FOR PRODUCTION USE                                     ⚠️
@@ -20,6 +21,7 @@
  */
 
 import type { AuthzContext, AuthzCheck, AuthzDecision } from '@saas/shared'
+import type { PluginBillingService } from '@saas/plugins-core'
 
 /**
  * Routes registrar interface.
@@ -37,6 +39,7 @@ interface RoutesRegistrar {
 import type { CreateNoteDTO, UpdateNoteDTO, NoteDTO } from './types.js'
 import { NOTES_ABILITIES } from './types.js'
 import { notesText } from './translations.js'
+import { getCreditBalance, grantPurchasedCredits, revokeRefundedCredits } from './credits.js'
 
 /**
  * Plugin context passed during registration.
@@ -45,6 +48,7 @@ interface PluginContext {
   routes: RoutesRegistrar
   pluginId: string
   manifest: unknown
+  billing: PluginBillingService
 }
 
 /**
@@ -137,7 +141,11 @@ async function checkAuthz(
  * Register plugin routes.
  */
 export async function register(context: PluginContext): Promise<void> {
-  const { routes } = context
+  const { routes, billing } = context
+
+  // Credit pack fulfilment and refund clawback (run in the payment webhook transaction)
+  billing.onPurchaseCompleted(grantPurchasedCredits)
+  billing.onPurchaseRefunded(revokeRefundedCredits)
 
   // GET /api/v1/apps/notes/notes - List notes
   await routes.get('/notes', async (ctx: HttpContext) => {
@@ -302,6 +310,47 @@ export async function register(context: PluginContext): Promise<void> {
       })
     }
     ctx.response.noContent()
+  })
+
+  // GET /api/v1/apps/notes/credits - Credit balance and purchasable packs
+  await routes.get('/credits', async (ctx: HttpContext) => {
+    const authz = await checkAuthz(ctx, NOTES_ABILITIES.NOTE_READ)
+    if (!authz.allowed) {
+      return ctx.response.forbidden({
+        error: 'AuthzDenied',
+        message: authz.reason || notesText('api.authz.readDenied'),
+      })
+    }
+
+    const balance = await getCreditBalance(ctx.tenantDb!, ctx.tenant!.id)
+    const packs = await billing.listPurchasables(ctx)
+    ctx.response.json({ data: { balance, packs } })
+  })
+
+  // POST /api/v1/apps/notes/credits/checkout - Start a credit pack checkout
+  // (the host requires the caller's billing-manage permission)
+  await routes.post('/credits/checkout', async (ctx: HttpContext) => {
+    const body = ctx.request.body()
+    const fields = ['sku', 'successUrl', 'cancelUrl'] as const
+    const missing = fields.filter((field) => typeof body[field] !== 'string' || body[field] === '')
+    if (missing.length > 0) {
+      return ctx.response.unprocessableEntity({
+        error: 'ValidationError',
+        message: notesText('api.validation.checkoutFieldsRequired'),
+        errors: missing.map((field) => ({
+          field,
+          message: notesText('api.validation.checkoutFieldsRequired'),
+          rule: 'required',
+        })),
+      })
+    }
+
+    const checkout = await billing.createPurchaseCheckout(ctx, {
+      sku: body.sku as string,
+      successUrl: body.successUrl as string,
+      cancelUrl: body.cancelUrl as string,
+    })
+    ctx.response.created({ data: checkout })
   })
 
   console.log('[notes] Plugin routes registered')

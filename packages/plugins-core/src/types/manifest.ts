@@ -114,6 +114,22 @@ export interface PluginFeatureDefinition {
 export type PluginFeaturesMap = Record<string, PluginFeatureDefinition>
 
 /**
+ * One-off item a plugin sells (e.g. a credit pack).
+ *
+ * The manifest only declares the SKU. Admins map each SKU to a provider price
+ * (`/api/v1/admin/purchasable-prices`); the host owns checkout and the webhook,
+ * then hands the completed purchase to the plugin's fulfilment handler.
+ */
+export interface PluginPurchasableDefinition {
+  /** Stable identifier, unique within the plugin (e.g. "credits-500") */
+  sku: string
+  /** Human-readable name shown to admins and buyers */
+  displayName: string
+  /** Optional longer description */
+  description?: string
+}
+
+/**
  * The plugin.meta.json structure.
  * This is the source of truth for plugin metadata.
  */
@@ -150,6 +166,9 @@ export interface PluginManifest {
 
   /** Optional route/runtime feature gates managed by core policy */
   features?: PluginFeaturesMap
+
+  /** One-off purchasables sold by this plugin (requires "app:billing:purchase") */
+  purchasables?: PluginPurchasableDefinition[]
 
   /**
    * Route prefix for Tier B plugins.
@@ -211,6 +230,8 @@ export interface PluginManifest {
 
 const HOOK_NAMESPACE_PATTERN = /^[a-z0-9-]+:[a-z0-9]+(?:[._-][a-z0-9]+)*$/i
 const FEATURE_ID_PATTERN = /^[a-z0-9]+(?:[._-][a-z0-9]+)*$/i
+export const PURCHASABLE_SKU_PATTERN = /^[a-z0-9]+(?:[._-][a-z0-9]+)*$/
+export const PURCHASABLE_SKU_MAX_LENGTH = 64
 
 function validateRoutePrefix(pluginId: string, routePrefix: string, errors: string[]): void {
   const expectedPrefix = `/api/v1/apps/${pluginId}`
@@ -305,6 +326,71 @@ function validateFeatures(features: PluginFeaturesMap | undefined, errors: strin
     if (typeof definition.defaultEnabled !== 'boolean') {
       errors.push(`features["${featureId}"].defaultEnabled must be a boolean`)
     }
+  }
+}
+
+function validatePurchasableEntry(
+  entry: PluginPurchasableDefinition,
+  seenSkus: Set<string>,
+  errors: string[]
+): void {
+  if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
+    errors.push('purchasables entries must be objects')
+    return
+  }
+
+  const { sku, displayName, description } = entry
+  if (
+    typeof sku !== 'string' ||
+    sku.length > PURCHASABLE_SKU_MAX_LENGTH ||
+    !PURCHASABLE_SKU_PATTERN.test(sku)
+  ) {
+    errors.push(
+      `purchasables sku "${String(sku)}" is invalid. Expected lowercase letters/numbers with optional . _ - separators (max ${PURCHASABLE_SKU_MAX_LENGTH} chars).`
+    )
+  } else if (seenSkus.has(sku)) {
+    errors.push(`purchasables contains duplicate sku "${sku}"`)
+  } else {
+    seenSkus.add(sku)
+  }
+
+  if (typeof displayName !== 'string' || displayName.trim().length === 0) {
+    errors.push(`purchasables["${String(sku)}"].displayName is required and must be a string`)
+  }
+
+  if (description !== undefined && typeof description !== 'string') {
+    errors.push(`purchasables["${String(sku)}"].description must be a string if provided`)
+  }
+}
+
+function validatePurchasables(manifest: PluginManifest, errors: string[]): void {
+  const { purchasables } = manifest
+  if (purchasables === undefined) {
+    return
+  }
+
+  if (manifest.tier === 'A') {
+    errors.push('Tier A plugins cannot declare purchasables (no server runtime)')
+    return
+  }
+
+  if (!Array.isArray(purchasables)) {
+    errors.push('purchasables must be an array')
+    return
+  }
+
+  const seenSkus = new Set<string>()
+  for (const entry of purchasables) {
+    validatePurchasableEntry(entry, seenSkus, errors)
+  }
+
+  const hasPurchaseCapability =
+    Array.isArray(manifest.requestedCapabilities) &&
+    manifest.requestedCapabilities.some((cap) => cap.capability === 'app:billing:purchase')
+  if (purchasables.length > 0 && !hasPurchaseCapability) {
+    errors.push(
+      'purchasables require the "app:billing:purchase" capability in requestedCapabilities.'
+    )
   }
 }
 
@@ -440,6 +526,7 @@ export function validatePluginManifest(manifest: PluginManifest): {
   }
 
   validateFeatures(manifest.features, errors)
+  validatePurchasables(manifest, errors)
 
   // Tier B specific validations
   if (manifest.tier === 'B') {

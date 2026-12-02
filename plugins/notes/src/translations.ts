@@ -8,6 +8,7 @@ const NOTES_EN_CATALOG = {
   'api.authz.deleteDenied': 'You do not have permission to delete notes',
   'api.note.notFound': 'Note not found',
   'api.validation.titleRequired': 'Title is required',
+  'api.validation.checkoutFieldsRequired': 'sku, successUrl and cancelUrl are required',
   'api.authz.tenantRoleRequired': 'Tenant role is required for notes authorization',
   'api.authz.viewerReadOnly': 'Viewer role is read-only for notes',
   'api.authz.adminOwnerDeleteOnly': 'Only tenant admins and owners can delete notes',

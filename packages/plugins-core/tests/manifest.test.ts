@@ -610,4 +610,93 @@ describe('validatePluginManifest', () => {
       expect(result.errors.some(e => e.includes('accessControl must be a plain object'))).toBe(true)
     })
   })
+  describe('purchasables', () => {
+    const purchaseCapability = { capability: 'app:billing:purchase', reason: 'Sell credit packs' }
+    const createSellerManifest = (overrides: Partial<PluginManifest> = {}): PluginManifest =>
+      createBaseManifest({
+        tier: 'B',
+        requestedCapabilities: [purchaseCapability],
+        purchasables: [{ sku: 'credits-500', displayName: '500 credits' }],
+        ...overrides,
+      })
+
+    it('accepts declared purchasables with the purchase capability', () => {
+      const result = validatePluginManifest(
+        createSellerManifest({
+          purchasables: [
+            { sku: 'credits-500', displayName: '500 credits', description: 'One-off pack' },
+            { sku: 'credits_2.000', displayName: '2000 credits' },
+          ],
+        })
+      )
+
+      expect(result.errors).toEqual([])
+      expect(result.valid).toBe(true)
+    })
+
+    it('requires the app:billing:purchase capability', () => {
+      const result = validatePluginManifest(createSellerManifest({ requestedCapabilities: [] }))
+
+      expect(result.valid).toBe(false)
+      expect(result.errors.some(e => e.includes('"app:billing:purchase"'))).toBe(true)
+    })
+
+    it('rejects purchasables on Tier A plugins', () => {
+      const result = validatePluginManifest(createSellerManifest({ tier: 'A' }))
+
+      expect(result.valid).toBe(false)
+      expect(result.errors.some(e => e.includes('Tier A plugins cannot declare purchasables'))).toBe(true)
+    })
+
+    it('rejects a non-array purchasables value', () => {
+      const result = validatePluginManifest(
+        createSellerManifest({ purchasables: {} as unknown as PluginManifest['purchasables'] })
+      )
+
+      expect(result.valid).toBe(false)
+      expect(result.errors).toContain('purchasables must be an array')
+    })
+
+    it('rejects invalid and overlong SKUs', () => {
+      const result = validatePluginManifest(
+        createSellerManifest({
+          purchasables: [
+            { sku: 'Credits 500', displayName: 'Upper case and space' },
+            { sku: 'a'.repeat(65), displayName: 'Too long' },
+          ],
+        })
+      )
+
+      expect(result.valid).toBe(false)
+      expect(result.errors.filter(e => e.includes('is invalid'))).toHaveLength(2)
+    })
+
+    it('rejects duplicate SKUs', () => {
+      const result = validatePluginManifest(
+        createSellerManifest({
+          purchasables: [
+            { sku: 'credits-500', displayName: 'A' },
+            { sku: 'credits-500', displayName: 'B' },
+          ],
+        })
+      )
+
+      expect(result.valid).toBe(false)
+      expect(result.errors).toContain('purchasables contains duplicate sku "credits-500"')
+    })
+
+    it('requires displayName and a string description', () => {
+      const result = validatePluginManifest(
+        createSellerManifest({
+          purchasables: [
+            { sku: 'credits-500', displayName: ' ', description: 42 as unknown as string },
+          ],
+        })
+      )
+
+      expect(result.valid).toBe(false)
+      expect(result.errors.some(e => e.includes('displayName is required'))).toBe(true)
+      expect(result.errors.some(e => e.includes('description must be a string'))).toBe(true)
+    })
+  })
 })

@@ -11,6 +11,8 @@ import Product from '#models/product'
 import Price, { type PriceInterval } from '#models/price'
 import Coupon from '#models/coupon'
 import DiscountCode from '#models/discount_code'
+import PluginPurchasablePrice from '#models/plugin_purchasable_price'
+import PluginPurchase from '#models/plugin_purchase'
 import { getMainAppPluginId } from '@saas/config/plugins/server'
 import {
   resolvePluginMigrationDirsSync,
@@ -45,6 +47,9 @@ export default class extends BaseSeeder {
 
     // Create team tenants
     await this.seedTenants(users)
+
+    // Prices and a completed purchase for the notes demo credit pack
+    await this.seedPluginPurchases(users)
 
     // Create coupons
     await this.seedCoupons()
@@ -393,6 +398,56 @@ export default class extends BaseSeeder {
     }
 
     console.log(`  Created team tenant: ${tenant.name} with 2 members`)
+  }
+
+  /**
+   * Demo one-off purchase declared by the notes plugin ("notes-credits-100"):
+   * one price per payment provider, and one completed Stripe purchase on the
+   * test-team tenant (the notes plugin test seeder credits its balance).
+   */
+  private async seedPluginPurchases(users: Record<string, User>): Promise<void> {
+    console.log('Seeding plugin purchasable prices...')
+
+    const pluginId = 'notes'
+    const sku = 'notes-credits-100'
+    const providerPriceIds: Record<string, string> = {
+      stripe: 'price_notes_credits_100',
+      paddle: 'pdl_price_notes_credits_100',
+      lemonsqueezy: 'ls_variant_notes_credits_100',
+      polar: 'pol_product_notes_credits_100',
+    }
+
+    const prices: Record<string, PluginPurchasablePrice> = {}
+    for (const [provider, providerPriceId] of Object.entries(providerPriceIds)) {
+      prices[provider] = await PluginPurchasablePrice.updateOrCreate(
+        { pluginId, sku, provider },
+        { providerPriceId, currency: 'usd', unitAmount: 500, isActive: true }
+      )
+    }
+    console.log(`  Seeded ${sku} prices for: ${Object.keys(providerPriceIds).join(', ')}`)
+
+    const tenant = await Tenant.findBy('slug', 'test-team')
+    if (!tenant) {
+      return
+    }
+
+    await PluginPurchase.updateOrCreate(
+      { provider: 'stripe', providerPaymentId: 'cs_test_seed_notes_credits' },
+      {
+        tenantId: tenant.id,
+        pluginId,
+        sku,
+        purchasablePriceId: prices.stripe.id,
+        providerPaymentReference: 'pi_test_seed_notes_credits',
+        amount: 500,
+        currency: 'usd',
+        purchasedByUserId: users['tenantOwner']?.id ?? null,
+        completedAt: DateTime.now(),
+        refundedAmount: 0,
+        refundedAt: null,
+      }
+    )
+    console.log('  Seeded a completed notes credit pack purchase for tenant: test-team')
   }
 
   private async seedCoupons(): Promise<void> {

@@ -147,6 +147,8 @@ export function register({ routes, authTokens }: PluginContext): void {
 | `app:db:write` | Write to plugin tables |
 | `app:jobs` | Register background jobs |
 | `app:authz` | Register authorization resolver |
+| `app:billing:read` | Read the current tenant's subscription tier (`billing.getSubscription`) |
+| `app:billing:purchase` | Sell declared one-off purchasables, fulfil them and claw back refunds (`billing.*Purchase*`) |
 
 ## Database Tables
 
@@ -249,6 +251,97 @@ export function register(context: PluginContext): void {
   })
 }
 ```
+
+## Billing (Subscription Tier and One-off Purchases)
+
+`register()` receives a `billing` service (`PluginBillingService` from `@saas/plugins-core`). Request-scoped methods only accept the `ctx` the host passes to your route handler; a hand-built context is rejected (`E_BILLING_UNTRUSTED_CONTEXT`). Errors are `PluginBillingError`s; if you let one propagate, the host answers with its HTTP status and `{ error, message }`.
+
+### Reading the tenant's plan (`app:billing:read`)
+
+```typescript
+routes.get('/limits', async (ctx) => {
+  const subscription = await billing.getSubscription(ctx)
+  // { tier: { slug, name, level, isFree }, source: 'subscription' | 'default', expiresAt }
+  const plan = PLAN_BY_TIER_SLUG[subscription.tier.slug] ?? 'starter'
+  ctx.response.json({ data: { plan } })
+})
+```
+
+`source: 'default'` means the tenant has no active, unexpired subscription and is on the host free tier. Map tier slugs (or `level`) to your plugin's plans in your own config.
+
+### Selling one-off purchases (`app:billing:purchase`)
+
+1. Declare the SKUs in `plugin.meta.json`:
+
+   ```json
+   {
+     "requestedCapabilities": [
+       { "capability": "app:billing:purchase", "reason": "Sell credit packs" }
+     ],
+     "purchasables": [
+       { "sku": "credits-500", "displayName": "500 credits", "description": "One-off pack" }
+     ]
+   }
+   ```
+
+   SKUs are lowercase letters and digits with `.`, `_` or `-` separators (64 characters max).
+
+2. An admin maps each SKU to a one-time provider price with `POST /api/v1/admin/purchasable-prices` (see `docs/API.md`).
+
+3. List the offers and start a checkout from your routes:
+
+   ```typescript
+   routes.get('/credit-packs', async (ctx) => {
+     ctx.response.json({ data: await billing.listPurchasables(ctx) })
+   })
+
+   routes.post('/credit-packs/:sku/checkout', async (ctx) => {
+     const session = await billing.createPurchaseCheckout(ctx, {
+       sku: ctx.params.sku,
+       successUrl: `${FRONTEND_URL}/apps/my-plugin/credits?purchase=success`,
+       cancelUrl: `${FRONTEND_URL}/apps/my-plugin/credits`,
+     })
+     ctx.response.json({ data: session }) // redirect the browser to session.url
+   })
+   ```
+
+   The caller needs the tenant's billing-manage permission, and both URLs must use the application origin (`FRONTEND_URL`).
+
+4. Fulfil completed purchases:
+
+   ```typescript
+   billing.onPurchaseCompleted(async (purchase, { tenantDb }) => {
+     const credits = CREDITS_BY_SKU[purchase.sku]
+     await tenantDb.rawQuery(
+       `UPDATE plugin_myplugin_credit_balances
+           SET purchased_credits = purchased_credits + ?
+         WHERE tenant_id = ?`,
+       [credits, purchase.tenantId]
+     )
+   })
+   ```
+
+   The handler runs inside the payment webhook's transaction, with RLS bound to `purchase.tenantId`. Write through `tenantDb` and let errors propagate. If the handler throws (or no handler is registered), the purchase is not recorded, the webhook fails, and the provider retries. Each payment is fulfilled at most once (unique on provider + payment ID). Do not call external services from the handler, because it can run again after a rollback.
+
+5. Claw back refunds:
+
+   ```typescript
+   import { computeRefundClawback } from '@saas/plugins-core'
+
+   billing.onPurchaseRefunded(async (refund, { tenantDb }) => {
+     const credits = computeRefundClawback(CREDITS_BY_SKU[refund.purchase.sku], refund)
+     await tenantDb.rawQuery(
+       `UPDATE plugin_myplugin_credit_balances
+           SET purchased_credits = GREATEST(purchased_credits - ?, 0)
+         WHERE tenant_id = ?`,
+       [credits, refund.purchase.tenantId]
+     )
+   })
+   ```
+
+   The handler receives one call per provider refund (full or partial): `refund.amount` is this refund, `refund.purchase.refundedAmount` the cumulative total, and `refund.fullyRefunded` is true once the purchase amount is covered (or on any refund when the provider did not report the amount). `computeRefundClawback(granted, refund)` returns the units to take back for this refund; across partial refunds the units add up to the refunded share, and a full refund takes back everything. Same transaction and retry rules as fulfilment. Without a refund handler, refunds are still recorded but nothing is clawed back. Whether a balance may go negative (credits already spent) is your plugin's call.
+
+The `notes` plugin is a working example: it sells `notes-credits-100`, credits it in `plugin_notes_credit_balances`, claws it back on refund (`plugins/notes/src/credits.ts`), and exposes `GET /credits` and `POST /credits/checkout`. The test seed maps the pack to a price on every provider and records one paid purchase for the `test-team` tenant.
 
 ## Authorization
 
@@ -459,6 +552,8 @@ export function register(context: PluginContext): void {
 | `billing:subscription_cancelled` | `{ tenantId, subscriptionId, tierId }` | Subscription cancelled. |
 | `billing:invoice_paid` | `{ tenantId, subscriptionId, amountPaid, currency, invoiceId }` | Invoice payment succeeded. |
 | `billing:payment_failed` | `{ tenantId, subscriptionId, invoiceId }` | Invoice payment failed. |
+| `billing:purchase_completed` | `{ tenantId, purchaseId, pluginId, sku, amount, currency }` | One-off plugin purchase recorded. Observe only: fulfilment belongs in `billing.onPurchaseCompleted`. |
+| `billing:purchase_refunded` | `{ tenantId, purchaseId, refundId, pluginId, sku, amount, refundedAmount, fullyRefunded, currency }` | One-off plugin purchase (partially) refunded. Observe only: clawback belongs in `billing.onPurchaseRefunded`. |
 
 #### Compliance
 

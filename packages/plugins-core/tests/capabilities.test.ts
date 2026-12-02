@@ -61,6 +61,18 @@ describe('capabilities', () => {
         expect(result.invalidCapabilities).toHaveLength(0)
       })
 
+      it('allows billing capabilities on tier B, C and main-app but not tier A', () => {
+        const billing = [
+          PLUGIN_CAPABILITIES['app:billing:read'],
+          PLUGIN_CAPABILITIES['app:billing:purchase'],
+        ]
+
+        expect(validateCapabilitiesForTier('B', billing).valid).toBe(true)
+        expect(validateCapabilitiesForTier('C', billing).valid).toBe(true)
+        expect(validateCapabilitiesForTier('main-app', billing).valid).toBe(true)
+        expect(validateCapabilitiesForTier('A', billing).invalidCapabilities).toEqual(billing)
+      })
+
       it('rejects main-app capabilities', () => {
         const result = validateCapabilitiesForTier('B', [
           PLUGIN_CAPABILITIES['ui:design:global'],

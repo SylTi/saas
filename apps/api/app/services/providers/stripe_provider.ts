@@ -8,6 +8,7 @@ import type {
   PaymentProvider,
   CheckoutSessionParams,
   CheckoutSessionResult,
+  PurchaseCheckoutParams,
   CustomerPortalParams,
   CustomerPortalResult,
   WebhookEvent,
@@ -21,6 +22,10 @@ import { auditEventEmitter } from '#services/audit_event_emitter'
 import { AUDIT_EVENT_TYPES } from '#constants/audit_events'
 import { setRlsContext, setSystemRlsContext } from '#utils/rls_context'
 import { hookRegistry } from '@saas/plugins-core'
+import { extractStripePurchase } from '#services/plugin_purchases/provider_purchase_extractors'
+import { pluginPurchaseFulfillmentService } from '#services/plugin_purchases/plugin_purchase_fulfillment_service'
+import { extractStripeRefund } from '#services/plugin_purchases/provider_refund_extractors'
+import { pluginPurchaseRefundService } from '#services/plugin_purchases/plugin_purchase_refund_service'
 
 export default class StripeProvider implements PaymentProvider {
   readonly name = 'stripe'
@@ -94,6 +99,36 @@ export default class StripeProvider implements PaymentProvider {
       sessionId: session.id,
       url: session.url,
     }
+  }
+
+  /**
+   * Create a one-off payment checkout (plugin purchasable)
+   */
+  async createPurchaseCheckout(params: PurchaseCheckoutParams): Promise<CheckoutSessionResult> {
+    const { tenant, providerPriceId, successUrl, cancelUrl, metadata } = params
+    const existingCustomer = await PaymentCustomer.findByTenant(tenant.tenantId, this.name)
+
+    if (app.inTest) {
+      return { sessionId: 'test_purchase_session', url: successUrl }
+    }
+
+    const session = await this.stripe.checkout.sessions.create({
+      mode: 'payment',
+      line_items: [{ price: providerPriceId, quantity: 1 }],
+      success_url: successUrl,
+      cancel_url: cancelUrl,
+      client_reference_id: `tenant_${tenant.tenantId}`,
+      customer: existingCustomer?.providerCustomerId,
+      customer_email: existingCustomer ? undefined : tenant.email,
+      metadata,
+      payment_intent_data: { metadata },
+    })
+
+    if (!session.url) {
+      throw new Error('Failed to create checkout session URL')
+    }
+
+    return { sessionId: session.id, url: session.url }
   }
 
   /**
@@ -181,6 +216,10 @@ export default class StripeProvider implements PaymentProvider {
           )
           break
 
+        case 'checkout.session.async_payment_succeeded':
+          await this.handlePurchaseSession(stripeEvent.data.object as Stripe.Checkout.Session, trx)
+          break
+
         case 'customer.subscription.updated':
           await this.handleSubscriptionUpdated(stripeEvent.data.object as Stripe.Subscription, trx)
           break
@@ -195,6 +234,10 @@ export default class StripeProvider implements PaymentProvider {
 
         case 'invoice.payment_succeeded':
           await this.handlePaymentSucceeded(stripeEvent.data.object as Stripe.Invoice, trx)
+          break
+
+        case 'charge.refunded':
+          await this.handleChargeRefunded(stripeEvent.data.object as Stripe.Charge, trx)
           break
 
         default:
@@ -235,6 +278,10 @@ export default class StripeProvider implements PaymentProvider {
     session: Stripe.Checkout.Session,
     trx: TransactionClientContract
   ): Promise<void> {
+    if (await this.handlePurchaseSession(session, trx)) {
+      return
+    }
+
     // Extract tenant info from client_reference_id
     const clientReferenceId = session.client_reference_id
     if (!clientReferenceId) {
@@ -337,6 +384,37 @@ export default class StripeProvider implements PaymentProvider {
         interval: stripeSubscription.items.data[0]?.price.recurring?.interval,
       })
       .catch(() => {})
+  }
+
+  /**
+   * Fulfil a one-off plugin purchase session. Returns false when the session
+   * is not a purchase (subscription checkout). Unpaid sessions (async payment
+   * methods) are fulfilled later by checkout.session.async_payment_succeeded.
+   */
+  private async handlePurchaseSession(
+    session: Stripe.Checkout.Session,
+    trx: TransactionClientContract
+  ): Promise<boolean> {
+    const purchase = extractStripePurchase(session)
+    if (!purchase) {
+      return false
+    }
+    await pluginPurchaseFulfillmentService.fulfill(purchase, trx)
+    return true
+  }
+
+  /**
+   * Handle charge.refunded: claw back plugin purchases paid by this charge.
+   * Charges of other payments (subscriptions) match no purchase and are ignored.
+   */
+  private async handleChargeRefunded(
+    charge: Stripe.Charge,
+    trx: TransactionClientContract
+  ): Promise<void> {
+    const refund = extractStripeRefund(charge)
+    if (refund) {
+      await pluginPurchaseRefundService.refund(refund, trx)
+    }
   }
 
   /**

@@ -1,5 +1,7 @@
 import vine from '@vinejs/vine'
 
+const paymentProviders = ['stripe', 'paddle', 'lemonsqueezy', 'polar'] as const
+
 /**
  * Validator for pagination query params
  */
@@ -116,6 +118,41 @@ export const createPriceValidator = vine.compile(
     currency: vine.string().fixedLength(3),
     unitAmount: vine.number().min(0),
     taxBehavior: vine.enum(['inclusive', 'exclusive']).optional(),
+    isActive: vine.boolean().optional(),
+  })
+)
+
+/**
+ * Validator for listing plugin purchasable prices (admin)
+ */
+export const listPurchasablePricesValidator = vine.compile(
+  vine.object({
+    pluginId: vine.string().minLength(1).maxLength(100).optional(),
+  })
+)
+
+/**
+ * Validator for creating a plugin purchasable price (admin)
+ */
+export const createPurchasablePriceValidator = vine.compile(
+  vine.object({
+    pluginId: vine.string().minLength(1).maxLength(100),
+    sku: vine.string().minLength(1).maxLength(64),
+    provider: vine.enum(paymentProviders),
+    providerPriceId: vine.string().trim().minLength(1).maxLength(255),
+    currency: vine.string().fixedLength(3),
+    unitAmount: vine.number().withoutDecimals().min(0),
+    isActive: vine.boolean().optional(),
+  })
+)
+
+/**
+ * Validator for updating a plugin purchasable price (admin)
+ */
+export const updatePurchasablePriceValidator = vine.compile(
+  vine.object({
+    providerPriceId: vine.string().trim().minLength(1).maxLength(255).optional(),
+    unitAmount: vine.number().withoutDecimals().min(0).optional(),
     isActive: vine.boolean().optional(),
   })
 )

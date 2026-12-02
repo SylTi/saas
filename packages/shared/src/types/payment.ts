@@ -73,3 +73,21 @@ export interface CreateCheckoutRequest {
 export interface CreatePortalRequest {
   returnUrl?: string;
 }
+
+/**
+ * Admin view of a plugin purchasable price (one-off purchase, e.g. a credit pack).
+ * providerPriceId: Stripe/Paddle price ID, LemonSqueezy variant ID, Polar product ID.
+ */
+export interface PurchasablePriceDTO {
+  id: number;
+  pluginId: string;
+  sku: string;
+  displayName: string | null;
+  provider: string;
+  providerPriceId: string;
+  currency: string;
+  unitAmount: number;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string | null;
+}

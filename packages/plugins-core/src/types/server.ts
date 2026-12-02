@@ -217,6 +217,125 @@ export interface PluginFeaturePolicyService {
 }
 
 /**
+ * Tenant subscription as seen by plugins ("app:billing:read").
+ * `source: 'default'` means no active paid subscription: the tenant is on the
+ * host free tier.
+ */
+export type PluginTenantSubscriptionDTO = {
+  tier: { slug: string; name: string; level: number; isFree: boolean }
+  source: 'subscription' | 'default'
+  expiresAt: string | null
+}
+
+/**
+ * A purchasable SKU with its active price for the configured payment provider.
+ */
+export type PluginPurchasableOfferDTO = {
+  sku: string
+  displayName: string
+  description: string | null
+  currency: string
+  /** Minor units (e.g. cents) */
+  unitAmount: number
+}
+
+export type PluginPurchaseCheckoutInput = {
+  sku: string
+  /** Must share the origin of the host FRONTEND_URL */
+  successUrl: string
+  /** Must share the origin of the host FRONTEND_URL */
+  cancelUrl: string
+}
+
+export type PluginPurchaseCheckoutResult = {
+  sessionId: string
+  url: string
+}
+
+/**
+ * A completed one-off purchase handed to the owning plugin for fulfilment.
+ */
+export type PluginPurchaseDTO = {
+  id: number
+  tenantId: number
+  pluginId: string
+  sku: string
+  provider: string
+  providerPaymentId: string
+  /** Minor units (e.g. cents); null when the provider did not report it */
+  amount: number | null
+  currency: string | null
+  purchasedByUserId: number | null
+  completedAt: string
+  /** Cumulative refunded amount in minor units (0 when never refunded) */
+  refundedAmount: number
+}
+
+export type PluginPurchaseFulfillmentContext = {
+  /**
+   * The webhook transaction, with RLS bound to the purchase tenant.
+   * Write fulfilment (e.g. credits) through it: if the handler throws, the
+   * purchase and the webhook are rolled back and the provider retries.
+   */
+  tenantDb: TenantScopedDbClient
+}
+
+export type PluginPurchaseCompletedHandler = (
+  purchase: PluginPurchaseDTO,
+  context: PluginPurchaseFulfillmentContext
+) => Promise<void>
+
+/**
+ * A (full or partial) refund of a recorded purchase, handed to the owning
+ * plugin so it can claw back what it granted. Each provider refund is
+ * delivered once; several partial refunds arrive as several events.
+ */
+export type PluginPurchaseRefundDTO = {
+  id: number
+  /** The purchase after this refund (refundedAmount includes `amount`) */
+  purchase: PluginPurchaseDTO
+  providerRefundId: string
+  /** This refund only, in minor units */
+  amount: number
+  /** True once the cumulative refunds cover the purchase amount */
+  fullyRefunded: boolean
+  refundedAt: string
+}
+
+export type PluginPurchaseRefundedHandler = (
+  refund: PluginPurchaseRefundDTO,
+  context: PluginPurchaseFulfillmentContext
+) => Promise<void>
+
+/**
+ * Billing service passed to plugin register().
+ * Request-scoped methods only accept the host-issued route context.
+ */
+export interface PluginBillingService {
+  /** Requires "app:billing:read". */
+  getSubscription(ctx: PluginHttpContext): Promise<PluginTenantSubscriptionDTO>
+  /** Requires "app:billing:purchase". Active offers for the configured provider. */
+  listPurchasables(ctx: PluginHttpContext): Promise<PluginPurchasableOfferDTO[]>
+  /** Requires "app:billing:purchase" and the caller's billing-manage permission. */
+  createPurchaseCheckout(
+    ctx: PluginHttpContext,
+    input: PluginPurchaseCheckoutInput
+  ): Promise<PluginPurchaseCheckoutResult>
+  /**
+   * Requires "app:billing:purchase". One handler per plugin; registering again
+   * replaces it. Returns an unregister function.
+   */
+  onPurchaseCompleted(handler: PluginPurchaseCompletedHandler): () => void
+  /**
+   * Requires "app:billing:purchase". Called when a recorded purchase is
+   * refunded, in the refund webhook transaction (throwing rolls it back and
+   * the provider retries). Without a handler the refund is still recorded,
+   * but nothing is clawed back. Returns an unregister function.
+   */
+  onPurchaseRefunded(handler: PluginPurchaseRefundedHandler): () => void
+}
+
+/**
  * Plugin server registration context.
  */
 export interface ServerPluginContext {
@@ -228,6 +347,7 @@ export interface ServerPluginContext {
   db: TenantScopedDbClient
   jobs: JobsRegistrar
   featurePolicy: PluginFeaturePolicyService
+  billing: PluginBillingService
   core: CoreFacadeFactory | null
 }
 

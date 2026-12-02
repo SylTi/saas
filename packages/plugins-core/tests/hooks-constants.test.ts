@@ -34,6 +34,8 @@ describe('ACTION_HOOKS constants', () => {
     expect(ACTION_HOOKS['billing:subscription_cancelled']).toBe('billing:subscription_cancelled')
     expect(ACTION_HOOKS['billing:invoice_paid']).toBe('billing:invoice_paid')
     expect(ACTION_HOOKS['billing:payment_failed']).toBe('billing:payment_failed')
+    expect(ACTION_HOOKS['billing:purchase_completed']).toBe('billing:purchase_completed')
+    expect(ACTION_HOOKS['billing:purchase_refunded']).toBe('billing:purchase_refunded')
   })
 
   it('has compliance hooks', () => {
@@ -54,8 +56,8 @@ describe('ACTION_HOOKS constants', () => {
 
   it('contains expected total count of hooks', () => {
     const keys = Object.keys(ACTION_HOOKS)
-    // 4 lifecycle + 5 auth + 7 team + 6 billing + 1 audit = 23
-    expect(keys.length).toBe(23)
+    // 4 lifecycle + 5 auth + 7 team + 8 billing + 1 audit = 25
+    expect(keys.length).toBe(25)
   })
 })
 

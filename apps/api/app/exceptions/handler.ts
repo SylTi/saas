@@ -4,6 +4,7 @@ import { isRbacDeniedError } from '#services/rbac_guard'
 import { AuditContext } from '#services/audit_context'
 import { AUDIT_EVENT_TYPES } from '#constants/audit_events'
 import { PluginFeatureDisabledError } from '#services/plugins/plugin_feature_policy_service'
+import { PluginBillingError } from '#services/plugins/plugin_billing_service'
 
 export default class HttpExceptionHandler extends ExceptionHandler {
   /**
@@ -19,6 +20,10 @@ export default class HttpExceptionHandler extends ExceptionHandler {
   async handle(error: unknown, ctx: HttpContext) {
     if (error instanceof PluginFeatureDisabledError) {
       return ctx.response.forbidden(error.toResponse())
+    }
+
+    if (error instanceof PluginBillingError) {
+      return ctx.response.status(error.status).send(error.toResponse())
     }
 
     // Handle RBAC denied errors with proper 403 response

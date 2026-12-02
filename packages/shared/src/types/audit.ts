@@ -46,6 +46,8 @@ export const AUDIT_EVENT_TYPES = {
   SUBSCRIPTION_CANCEL: 'subscription.cancel',
   BILLING_PAYMENT_SUCCESS: 'billing.payment.success',
   BILLING_PAYMENT_FAILURE: 'billing.payment.failure',
+  BILLING_PURCHASE_COMPLETE: 'billing.purchase.complete',
+  BILLING_PURCHASE_REFUND: 'billing.purchase.refund',
 
   // Admin
   ADMIN_USER_VERIFY_EMAIL: 'admin.user.verify_email',

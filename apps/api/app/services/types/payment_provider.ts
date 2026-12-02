@@ -20,6 +20,19 @@ export interface CheckoutSessionParams {
 }
 
 /**
+ * Parameters for a one-off purchase checkout (plugin purchasables)
+ */
+export interface PurchaseCheckoutParams {
+  tenant: TenantInfo
+  /** Stripe/Paddle price ID, LemonSqueezy variant ID, Polar product ID */
+  providerPriceId: string
+  successUrl: string
+  cancelUrl: string
+  /** Purchase marker metadata; must be echoed back by the provider webhook */
+  metadata: Record<string, string>
+}
+
+/**
  * Result of creating a checkout session
  */
 export interface CheckoutSessionResult {
@@ -76,6 +89,11 @@ export interface PaymentProvider {
    * Create a checkout session for a subscription
    */
   createCheckoutSession(params: CheckoutSessionParams): Promise<CheckoutSessionResult>
+
+  /**
+   * Create a checkout session for a one-off purchase (no subscription)
+   */
+  createPurchaseCheckout(params: PurchaseCheckoutParams): Promise<CheckoutSessionResult>
 
   /**
    * Create a customer portal session for managing billing

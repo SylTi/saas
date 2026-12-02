@@ -85,6 +85,7 @@ test.group('LemonSqueezy Provider - Event Type Mapping', () => {
       subscription_cancelled: 'handleSubscriptionDeleted',
       subscription_payment_failed: 'handlePaymentFailed',
       subscription_payment_success: 'handlePaymentSucceeded',
+      order_refunded: 'handleOrderRefunded',
     }
 
     assert.properties(handledEvents, [
@@ -93,6 +94,7 @@ test.group('LemonSqueezy Provider - Event Type Mapping', () => {
       'subscription_cancelled',
       'subscription_payment_failed',
       'subscription_payment_success',
+      'order_refunded',
     ])
 
     assert.equal(handledEvents['order_created'], 'handleCheckoutCompleted')
@@ -100,6 +102,7 @@ test.group('LemonSqueezy Provider - Event Type Mapping', () => {
     assert.equal(handledEvents['subscription_cancelled'], 'handleSubscriptionDeleted')
     assert.equal(handledEvents['subscription_payment_failed'], 'handlePaymentFailed')
     assert.equal(handledEvents['subscription_payment_success'], 'handlePaymentSucceeded')
+    assert.equal(handledEvents['order_refunded'], 'handleOrderRefunded')
   })
 
   test('unhandled LemonSqueezy events are not in the mapping', async ({ assert }) => {
@@ -109,10 +112,10 @@ test.group('LemonSqueezy Provider - Event Type Mapping', () => {
       'subscription_cancelled',
       'subscription_payment_failed',
       'subscription_payment_success',
+      'order_refunded',
     ])
 
     assert.isFalse(handledEvents.has('subscription_created'))
-    assert.isFalse(handledEvents.has('order_refunded'))
     assert.isFalse(handledEvents.has('license_key_created'))
   })
 })

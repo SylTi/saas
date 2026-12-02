@@ -23,6 +23,8 @@ const MfaController = () => import('#controllers/mfa_controller')
 const OAuthController = () => import('#controllers/oauth_controller')
 const AdminController = () => import('#controllers/admin_controller')
 const AdminTiersController = () => import('#controllers/admin_tiers_controller')
+const AdminPurchasablePricesController = () =>
+  import('#controllers/admin_purchasable_prices_controller')
 const DashboardController = () => import('#controllers/dashboard_controller')
 const TenantsController = () => import('#controllers/tenants_controller')
 const PaymentController = () => import('#controllers/payment_controller')
@@ -134,6 +136,12 @@ router
         router.post('/prices', [AdminController, 'createPrice'])
         router.put('/prices/:id', [AdminController, 'updatePrice'])
         router.delete('/prices/:id', [AdminController, 'deletePrice'])
+
+        // Plugin Purchasable Prices (one-off purchases, e.g. credit packs)
+        router.get('/purchasable-prices', [AdminPurchasablePricesController, 'index'])
+        router.post('/purchasable-prices', [AdminPurchasablePricesController, 'store'])
+        router.put('/purchasable-prices/:id', [AdminPurchasablePricesController, 'update'])
+        router.delete('/purchasable-prices/:id', [AdminPurchasablePricesController, 'destroy'])
 
         // Discount Codes Management
         router.get('/discount-codes', [DiscountCodesController, 'index'])

@@ -198,6 +198,8 @@ export const ACTION_HOOKS = {
   'billing:subscription_cancelled': 'billing:subscription_cancelled',
   'billing:invoice_paid': 'billing:invoice_paid',
   'billing:payment_failed': 'billing:payment_failed',
+  'billing:purchase_completed': 'billing:purchase_completed',
+  'billing:purchase_refunded': 'billing:purchase_refunded',
 
   // Compliance & System (spec: section 2.2) — observe only
   'audit:record': 'audit:record',

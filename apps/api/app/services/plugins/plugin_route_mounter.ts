@@ -18,6 +18,7 @@ import {
 import { pluginCapabilityService } from './plugin_capability_service.js'
 import { createCoreFacadeFactory } from './core_facade_factory.js'
 import { createPluginFeaturePolicyService } from './plugin_feature_policy_service.js'
+import { createPluginBillingService } from './plugin_billing_service.js'
 import { authzService } from '#services/authz/authz_service'
 import { auditEventEmitter } from '#services/audit_event_emitter'
 import { TENANT_ROLES } from '#constants/roles'
@@ -389,6 +390,7 @@ export default class PluginRouteMounter {
           pluginId,
           manifest,
         })
+        const billing = createPluginBillingService({ pluginId, manifest })
 
         await pluginModule.register({
           routes: registrar,
@@ -406,6 +408,7 @@ export default class PluginRouteMounter {
             },
           },
           featurePolicy,
+          billing,
           core,
           pluginId,
           manifest,

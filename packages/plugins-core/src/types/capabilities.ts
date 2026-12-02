@@ -18,6 +18,8 @@
  * - app:db:write - Write to plugin-prefixed tables
  * - app:jobs - Register background jobs
  * - app:authz - Register authorization resolver for plugin namespace
+ * - app:billing:read - Read the current tenant's subscription tier
+ * - app:billing:purchase - Sell declared one-off purchasables and fulfil completed purchases
  *
  * Tier C (Platform plugins):
  * - core:service:users:read - Read user data through core facade
@@ -45,6 +47,8 @@ export const PLUGIN_CAPABILITIES = {
   'app:db:write': 'app:db:write',
   'app:jobs': 'app:jobs',
   'app:authz': 'app:authz',
+  'app:billing:read': 'app:billing:read',
+  'app:billing:purchase': 'app:billing:purchase',
 
   // Tier C - Platform capabilities
   'core:service:users:read': 'core:service:users:read',
@@ -91,6 +95,8 @@ export const TIER_B_CAPABILITIES: PluginCapability[] = [
   PLUGIN_CAPABILITIES['app:db:write'],
   PLUGIN_CAPABILITIES['app:jobs'],
   PLUGIN_CAPABILITIES['app:authz'],
+  PLUGIN_CAPABILITIES['app:billing:read'],
+  PLUGIN_CAPABILITIES['app:billing:purchase'],
 ]
 
 /**

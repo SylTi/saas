@@ -1077,6 +1077,118 @@ DELETE /api/v1/admin/prices/:id
 
 ---
 
+## Admin - Plugin Purchasable Prices
+
+One-off purchases sold by plugins (for example credit packs). A plugin declares SKUs in `plugin.meta.json` (`purchasables`, requires the `app:billing:purchase` capability); admins map each SKU to a provider price here. Each SKU has at most one price per provider, and a provider price can only be mapped once. Requires admin role.
+
+`providerPriceId` is the provider object used at checkout: Stripe price ID, Paddle price ID, LemonSqueezy variant ID, or Polar product ID. The provider product must be a one-time (non-recurring) item.
+
+### List Purchasable Prices
+
+```
+GET /api/v1/admin/purchasable-prices?pluginId=nodium-flow
+```
+
+**Authentication:** Required (Admin)
+
+**Query:** `pluginId` (optional) filters by plugin.
+
+**Response:**
+```json
+{
+  "data": [
+    {
+      "id": 1,
+      "pluginId": "nodium-flow",
+      "sku": "credits-500",
+      "displayName": "500 credits",
+      "provider": "stripe",
+      "providerPriceId": "price_xxx",
+      "currency": "usd",
+      "unitAmount": 1999,
+      "isActive": true,
+      "createdAt": "2026-12-02T00:00:00.000Z",
+      "updatedAt": null
+    }
+  ]
+}
+```
+
+`displayName` comes from the plugin manifest and is `null` when the SKU is no longer declared.
+
+### Create Purchasable Price
+
+```
+POST /api/v1/admin/purchasable-prices
+```
+
+**Authentication:** Required (Admin)
+
+**Request Body:**
+```json
+{
+  "pluginId": "nodium-flow",
+  "sku": "credits-500",
+  "provider": "stripe",
+  "providerPriceId": "price_xxx",
+  "currency": "usd",
+  "unitAmount": 1999,
+  "isActive": true
+}
+```
+
+**Errors:** `400 UnknownPurchasable` when the plugin does not declare the SKU; `409 ConflictError` when the SKU already has a price for this provider or the provider price is already mapped.
+
+### Update Purchasable Price
+
+```
+PUT /api/v1/admin/purchasable-prices/:id
+```
+
+**Authentication:** Required (Admin)
+
+**Request Body** (all optional): `providerPriceId`, `unitAmount`, `isActive`. Plugin, SKU, provider and currency cannot change.
+
+### Delete Purchasable Price
+
+```
+DELETE /api/v1/admin/purchasable-prices/:id
+```
+
+**Authentication:** Required (Admin)
+
+Recorded purchases keep their plugin and SKU; their price reference is cleared.
+
+### Purchase fulfilment (webhooks)
+
+Plugin purchase checkouts carry `tenant_id`, `purchase_price_id` and `purchased_by` metadata. The existing provider webhooks fulfil them:
+
+| Provider | Event |
+|----------|-------|
+| Stripe | `checkout.session.completed` (paid), `checkout.session.async_payment_succeeded` |
+| Paddle | `transaction.completed` |
+| LemonSqueezy | `order_created` (status `paid`) |
+| Polar | `order.created` / `order.paid` (status `paid`) |
+
+The host records the purchase in `plugin_purchases` (unique per provider payment) and runs the plugin's `billing.onPurchaseCompleted` handler in the same transaction. If anything fails, the webhook returns `400`, nothing is recorded, and the provider retries.
+
+### Purchase refunds (webhooks)
+
+Full and partial refunds of a recorded purchase are handed back to the plugin so it can claw back what it granted:
+
+| Provider | Event | Matched by |
+|----------|-------|------------|
+| Stripe | `charge.refunded` (cumulative `amount_refunded`) | Charge `payment_intent` = the purchase's checkout PaymentIntent |
+| Paddle | `adjustment.created` / `adjustment.updated` (action `refund`, status `approved`) | Adjustment `transaction_id` |
+| LemonSqueezy | `order_refunded` (cumulative `refunded_amount`, purchase `custom_data`) | Order ID |
+| Polar | `order.refunded` (cumulative `refunded_amount` + `refunded_tax_amount`, purchase metadata) | Order ID |
+
+The host records each refund once in `plugin_purchase_refunds` (unique per provider refund; for cumulative providers only the new part of the total is refunded), adds it to `plugin_purchases.refunded_amount`, and runs the plugin's `billing.onPurchaseRefunded` handler in the same transaction. A failing handler returns `400` and the provider retries; a plugin without a refund handler gets the refund recorded with nothing clawed back. Refund events that match no recorded purchase (for example a refunded subscription charge) are ignored. Chargebacks and disputes are not handled.
+
+Enable these events on the provider webhook endpoint (Stripe: `charge.refunded`; Paddle: `adjustment.created`, `adjustment.updated`; LemonSqueezy: `order_refunded`; Polar: `order.paid`, `order.refunded`).
+
+---
+
 ## Payment Provider Configuration
 
 The application supports multiple payment providers. Only one provider is active at a time, configured via the `PAYMENT_PROVIDER` environment variable.
@@ -1108,6 +1220,8 @@ POST /api/v1/webhooks/stripe
 - `customer.subscription.deleted` - Handles subscription cancellation
 - `invoice.payment_failed` - Logs payment failures, optionally marks subscription as past_due
 - `invoice.payment_succeeded` - Updates subscription expiration, sends confirmation
+- `checkout.session.async_payment_succeeded` - Fulfils plugin purchases paid with async payment methods
+- `charge.refunded` - Claws back refunded plugin purchases (other charges are ignored)
 
 **Response:**
 ```json
@@ -1142,6 +1256,7 @@ POST /api/v1/webhooks/paddle
 - `subscription.updated` - Handles subscription changes
 - `subscription.canceled` - Handles subscription cancellation
 - `transaction.payment_failed` - Logs payment failures
+- `adjustment.created` / `adjustment.updated` - Claws back approved refunds of plugin purchases
 
 **Response:** Same format as Stripe webhook.
 
@@ -1164,6 +1279,7 @@ POST /api/v1/webhooks/lemonsqueezy
 - `subscription_cancelled` - Handles subscription cancellation
 - `subscription_payment_failed` - Logs payment failures
 - `subscription_payment_success` - Updates subscription expiration
+- `order_refunded` - Claws back plugin purchase refunds (other refunded orders are ignored)
 
 **Response:** Same format as Stripe webhook.
 
@@ -1184,7 +1300,9 @@ POST /api/v1/webhooks/polar
 - `checkout.created` (status: succeeded) - Creates subscription after successful checkout
 - `subscription.updated` - Handles subscription changes
 - `subscription.revoked` / `subscription.canceled` - Handles subscription cancellation
-- `order.created` - Updates subscription expiration on payment success
+- `order.created` - Updates subscription expiration on payment success; fulfils paid plugin purchases
+- `order.paid` - Fulfils plugin purchases
+- `order.refunded` - Claws back plugin purchase refunds
 
 **Response:** Same format as Stripe webhook.
 
@@ -1719,7 +1837,7 @@ PUT /api/v1/plugins/:pluginId/config
 
 ## Plugin: Notes (Example)
 
-The Notes plugin demonstrates a Tier B plugin with CRUD operations.
+The Notes plugin demonstrates a Tier B plugin with CRUD operations and a one-off purchase (the `notes-credits-100` demo credit pack, sold through the host billing service).
 
 **Base URL:** `/api/v1/apps/notes`
 
@@ -1790,6 +1908,69 @@ DELETE /api/v1/apps/notes/notes/:id
 **Authentication:** Required
 **Headers:**
 - `X-Tenant-ID`: Required tenant ID
+
+### Get Credit Balance
+
+Returns the tenant credit balance and the credit packs on sale for the configured payment provider.
+
+```
+GET /api/v1/apps/notes/credits
+```
+
+**Authentication:** Required (any tenant role)
+**Headers:**
+- `X-Tenant-ID`: Required tenant ID
+
+**Response (200):**
+```json
+{
+  "data": {
+    "balance": 100,
+    "packs": [
+      {
+        "sku": "notes-credits-100",
+        "displayName": "100 note credits",
+        "description": "Demo one-off purchase: adds 100 credits to the workspace balance",
+        "currency": "usd",
+        "unitAmount": 500
+      }
+    ]
+  }
+}
+```
+
+### Buy a Credit Pack
+
+Starts a provider checkout for a credit pack. Paying it credits the pack to the tenant balance (payment webhook); refunding it takes back the refunded share (refund webhook, never below zero).
+
+```
+POST /api/v1/apps/notes/credits/checkout
+```
+
+**Authentication:** Required (billing-manage permission)
+**Headers:**
+- `X-Tenant-ID`: Required tenant ID
+
+**Request Body:**
+```json
+{
+  "sku": "notes-credits-100",
+  "successUrl": "https://app.example.com/apps/notes?paid=1",
+  "cancelUrl": "https://app.example.com/apps/notes"
+}
+```
+
+**Response (201):**
+```json
+{ "data": { "sessionId": "cs_...", "url": "https://checkout.stripe.com/..." } }
+```
+
+**Errors:**
+- `422` `ValidationError` - `sku`, `successUrl` or `cancelUrl` missing
+- `400` `E_INVALID_RETURN_URL` - Return URL not on the app origin
+- `403` `E_BILLING_FORBIDDEN` - Caller cannot manage billing
+- `404` `E_PURCHASABLE_UNKNOWN` - SKU not sold by the plugin
+- `409` `E_PURCHASABLE_UNAVAILABLE` - No active price for the configured provider
 
 ---
 

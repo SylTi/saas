@@ -14,6 +14,7 @@ import type {
   PaymentProvider,
   CheckoutSessionParams,
   CheckoutSessionResult,
+  PurchaseCheckoutParams,
   CustomerPortalParams,
   CustomerPortalResult,
   WebhookEvent,
@@ -27,6 +28,10 @@ import { auditEventEmitter } from '#services/audit_event_emitter'
 import { AUDIT_EVENT_TYPES } from '#constants/audit_events'
 import { setRlsContext, setSystemRlsContext } from '#utils/rls_context'
 import { hookRegistry } from '@saas/plugins-core'
+import { extractLemonSqueezyPurchase } from '#services/plugin_purchases/provider_purchase_extractors'
+import { pluginPurchaseFulfillmentService } from '#services/plugin_purchases/plugin_purchase_fulfillment_service'
+import { extractLemonSqueezyRefund } from '#services/plugin_purchases/provider_refund_extractors'
+import { pluginPurchaseRefundService } from '#services/plugin_purchases/plugin_purchase_refund_service'
 import { PaymentProviderConfigError, WebhookVerificationError } from '#exceptions/billing_errors'
 
 /**
@@ -38,6 +43,8 @@ interface LemonSqueezyWebhookBody {
     custom_data?: {
       tenant_id?: string
       tier_id?: string
+      purchase_price_id?: string
+      purchased_by?: string
     }
   }
   data: {
@@ -130,6 +137,36 @@ export default class LemonSqueezyProvider implements PaymentProvider {
       sessionId: data.data.id,
       url: data.data.attributes.url as string,
     }
+  }
+
+  /**
+   * Create a one-off purchase checkout (plugin purchasable)
+   * providerPriceId maps to a LemonSqueezy variant of a single-payment product.
+   */
+  async createPurchaseCheckout(params: PurchaseCheckoutParams): Promise<CheckoutSessionResult> {
+    const { tenant, providerPriceId, successUrl, cancelUrl, metadata } = params
+
+    if (app.inTest) {
+      return { sessionId: 'test_purchase_session', url: successUrl }
+    }
+
+    const { data, error } = await createCheckout(this.storeId, providerPriceId, {
+      checkoutData: {
+        email: tenant.email,
+        custom: { ...metadata, cancel_url: cancelUrl },
+      },
+      checkoutOptions: { embed: false },
+      productOptions: { redirectUrl: successUrl },
+    })
+
+    if (error) {
+      throw new Error(`LemonSqueezy checkout creation failed: ${error.message}`)
+    }
+    if (!data?.data) {
+      throw new Error('Failed to create LemonSqueezy purchase checkout')
+    }
+
+    return { sessionId: data.data.id, url: data.data.attributes.url as string }
   }
 
   /**
@@ -233,6 +270,10 @@ export default class LemonSqueezyProvider implements PaymentProvider {
           await this.handlePaymentSucceeded(body, trx)
           break
 
+        case 'order_refunded':
+          await this.handleOrderRefunded(body, trx)
+          break
+
         default:
           // Unhandled event type - still mark as processed
           break
@@ -271,6 +312,12 @@ export default class LemonSqueezyProvider implements PaymentProvider {
     body: LemonSqueezyWebhookBody,
     trx: TransactionClientContract
   ): Promise<void> {
+    const purchase = extractLemonSqueezyPurchase(body)
+    if (purchase) {
+      await pluginPurchaseFulfillmentService.fulfill(purchase, trx)
+      return
+    }
+
     // Extract tenant info from custom_data
     const customData = body.meta.custom_data
     if (!customData?.tenant_id) {
@@ -627,5 +674,19 @@ export default class LemonSqueezyProvider implements PaymentProvider {
         invoiceId: body.data.id,
       })
       .catch(() => {})
+  }
+
+  /**
+   * Handle order_refunded event: claw back plugin purchases.
+   * Subscription order refunds are not handled here.
+   */
+  private async handleOrderRefunded(
+    body: LemonSqueezyWebhookBody,
+    trx: TransactionClientContract
+  ): Promise<void> {
+    const purchaseRefund = extractLemonSqueezyRefund(body)
+    if (purchaseRefund) {
+      await pluginPurchaseRefundService.refund(purchaseRefund, trx)
+    }
   }
 }

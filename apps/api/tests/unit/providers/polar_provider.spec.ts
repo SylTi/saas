@@ -247,6 +247,8 @@ test.group('Polar Provider - Event Type Mapping', () => {
       'subscription.revoked': 'handleSubscriptionDeleted',
       'subscription.canceled': 'handleSubscriptionDeleted',
       'order.created': 'handlePaymentSucceeded',
+      'order.paid': 'handlePurchaseOrderPaid',
+      'order.refunded': 'handleOrderRefunded',
     }
 
     assert.properties(handledEvents, [
@@ -256,6 +258,8 @@ test.group('Polar Provider - Event Type Mapping', () => {
       'subscription.revoked',
       'subscription.canceled',
       'order.created',
+      'order.paid',
+      'order.refunded',
     ])
 
     assert.equal(handledEvents['checkout.created'], 'handleCheckoutCompleted')
@@ -264,6 +268,8 @@ test.group('Polar Provider - Event Type Mapping', () => {
     assert.equal(handledEvents['subscription.revoked'], 'handleSubscriptionDeleted')
     assert.equal(handledEvents['subscription.canceled'], 'handleSubscriptionDeleted')
     assert.equal(handledEvents['order.created'], 'handlePaymentSucceeded')
+    assert.equal(handledEvents['order.paid'], 'handlePurchaseOrderPaid')
+    assert.equal(handledEvents['order.refunded'], 'handleOrderRefunded')
   })
 
   test('subscription.updated and subscription.active share the same handler', async ({
@@ -296,6 +302,8 @@ test.group('Polar Provider - Event Type Mapping', () => {
       'subscription.revoked',
       'subscription.canceled',
       'order.created',
+      'order.paid',
+      'order.refunded',
     ])
 
     assert.isFalse(handledEvents.has('checkout.updated'))

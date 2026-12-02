@@ -505,6 +505,15 @@ All admin routes require authentication and admin role.
 | PUT | `/admin/prices/:id` | Update a price |
 | DELETE | `/admin/prices/:id` | Delete a price |
 
+### Plugin Purchasable Prices
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| GET | `/admin/purchasable-prices` | List plugin purchasable prices (`?pluginId=`) |
+| POST | `/admin/purchasable-prices` | Map a declared plugin SKU to a provider price |
+| PUT | `/admin/purchasable-prices/:id` | Update provider price ID, amount or active flag |
+| DELETE | `/admin/purchasable-prices/:id` | Delete a purchasable price |
+
 ### Discount Codes
 
 | Method | Endpoint | Description |
