@@ -14,7 +14,7 @@
  *   TRUST_UNLISTED_API_ORIGINS=true is explicitly set (operator override)
  *
  * ### Cookie Forwarding
- * - Only AUTH_COOKIE_NAMES are forwarded to the API (not all cookies)
+ * - Only auth and session data cookies are forwarded to the API
  * - This prevents accidental leakage of unrelated cookies (analytics, etc.)
  * - The API URL must match TRUSTED_API_ORIGINS, or TRUST_UNLISTED_API_ORIGINS=true must be set
  *
@@ -24,53 +24,7 @@
  */
 
 import { cookies } from 'next/headers'
-
-// ============================================================================
-// Configuration Constants
-// ============================================================================
-
-/**
- * Session cookie name from environment.
- * Defaults to 'adonis-session' to match AdonisJS backend config.
- * Set AUTH_SESSION_COOKIE_NAME env var to override if backend config changes.
- */
-const SESSION_COOKIE_NAME = process.env.AUTH_SESSION_COOKIE_NAME ?? 'adonis-session'
-
-/**
- * Cookie names that are always forwarded to the API.
- * SECURITY: Only auth-related cookies should be forwarded.
- *
- * The session cookie name is configurable via AUTH_SESSION_COOKIE_NAME env var.
- */
-const AUTH_COOKIE_NAMES = new Set([
-  SESSION_COOKIE_NAME, // Primary session cookie (from env or default 'adonis-session')
-  'session',           // Generic session cookie
-  'user-info',         // Signed user info cookie
-  '__session',         // Alternative session cookie name
-  'auth_token',        // JWT token cookie (if used)
-  'refresh_token',     // Refresh token cookie (if used)
-])
-
-/**
- * Check if a cookie name looks like an AdonisJS session data cookie.
- * AdonisJS stores session data in a cookie named with the session ID
- * (alphanumeric string, typically 20+ characters).
- */
-function isSessionDataCookie(name: string): boolean {
-  // Session IDs are alphanumeric, typically 20-40 characters
-  // Exclude known non-session cookies
-  const knownNonSession = new Set([
-    'notarium-theme',
-    'tenant_id',
-    '__next_hmr_refresh_hash__',
-    'XSRF-TOKEN',
-  ])
-  if (knownNonSession.has(name)) {
-    return false
-  }
-  // Match alphanumeric strings of 15+ characters (session IDs)
-  return /^[a-z0-9]{15,}$/i.test(name)
-}
+import { buildAuthCookieHeader } from './auth-cookies'
 
 /**
  * Trusted API origins for cookie forwarding.
@@ -184,33 +138,6 @@ function getApiBaseUrl(): string {
 
 // Initialize at module load - will throw if misconfigured
 const API_BASE_URL = getApiBaseUrl()
-
-// ============================================================================
-// Cookie Handling
-// ============================================================================
-
-/**
- * Build a cookie header string containing only auth-related cookies.
- *
- * SECURITY: Only forwards cookies in AUTH_COOKIE_NAMES plus AdonisJS
- * session data cookies to prevent leaking unrelated cookies.
- *
- * @param allCookies - All cookies from the request
- * @returns Cookie header string or null if no auth cookies present
- */
-function buildAuthCookieHeader(
-  allCookies: Array<{ name: string; value: string }>
-): string | null {
-  const authCookies = allCookies.filter((c) =>
-    AUTH_COOKIE_NAMES.has(c.name) || isSessionDataCookie(c.name)
-  )
-
-  if (authCookies.length === 0) {
-    return null
-  }
-
-  return authCookies.map((c) => `${c.name}=${c.value}`).join('; ')
-}
 
 // ============================================================================
 // Types

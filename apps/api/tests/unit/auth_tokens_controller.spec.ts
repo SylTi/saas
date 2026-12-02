@@ -14,8 +14,8 @@ import { tenantQuotaService } from '#services/tenant_quota_service'
 test.group('AuthTokensController', (group) => {
   const sandbox = sinon.createSandbox()
   const manifest: PluginManifest = {
-    pluginId: 'notarium',
-    packageName: '@plugins/notarium',
+    pluginId: 'example-app',
+    packageName: '@plugins/example-app',
     version: '1.0.0',
     tier: 'main-app',
     requestedCapabilities: [],
@@ -29,7 +29,7 @@ test.group('AuthTokensController', (group) => {
         {
           id: 'browser_ext',
           title: 'Browser extension tokens',
-          scopes: [{ id: 'browser:clip_bookmark', label: 'Create bookmarks' }],
+          scopes: [{ id: 'browser:write', label: 'Write data' }],
         },
       ],
     },
@@ -40,16 +40,16 @@ test.group('AuthTokensController', (group) => {
   group.each.setup(() => {
     // ESM exports are read-only, so we inject the test manifest into the
     // mutable serverPluginManifests record that loadPluginManifest reads from.
-    originalManifestLoader = serverPluginManifests['notarium']
-    serverPluginManifests['notarium'] = async () => manifest
+    originalManifestLoader = serverPluginManifests['example-app']
+    serverPluginManifests['example-app'] = async () => manifest
   })
 
   group.each.teardown(() => {
     sandbox.restore()
     if (originalManifestLoader !== undefined) {
-      serverPluginManifests['notarium'] = originalManifestLoader
+      serverPluginManifests['example-app'] = originalManifestLoader
     } else {
-      delete serverPluginManifests['notarium']
+      delete serverPluginManifests['example-app']
     }
   })
 
@@ -129,7 +129,7 @@ test.group('AuthTokensController', (group) => {
     ])
 
     const ctx = createMockContext({
-      inputs: { pluginId: 'notarium', kind: 'integration' },
+      inputs: { pluginId: 'example-app', kind: 'integration' },
     })
     const controller = new AuthTokensController()
 
@@ -138,7 +138,7 @@ test.group('AuthTokensController', (group) => {
     assert.isTrue(
       listStub.calledWith({
         tenantId: 7,
-        pluginId: 'notarium',
+        pluginId: 'example-app',
         kind: 'integration',
         userId: 42,
         actorUserId: 42,
@@ -166,7 +166,7 @@ test.group('AuthTokensController', (group) => {
 
     const ctx = createMockContext({
       body: {
-        pluginId: 'notarium',
+        pluginId: 'example-app',
         kind: 'integration',
         name: 'Claude',
         scopes: ['mcp:read'],
@@ -182,7 +182,7 @@ test.group('AuthTokensController', (group) => {
         tenantId: 7,
         userId: 42,
         actorUserId: 42,
-        pluginId: 'notarium',
+        pluginId: 'example-app',
         kind: 'integration',
         name: 'Claude',
         scopes: ['mcp:read'],
@@ -212,7 +212,7 @@ test.group('AuthTokensController', (group) => {
 
     const ctx = createMockContext({
       body: {
-        pluginId: 'notarium',
+        pluginId: 'example-app',
         kind: 'integration',
         name: 'Claude',
         scopes: ['mcp:unknown'],
@@ -252,7 +252,7 @@ test.group('AuthTokensController', (group) => {
 
     const ctx = createMockContext({
       body: {
-        pluginId: 'notarium',
+        pluginId: 'example-app',
         kind: 'integration',
         name: 'Claude',
         scopes: ['mcp:read'],
@@ -274,7 +274,7 @@ test.group('AuthTokensController', (group) => {
 
     const ctx = createMockContext({
       body: {
-        pluginId: 'notarium',
+        pluginId: 'example-app',
         kind: 'integration',
         name: 'Claude',
         scopes: ['mcp:read'],
@@ -301,7 +301,7 @@ test.group('AuthTokensController', (group) => {
 
     const ctx = createMockContext({
       body: {
-        pluginId: 'notarium',
+        pluginId: 'example-app',
         kind: 'integration',
         name: 'Claude',
         scopes: ['mcp:read'],
@@ -319,7 +319,7 @@ test.group('AuthTokensController', (group) => {
   test('destroy returns 404 when token does not exist', async ({ assert }) => {
     sandbox.stub(authTokenService, 'revokeToken').resolves(false)
     const ctx = createMockContext({
-      inputs: { pluginId: 'notarium', kind: 'integration' },
+      inputs: { pluginId: 'example-app', kind: 'integration' },
       params: { id: 'token-1' },
     })
     const controller = new AuthTokensController()
@@ -332,7 +332,7 @@ test.group('AuthTokensController', (group) => {
 
   test('index rejects unknown token kind', async ({ assert }) => {
     const ctx = createMockContext({
-      inputs: { pluginId: 'notarium', kind: 'unknown' },
+      inputs: { pluginId: 'example-app', kind: 'unknown' },
     })
     const controller = new AuthTokensController()
 
@@ -345,7 +345,7 @@ test.group('AuthTokensController', (group) => {
   test('destroy revokes token and returns success payload', async ({ assert }) => {
     const revokeStub = sandbox.stub(authTokenService, 'revokeToken').resolves(true)
     const ctx = createMockContext({
-      inputs: { pluginId: 'notarium', kind: 'browser_ext' },
+      inputs: { pluginId: 'example-app', kind: 'browser_ext' },
       params: { id: 'token-2' },
     })
     const controller = new AuthTokensController()
@@ -355,7 +355,7 @@ test.group('AuthTokensController', (group) => {
     assert.isTrue(
       revokeStub.calledWith({
         tenantId: 7,
-        pluginId: 'notarium',
+        pluginId: 'example-app',
         tokenId: 'token-2',
         kind: 'browser_ext',
         userId: 42,

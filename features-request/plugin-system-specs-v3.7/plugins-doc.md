@@ -1,5 +1,5 @@
-# Plugin Author Guide — Notarium Plugin System (Tier A & Tier B)
-This document is the **complete, authoritative guide** for building plugins that integrate cleanly and safely with the Notarium plugin system.
+# Plugin Author Guide — SaaS Plugin System (Tier A & Tier B)
+This document is the **complete, authoritative guide** for building plugins that integrate cleanly and safely with the SaaS plugin system.
 
 It covers:
 - What Tier A and Tier B plugins are allowed to do
@@ -59,7 +59,7 @@ Tier A cannot:
 - bypass tenancy or RBAC rules
 
 ### Tier B — App Plugin (moderately privileged)
-Tier B can build “full-blown app experiences” inside Notarium:
+Tier B can build “full-blown app experiences” inside the SaaS starter:
 - provide pages under `/apps/{pluginId}/...` (Next.js host route)
 - register API routes under `/api/v1/apps/{pluginId}/...` (Adonis)
 - define its own DB tables (tenant-scoped + RLS enforced)

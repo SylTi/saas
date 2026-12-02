@@ -45,9 +45,10 @@
     "test:watch": "vitest"
   },
   "devDependencies": {
-    "@types/react": "^19.0.0",
-    "typescript": "^5.6.3",
-    "vitest": "^2.0.5"
+    "@types/react": "^19.3.3",
+    "typescript": "^5.9.3",
+    "vitest": "^4.1.12",
+    "vite": "^8.4.0"
   },
   "peerDependencies": {
     "react": "^18.0.0 || ^19.0.0"

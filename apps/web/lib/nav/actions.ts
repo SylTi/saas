@@ -41,6 +41,7 @@ import { loadMainAppDesign } from '@saas/config/main-app'
 import { createDefaultNavModel } from './build-nav-model'
 import { verifyUserFromApi, buildNavContextFromUser } from '@/lib/server/auth'
 import { cookies } from 'next/headers'
+import { buildAuthCookieHeader } from '@/lib/server/auth-cookies'
 
 /**
  * DEPRECATED: Client-supplied context is no longer trusted for auth fields.
@@ -199,55 +200,6 @@ function getApiBaseUrl(): string {
  * Timeout for API fetch in milliseconds.
  */
 const NAV_FETCH_TIMEOUT_MS = 5000
-
-/**
- * Cookie names that are always forwarded to the API.
- */
-const AUTH_COOKIE_NAMES = new Set([
-  process.env.AUTH_SESSION_COOKIE_NAME ?? 'adonis-session',
-  'session',
-  'user-info',
-  '__session',
-  'auth_token',
-  'refresh_token',
-])
-
-/**
- * Check if a cookie name looks like an AdonisJS session data cookie.
- * AdonisJS stores session data in a cookie named with the session ID
- * (alphanumeric string, typically 20+ characters).
- */
-function isSessionDataCookie(name: string): boolean {
-  // Session IDs are alphanumeric, typically 20-40 characters
-  // Exclude known non-session cookies
-  const knownNonSession = new Set([
-    'saas-theme',
-    'tenant_id',
-    '__next_hmr_refresh_hash__',
-    'XSRF-TOKEN',
-  ])
-  if (knownNonSession.has(name)) {
-    return false
-  }
-  // Match alphanumeric strings of 15+ characters (session IDs)
-  return /^[a-z0-9]{15,}$/i.test(name)
-}
-
-/**
- * Build auth cookie header from request cookies.
- * Includes named auth cookies and AdonisJS session data cookies.
- */
-function buildAuthCookieHeader(
-  allCookies: Array<{ name: string; value: string }>
-): string | null {
-  const authCookies = allCookies.filter((c) =>
-    AUTH_COOKIE_NAMES.has(c.name) || isSessionDataCookie(c.name)
-  )
-  if (authCookies.length === 0) {
-    return null
-  }
-  return authCookies.map((c) => `${c.name}=${c.value}`).join('; ')
-}
 
 /**
  * Result type for API fetch with detailed status.

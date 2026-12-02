@@ -47,33 +47,37 @@ describe('proxy auth verification', () => {
     expect(global.fetch).not.toHaveBeenCalled()
   })
 
-  it('verifies session through /auth/me and allows authenticated user route', async () => {
-    vi.mocked(global.fetch).mockResolvedValue(
-      new Response(JSON.stringify({ data: { role: 'user' } }), {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
+  it.each(['legacy123456789012345', '83cd2dc4-f0f8-43e9-9977-447f5b0d7b91'])(
+    'verifies and forwards session %s through /auth/me',
+    async (sessionId) => {
+      vi.mocked(global.fetch).mockResolvedValue(
+        new Response(JSON.stringify({ data: { role: 'user' } }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      )
+
+      const request = createRequest('/dashboard', {
+        cookies: [
+          { name: 'adonis-session', value: 'session-id' },
+          { name: sessionId, value: 'encrypted-data' },
+          { name: '_ga', value: 'analytics' },
+        ],
       })
-    )
 
-    const request = createRequest('/dashboard', {
-      cookies: [
-        { name: 'adonis-session', value: 'session-id' },
-        { name: '_ga', value: 'analytics' },
-      ],
-    })
+      const response = await proxy(request)
 
-    const response = await proxy(request)
-
-    expect(response.status).toBe(200)
-    expect(global.fetch).toHaveBeenCalledWith(
-      expect.stringContaining('/api/v1/auth/me'),
-      expect.objectContaining({
-        headers: expect.objectContaining({
-          Cookie: 'adonis-session=session-id',
-        }),
-      })
-    )
-  })
+      expect(response.status).toBe(200)
+      expect(global.fetch).toHaveBeenCalledWith(
+        expect.stringContaining('/api/v1/auth/me'),
+        expect.objectContaining({
+          headers: expect.objectContaining({
+            Cookie: `adonis-session=session-id; ${sessionId}=encrypted-data`,
+          }),
+        })
+      )
+    }
+  )
 
   it('redirects non-admin users away from admin routes', async () => {
     vi.mocked(global.fetch).mockResolvedValue(

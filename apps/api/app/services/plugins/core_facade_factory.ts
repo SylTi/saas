@@ -242,8 +242,7 @@ function createPermissionsFacade(
           userId,
           tenantRole: (() => {
             const tenantWithMembership = boundContext.tenant as
-              | { membership?: { role?: unknown } }
-              | undefined
+              { membership?: { role?: unknown } } | undefined
             return typeof tenantWithMembership?.membership?.role === 'string'
               ? tenantWithMembership.membership.role
               : undefined

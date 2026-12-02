@@ -1,6 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { buildNavigationServerSide } from '@/lib/nav/actions'
 import { verifyUserFromApi } from '@/lib/server/auth'
 import { cookies } from 'next/headers'
+
+vi.mock('@saas/config/main-app', () => ({ loadMainAppDesign: vi.fn() }))
 
 vi.mock('next/headers', () => ({
   cookies: vi.fn(),
@@ -28,32 +31,64 @@ describe('verifyUserFromApi essentials', () => {
     expect(global.fetch).not.toHaveBeenCalled()
   })
 
-  it('forwards only auth cookies and returns user payload', async () => {
-    mockCookies.mockResolvedValue({
-      getAll: () => [
-        { name: 'adonis-session', value: 's1' },
-        { name: 'user-info', value: 'u1' },
-        { name: '_ga', value: 'ignored' },
-      ],
-    } as never)
+  it.each(['legacy123456789012345', '83cd2dc4-f0f8-43e9-9977-447f5b0d7b91'])(
+    'forwards only auth cookies for session %s',
+    async (sessionId) => {
+      mockCookies.mockResolvedValue({
+        getAll: () => [
+          { name: 'adonis-session', value: 's1' },
+          { name: 'user-info', value: 'u1' },
+          { name: sessionId, value: 'encrypted-data' },
+          { name: '_ga', value: 'ignored' },
+        ],
+      } as never)
 
-    vi.mocked(global.fetch).mockResolvedValue({
-      ok: true,
-      json: async () => ({ data: { id: 1, email: 'test@example.com', role: 'user' } }),
-    } as Response)
+      vi.mocked(global.fetch).mockResolvedValue({
+        ok: true,
+        json: async () => ({ data: { id: 1, email: 'test@example.com', role: 'user' } }),
+      } as Response)
 
-    const result = await verifyUserFromApi()
+      const result = await verifyUserFromApi()
 
-    expect(result).toMatchObject({ id: 1, email: 'test@example.com' })
-    expect(global.fetch).toHaveBeenCalledWith(
-      expect.stringContaining('/api/v1/auth/me'),
-      expect.objectContaining({
-        headers: expect.objectContaining({
-          Cookie: 'adonis-session=s1; user-info=u1',
-        }),
-      })
-    )
-  })
+      expect(result).toMatchObject({ id: 1, email: 'test@example.com' })
+      expect(global.fetch).toHaveBeenCalledWith(
+        expect.stringContaining('/api/v1/auth/me'),
+        expect.objectContaining({
+          headers: expect.objectContaining({
+            Cookie: `adonis-session=s1; user-info=u1; ${sessionId}=encrypted-data`,
+          }),
+        })
+      )
+    }
+  )
+
+  it.each(['legacy123456789012345', '83cd2dc4-f0f8-43e9-9977-447f5b0d7b91'])(
+    'forwards the data cookie for navigation session %s',
+    async (sessionId) => {
+      mockCookies.mockResolvedValue({
+        getAll: () => [
+          { name: 'adonis-session', value: 's1' },
+          { name: sessionId, value: 'encrypted-data' },
+          { name: '_ga', value: 'ignored' },
+        ],
+      } as never)
+
+      const data = { nav: {}, designId: null, isSafeMode: false }
+      vi.mocked(global.fetch).mockResolvedValue(
+        new Response(JSON.stringify({ data }), { status: 200 })
+      )
+
+      expect(await buildNavigationServerSide()).toEqual(data)
+      expect(global.fetch).toHaveBeenCalledWith(
+        expect.stringContaining('/api/v1/navigation/model'),
+        expect.objectContaining({
+          headers: expect.objectContaining({
+            Cookie: `adonis-session=s1; ${sessionId}=encrypted-data`,
+          }),
+        })
+      )
+    }
+  )
 
   it('returns null when API responds non-ok', async () => {
     mockCookies.mockResolvedValue({ getAll: () => [{ name: 'session', value: 'bad' }] } as never)

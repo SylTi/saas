@@ -2,15 +2,6 @@ import type { HttpContext } from '@adonisjs/core/http'
 import type { NextFn } from '@adonisjs/core/types/http'
 
 /**
- * Extends the request to include rawBody property
- */
-declare module '@adonisjs/core/http' {
-  interface Request {
-    rawBody?: string
-  }
-}
-
-/**
  * Raw body middleware captures the raw request body before it's parsed.
  * This is required for webhook signature verification.
  *

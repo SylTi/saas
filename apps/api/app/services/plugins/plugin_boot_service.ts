@@ -727,8 +727,7 @@ export default class PluginBootService {
 
     // Look for authzResolver export
     const resolver = (pluginModule as Record<string, unknown>).authzResolver as
-      | AuthzResolver
-      | undefined
+      AuthzResolver | undefined
     if (!resolver || typeof resolver !== 'function') {
       console.warn(
         `[PluginBootService] No authzResolver export found in plugin "${manifest.pluginId}"`

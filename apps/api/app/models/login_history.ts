@@ -6,13 +6,7 @@ import User from '#models/user'
 import Tenant from '#models/tenant'
 
 export type LoginMethod =
-  | 'password'
-  | 'google'
-  | 'github'
-  | 'microsoft'
-  | 'mfa'
-  | 'sso_oidc'
-  | 'sso_saml'
+  'password' | 'google' | 'github' | 'microsoft' | 'mfa' | 'sso_oidc' | 'sso_saml'
 
 export default class LoginHistory extends BaseModel {
   static table = 'login_history'

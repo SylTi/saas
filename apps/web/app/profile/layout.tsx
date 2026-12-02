@@ -26,7 +26,6 @@ const coreNavigation = [
  */
 function getPluginSettingsItems(userMenuSections: NavSectionWithIcons[]): NavItemWithIcon[] {
   // Look for sections with settings-related IDs
-  // The notarium plugin uses 'app.settings' section ID
   const settingsSections = userMenuSections.filter(
     (section) =>
       section.id.includes('settings') ||

@@ -187,8 +187,7 @@ test.group('LemonSqueezy Provider - Webhook Body Parsing', () => {
     }
 
     const customData = (body.meta as Record<string, unknown>).custom_data as
-      | Record<string, string>
-      | undefined
+      Record<string, string> | undefined
     assert.isUndefined(customData)
   })
 

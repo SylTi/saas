@@ -1590,11 +1590,7 @@ Per spec §5.2, all plugin routes (including main-app plugins) are namespaced un
 /api/v1/apps/{pluginId}/...
 ```
 
-For example, the notarium plugin routes are at:
-- `/api/v1/apps/notarium/records`
-- `/api/v1/apps/notarium/onboarding/status`
-- `/api/v1/apps/notarium/comments`
-- etc.
+For example, a notes plugin can register `/api/v1/apps/notes/notes`.
 
 ### List Available Plugins
 
@@ -1794,76 +1790,6 @@ DELETE /api/v1/apps/notes/notes/:id
 **Authentication:** Required
 **Headers:**
 - `X-Tenant-ID`: Required tenant ID
-
----
-
-## Plugin: Notarium (Token APIs)
-
-Notarium uses the core `/api/v1/auth-tokens` endpoints for profile-managed tokens.
-Plugin-namespaced token routes (if present) are considered legacy and are not recommended for new integrations.
-
-**Base URL:** `/api/v1/apps/notarium`
-
-### List MCP Integration Tokens
-
-```
-GET /api/v1/apps/notarium/integration-tokens
-```
-
-**Authentication:** Required
-**Headers:**
-- `X-Tenant-ID`: Required tenant ID
-
-### Create MCP Integration Token
-
-```
-POST /api/v1/apps/notarium/integration-tokens
-```
-
-**Authentication:** Required
-**Headers:**
-- `X-Tenant-ID`: Required tenant ID
-
-**Request Body:**
-```json
-{
-  "name": "Claude Desktop",
-  "scopes": ["mcp:read", "mcp:bookmark_write"],
-  "expiresAt": "2026-12-31T00:00:00.000Z",
-  "rateLimits": {
-    "bookmarksPerHour": 30,
-    "draftsPerDay": 10
-  }
-}
-```
-
-### Revoke MCP Integration Token
-
-```
-DELETE /api/v1/apps/notarium/integration-tokens/:id
-```
-
-**Authentication:** Required
-**Headers:**
-- `X-Tenant-ID`: Required tenant ID
-
-### List Browser Extension Tokens
-
-```
-GET /api/v1/apps/notarium/browser-ext-tokens
-```
-
-### Create Browser Extension Token
-
-```
-POST /api/v1/apps/notarium/browser-ext-tokens
-```
-
-### Revoke Browser Extension Token
-
-```
-DELETE /api/v1/apps/notarium/browser-ext-tokens/:id
-```
 
 ---
 

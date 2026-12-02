@@ -933,33 +933,17 @@ export function renderHeader({
 
 ## 9) Deployment Override (Switching Main-App Plugins)
 
-The skeleton never imports directly from plugin packages. Instead, it imports from `@saas/config/main-app` which re-exports from the configured main-app plugin.
+The skeleton never imports directly from plugin packages. Instead, it imports from `@saas/config/main-app` which loads the configured main-app design.
 
-### 9.1 Single file configuration
+### 9.1 Local main-app configuration
 
-All main-app configuration is in **one file**: `packages/config/plugins.config.ts`
+A fresh checkout uses the starter main-app plugin. To develop a separate main-app locally:
 
-To switch main-app plugins (e.g., from `@plugins/main-app` to `@plugins/notarium`):
-
-```bash
-# 1. Mark the file as skip-worktree so local changes aren't committed
-git update-index --skip-worktree packages/config/plugins.config.ts
-```
-
-```typescript
-// 2. Update MAIN_APP_PLUGIN config
-export const MAIN_APP_PLUGIN: PluginConfig = {
-  id: 'notarium',
-  packageName: '@plugins/notarium',
-  serverImport: () => import('@plugins/notarium'),
-  clientImport: () => import('@plugins/notarium/client'),
-  manifestImport: () => import('@plugins/notarium/plugin.meta.json'),
-}
-
-// 3. Update the re-exports at the bottom of the file
-export { design } from '@plugins/notarium'
-export { clientDesign } from '@plugins/notarium/client'
-```
+1. Put the plugin package in `plugins/<plugin-id>` and add that checkout to Git's local exclude file.
+2. Set its ID and package name in `MAIN_APP_PLUGIN` in `packages/config/plugins.config.ts`. Use literal imports for its client and manifest.
+3. In `MAIN_APP_PLUGIN`, set `serverEntrypoint` to the new package's full import specifier, such as `@plugins/example` or `@plugins/example/server`.
+4. Add its workspace dependency in `packages/config/package.json` and update `packages/config/main-app.css` to import its Tailwind sources.
+5. Run `pnpm install` and `pnpm run build` from the workspace root. Keep the deployment-specific config and lockfile changes in the local checkout.
 
 ### 9.2 What the main-app plugin provides
 
@@ -977,8 +961,8 @@ Example:
 appTokens() {
   return {
     cssVars: { '--brand': '#4f46e5', ... },
-    appName: 'Notarium',
-    appDescription: 'Knowledge management system',
+    appName: 'Example App',
+    appDescription: 'Example application',
     logoUrl: '/logo.svg',
     faviconUrl: '/favicon.png',
   }
@@ -994,7 +978,7 @@ The skeleton uses these import paths (never direct plugin imports):
 | `@saas/config/main-app` | Server-side design |
 | `@saas/config/main-app/client` | Client-side design |
 
-These re-export from `plugins.config.ts`, which points to the actual plugin.
+These helpers load the selected plugin design through the client and server loader maps.
 
 ---
 
@@ -1007,7 +991,7 @@ These re-export from `plugins.config.ts`, which points to the actual plugin.
 - [x] Implement override fallback for admin/auth
 - [x] Add SAFE_MODE to disable overrides and non-core plugins for recovery
 - [x] Collision check includes userMenu sections and items
-- [x] Single-file deployment override via `plugins.config.ts`
+- [x] Configurable main-app selection
 - [x] Metadata (title, description, favicon) from plugin's `appTokens()`
 
 ---

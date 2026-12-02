@@ -261,8 +261,8 @@ describe('validatePluginManifest', () => {
     it('accepts tables for main-app with correct prefix', () => {
       const manifest = createBaseManifest({
         tier: 'main-app',
-        pluginId: 'notarium',
-        tables: [{ name: 'plugin_notarium_records', hasTenantId: true }],
+        pluginId: 'example_app',
+        tables: [{ name: 'plugin_example_app_records', hasTenantId: true }],
         requestedCapabilities: [
           { capability: 'ui:design:global', reason: 'Theme' },
         ],
@@ -276,7 +276,7 @@ describe('validatePluginManifest', () => {
     it('rejects tables for main-app with wrong prefix', () => {
       const manifest = createBaseManifest({
         tier: 'main-app',
-        pluginId: 'notarium',
+        pluginId: 'example_app',
         tables: [{ name: 'wrong_prefix_table', hasTenantId: true }],
         requestedCapabilities: [
           { capability: 'ui:design:global', reason: 'Theme' },
@@ -286,7 +286,7 @@ describe('validatePluginManifest', () => {
       const result = validatePluginManifest(manifest)
 
       expect(result.valid).toBe(false)
-      expect(result.errors.some(e => e.includes('prefixed with "plugin_notarium_"'))).toBe(true)
+      expect(result.errors.some(e => e.includes('prefixed with "plugin_example_app_"'))).toBe(true)
     })
 
     it('accepts migrations for main-app', () => {
@@ -306,7 +306,7 @@ describe('validatePluginManifest', () => {
     it('accepts authzNamespace for main-app', () => {
       const manifest = createBaseManifest({
         tier: 'main-app',
-        authzNamespace: 'notarium.',
+        authzNamespace: 'example_app.',
         requestedCapabilities: [
           { capability: 'ui:design:global', reason: 'Theme' },
         ],
@@ -319,11 +319,11 @@ describe('validatePluginManifest', () => {
 
     it('accepts valid main-app manifest', () => {
       const manifest: PluginManifest = {
-        pluginId: 'notarium',
-        packageName: '@plugins/notarium',
+        pluginId: 'example_app',
+        packageName: '@plugins/example_app',
         version: '1.0.0',
         tier: 'main-app',
-        displayName: 'Notarium',
+        displayName: 'Example App',
         requestedCapabilities: [
           { capability: 'ui:design:global', reason: 'Theme ownership' },
           { capability: 'ui:nav:baseline', reason: 'Baseline navigation' },
@@ -338,18 +338,18 @@ describe('validatePluginManifest', () => {
 
     it('accepts full main-app manifest with tables, migrations, and authzNamespace', () => {
       const manifest: PluginManifest = {
-        pluginId: 'notarium',
-        packageName: '@plugins/notarium',
+        pluginId: 'example_app',
+        packageName: '@plugins/example_app',
         version: '1.0.0',
         tier: 'main-app',
-        displayName: 'Notarium',
-        authzNamespace: 'notarium.',
+        displayName: 'Example App',
+        authzNamespace: 'example_app.',
         migrations: { dir: './database/migrations', schemaVersion: 1 },
         tables: [
-          { name: 'plugin_notarium_records', hasTenantId: true },
-          { name: 'plugin_notarium_record_types', hasTenantId: false },
+          { name: 'plugin_example_app_records', hasTenantId: true },
+          { name: 'plugin_example_app_record_types', hasTenantId: false },
         ],
-        globalTables: ['plugin_notarium_record_types'],
+        globalTables: ['plugin_example_app_record_types'],
         requestedCapabilities: [
           { capability: 'ui:design:global', reason: 'Theme ownership' },
           { capability: 'ui:nav:baseline', reason: 'Baseline navigation' },

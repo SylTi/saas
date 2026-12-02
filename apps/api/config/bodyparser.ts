@@ -13,6 +13,7 @@ const bodyParserConfig = defineConfig({
    */
   form: {
     convertEmptyStringsToNull: true,
+    trimWhitespaces: false,
     types: ['application/x-www-form-urlencoded'],
   },
 
@@ -21,6 +22,7 @@ const bodyParserConfig = defineConfig({
    */
   json: {
     convertEmptyStringsToNull: true,
+    trimWhitespaces: false,
     types: [
       'application/json',
       'application/json-patch+json',
@@ -54,6 +56,7 @@ const bodyParserConfig = defineConfig({
      */
     autoProcess: true,
     convertEmptyStringsToNull: true,
+    trimWhitespaces: false,
     processManually: [],
 
     /**

@@ -74,7 +74,7 @@ function areScopesAllowed(scopes: string[], allowedScopes: Set<string>): boolean
  */
 export default class AuthTokensController {
   /**
-   * GET /api/v1/auth-tokens?pluginId=notarium&kind=integration
+   * GET /api/v1/auth-tokens?pluginId=example-app&kind=integration
    */
   async index({ request, response, tenant, auth }: HttpContext): Promise<void> {
     const pluginId = request.input('pluginId')
@@ -234,7 +234,7 @@ export default class AuthTokensController {
   }
 
   /**
-   * DELETE /api/v1/auth-tokens/:id?pluginId=notarium&kind=integration
+   * DELETE /api/v1/auth-tokens/:id?pluginId=example-app&kind=integration
    */
   async destroy({ request, params, response, tenant, auth }: HttpContext): Promise<void> {
     const pluginId = request.input('pluginId')

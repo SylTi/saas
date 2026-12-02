@@ -35,7 +35,7 @@ describe("Header override", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockUseThemeTokens.mockReturnValue({
-      appName: "Notarium",
+      appName: "Example App",
       logoUrl: null,
     });
     mockUseAuth.mockReturnValue({

@@ -20,14 +20,14 @@ saas-monorepo/
 ## Stack Technique
 
 ### Frontend (apps/web)
-- **Framework**: Next.js 15+ avec App Router
+- **Framework**: Next.js 16 avec App Router
 - **Langage**: TypeScript
 - **Styling**: Tailwind CSS
 - **Composants UI**: shadcn/ui
 - **Gestion d'état**: React hooks natifs (extensible avec Zustand/Jotai si besoin)
 
 ### Backend (apps/api)
-- **Framework**: AdonisJS 6+
+- **Framework**: AdonisJS 7
 - **Langage**: TypeScript
 - **ORM**: Lucid (inclus dans AdonisJS)
 - **Authentification**: AdonisJS Auth avec sessions

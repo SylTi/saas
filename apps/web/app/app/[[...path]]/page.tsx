@@ -2,7 +2,7 @@
  * Main App Dispatcher Route
  *
  * Hosts the configured main-app plugin at /app/*.
- * This matches main-app plugin expectations (e.g. notarium pages use /app paths).
+ * Main-app plugin pages use /app paths.
  */
 
 import { notFound, redirect } from 'next/navigation'

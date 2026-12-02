@@ -52,6 +52,7 @@ coverage/
 packages/config/plugins.*.js
 packages/config/plugins.*.d.ts.map
 packages/config/plugins.client.d.ts
+packages/config/plugins.config.d.ts
 packages/config/plugins.server.d.ts
 packages/config/plugins.migrations.d.ts
 
@@ -65,9 +66,7 @@ packages/shared/src/**/*.js.map
 packages/shared/src/**/*.d.ts
 packages/shared/src/**/*.d.ts.map
 
-# Notarium plugin (local development only)
-plugins/notarium/
-apps/web/components/notarium/
+# Local plugin outputs
 apps/web/public/plugins/
 apps/web/app/app/
 
@@ -99,3 +98,4 @@ plugins/workers/
 #   pnpm run plugins:local:on
 #   pnpm run plugins:local:status
 #   pnpm run plugins:local:off   # before pull/rebase
+/apps/api/.adonisjs/

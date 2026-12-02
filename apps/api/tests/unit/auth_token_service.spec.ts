@@ -108,7 +108,7 @@ test.group('AuthTokenService', (group) => {
       tenantId: tenant.id,
       userId: user.id,
       actorUserId: user.id,
-      pluginId: 'notarium',
+      pluginId: 'example-app',
       kind: 'integration',
       name: 'Primary MCP',
       scopes: ['mcp:read'],
@@ -146,7 +146,7 @@ test.group('AuthTokenService', (group) => {
       tenantId: tenant.id,
       userId: user.id,
       actorUserId: user.id,
-      pluginId: 'notarium',
+      pluginId: 'example-app',
       kind: 'integration',
       name: 'First token',
       scopes: ['mcp:read'],
@@ -157,7 +157,7 @@ test.group('AuthTokenService', (group) => {
         tenantId: tenant.id,
         userId: user.id,
         actorUserId: user.id,
-        pluginId: 'notarium',
+        pluginId: 'example-app',
         kind: 'integration',
         name: 'Second token',
         scopes: ['mcp:read'],
@@ -176,7 +176,7 @@ test.group('AuthTokenService', (group) => {
       tenantId: tenant.id,
       userId: user.id,
       actorUserId: user.id,
-      pluginId: 'notarium',
+      pluginId: 'example-app',
       kind: 'integration',
       name: 'Integration',
       scopes: ['mcp:read'],
@@ -185,7 +185,7 @@ test.group('AuthTokenService', (group) => {
       tenantId: tenant.id,
       userId: user.id,
       actorUserId: user.id,
-      pluginId: 'notarium',
+      pluginId: 'example-app',
       kind: 'browser_ext',
       name: 'Browser',
       scopes: ['browser:read'],
@@ -202,7 +202,7 @@ test.group('AuthTokenService', (group) => {
 
     const tokens = await service.listTokens({
       tenantId: tenant.id,
-      pluginId: 'notarium',
+      pluginId: 'example-app',
       kind: 'integration',
       actorUserId: user.id,
     })
@@ -227,7 +227,7 @@ test.group('AuthTokenService', (group) => {
       tenantId: tenant.id,
       userId: user.id,
       actorUserId: user.id,
-      pluginId: 'notarium',
+      pluginId: 'example-app',
       kind: 'integration',
       name: 'User token',
       scopes: ['mcp:read'],
@@ -236,7 +236,7 @@ test.group('AuthTokenService', (group) => {
       tenantId: tenant.id,
       userId: otherUser.id,
       actorUserId: otherUser.id,
-      pluginId: 'notarium',
+      pluginId: 'example-app',
       kind: 'integration',
       name: 'Other token',
       scopes: ['mcp:read'],
@@ -244,7 +244,7 @@ test.group('AuthTokenService', (group) => {
 
     const tokens = await service.listTokens({
       tenantId: tenant.id,
-      pluginId: 'notarium',
+      pluginId: 'example-app',
       userId: user.id,
       actorUserId: user.id,
     })
@@ -261,7 +261,7 @@ test.group('AuthTokenService', (group) => {
       tenantId: tenant.id,
       userId: owner.id,
       actorUserId: owner.id,
-      pluginId: 'notarium',
+      pluginId: 'example-app',
       kind: 'integration',
       name: 'Owner token',
       scopes: ['mcp:read'],
@@ -271,7 +271,7 @@ test.group('AuthTokenService', (group) => {
       () =>
         service.listTokens({
           tenantId: tenant.id,
-          pluginId: 'notarium',
+          pluginId: 'example-app',
           userId: owner.id,
           actorUserId: member.id,
         }),
@@ -287,7 +287,7 @@ test.group('AuthTokenService', (group) => {
       () =>
         service.listTokens({
           tenantId: tenant.id,
-          pluginId: 'notarium',
+          pluginId: 'example-app',
           actorUserId: member.id,
         }),
       'Forbidden: cannot manage auth tokens for another user'
@@ -301,7 +301,7 @@ test.group('AuthTokenService', (group) => {
       tenantId: tenant.id,
       userId: user.id,
       actorUserId: user.id,
-      pluginId: 'notarium',
+      pluginId: 'example-app',
       kind: 'integration',
       name: 'To revoke',
       scopes: ['mcp:read'],
@@ -318,7 +318,7 @@ test.group('AuthTokenService', (group) => {
 
     const revoked = await service.revokeToken({
       tenantId: tenant.id,
-      pluginId: 'notarium',
+      pluginId: 'example-app',
       tokenId: created.token.id,
       kind: 'integration',
       actorUserId: user.id,
@@ -341,7 +341,7 @@ test.group('AuthTokenService', (group) => {
       tenantId: tenant.id,
       userId: otherUser.id,
       actorUserId: otherUser.id,
-      pluginId: 'notarium',
+      pluginId: 'example-app',
       kind: 'integration',
       name: 'Other user token',
       scopes: ['mcp:read'],
@@ -349,7 +349,7 @@ test.group('AuthTokenService', (group) => {
 
     const revoked = await service.revokeToken({
       tenantId: tenant.id,
-      pluginId: 'notarium',
+      pluginId: 'example-app',
       tokenId: created.token.id,
       kind: 'integration',
       userId: user.id,
@@ -367,7 +367,7 @@ test.group('AuthTokenService', (group) => {
       tenantId: tenant.id,
       userId: owner.id,
       actorUserId: owner.id,
-      pluginId: 'notarium',
+      pluginId: 'example-app',
       kind: 'integration',
       name: 'Owner token',
       scopes: ['mcp:read'],
@@ -377,7 +377,7 @@ test.group('AuthTokenService', (group) => {
       () =>
         service.revokeToken({
           tenantId: tenant.id,
-          pluginId: 'notarium',
+          pluginId: 'example-app',
           tokenId: created.token.id,
           kind: 'integration',
           userId: owner.id,
@@ -394,14 +394,14 @@ test.group('AuthTokenService', (group) => {
       tenantId: tenant.id,
       userId: user.id,
       actorUserId: user.id,
-      pluginId: 'notarium',
+      pluginId: 'example-app',
       kind: 'integration',
       name: 'Validator',
-      scopes: ['mcp:read', 'mcp:bookmark_write'],
+      scopes: ['mcp:read', 'mcp:write'],
     })
 
     const valid = await service.validateToken({
-      pluginId: 'notarium',
+      pluginId: 'example-app',
       kind: 'integration',
       tokenValue: created.tokenValue,
       requiredScopes: ['mcp:read'],
@@ -414,10 +414,10 @@ test.group('AuthTokenService', (group) => {
     }
 
     const invalidScope = await service.validateToken({
-      pluginId: 'notarium',
+      pluginId: 'example-app',
       kind: 'integration',
       tokenValue: created.tokenValue,
-      requiredScopes: ['mcp:meeting_note_draft_write'],
+      requiredScopes: ['mcp:admin'],
     })
     assert.isFalse(invalidScope.valid)
   })
@@ -429,7 +429,7 @@ test.group('AuthTokenService', (group) => {
       tenantId: tenant.id,
       userId: user.id,
       actorUserId: user.id,
-      pluginId: 'notarium',
+      pluginId: 'example-app',
       kind: 'integration',
       name: 'Expired',
       scopes: ['mcp:read'],
@@ -437,7 +437,7 @@ test.group('AuthTokenService', (group) => {
     })
 
     const result = await service.validateToken({
-      pluginId: 'notarium',
+      pluginId: 'example-app',
       kind: 'integration',
       tokenValue: created.tokenValue,
     })
@@ -456,14 +456,14 @@ test.group('AuthTokenService', (group) => {
       tenantId: tenant.id,
       userId: user.id,
       actorUserId: user.id,
-      pluginId: 'notarium',
+      pluginId: 'example-app',
       kind: 'integration',
       name: 'Tenant-bound',
       scopes: ['mcp:read'],
     })
 
     const result = await service.validateToken({
-      pluginId: 'notarium',
+      pluginId: 'example-app',
       kind: 'integration',
       tokenValue: created.tokenValue,
       expectedTenantId: otherTenant.id,
@@ -491,7 +491,7 @@ test.group('AuthTokenService', (group) => {
           tenantId: tenant.id,
           userId: outsider.id,
           actorUserId: owner.id,
-          pluginId: 'notarium',
+          pluginId: 'example-app',
           kind: 'integration',
           name: 'Outsider token',
           scopes: ['mcp:read'],

@@ -525,7 +525,7 @@ Protect:
 Example idea:
 
 ```ts
-const BOOT_KEY = Symbol.for("notarium.plugins.booted");
+const BOOT_KEY = Symbol.for("example-app.plugins.booted");
 if ((globalThis as any)[BOOT_KEY]) return;
 (globalThis as any)[BOOT_KEY] = true;
 ```

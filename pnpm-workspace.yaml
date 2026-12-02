@@ -3,3 +3,8 @@ packages:
   - 'apps/*'
   - 'packages/*'
   - 'plugins/*'
+
+overrides:
+  'test-exclude@8>glob': ^14.0.6
+  'test-exclude@8>minimatch': ^11.0.10
+  'vite@8>esbuild': ^0.28.2

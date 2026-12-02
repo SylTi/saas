@@ -112,7 +112,7 @@ export function ShellWrapper({
     }
 
     // During navigation bootstrap, keep plugin AppShell for app area so
-    // plugin context providers remain available (e.g. notarium RecordsProvider).
+    // plugin context providers remain available.
     if (isLoading && area !== 'app') {
       return renderDefaultShell(children)
     }

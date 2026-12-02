@@ -583,7 +583,7 @@ export function validatePluginManifest(manifest: PluginManifest): {
 
     // Validate authzNamespace if present
     if (manifest.authzNamespace && !manifest.authzNamespace.endsWith('.')) {
-      errors.push('authzNamespace must end with a dot (e.g., "notarium.")')
+      errors.push('authzNamespace must end with a dot (e.g., "example-app.")')
     }
 
     // Main-app must request design capabilities

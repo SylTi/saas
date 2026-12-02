@@ -4,8 +4,8 @@ Projet SaaS fullstack avec architecture monorepo, TypeScript strict et stack mod
 
 ## Stack
 
-- **Frontend**: Next.js 15 (App Router) + Tailwind CSS + shadcn/ui
-- **Backend**: AdonisJS 6 + Lucid ORM
+- **Frontend**: Next.js 16 (App Router) + Tailwind CSS + shadcn/ui
+- **Backend**: AdonisJS 7 + Lucid ORM
 - **Database**: PostgreSQL (Supabase)
 - **Language**: TypeScript partout
 - **Package Manager**: pnpm workspaces

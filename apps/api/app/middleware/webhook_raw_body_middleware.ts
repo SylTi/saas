@@ -5,7 +5,7 @@ import type { NextFn } from '@adonisjs/core/types/http'
  * Extends the request to include rawBody property
  */
 declare module '@adonisjs/core/http' {
-  interface Request {
+  interface HttpRequest {
     rawBody?: string
   }
 }

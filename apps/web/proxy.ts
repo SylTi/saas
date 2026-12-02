@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import type { NextRequest } from 'next/server'
+import { buildAuthCookieHeader } from '@/lib/server/auth-cookies'
 
 const AUTH_FETCH_TIMEOUT_MS = 3000
 
@@ -8,15 +9,6 @@ const TRUSTED_API_ORIGINS = new Set([
   'http://127.0.0.1:3333',
   // Add production origins here, e.g.:
   // 'https://api.yourdomain.com',
-])
-
-const AUTH_COOKIE_NAMES = new Set([
-  process.env.AUTH_SESSION_COOKIE_NAME ?? 'adonis-session',
-  'session',
-  'user-info',
-  '__session',
-  'auth_token',
-  'refresh_token',
 ])
 
 /**
@@ -38,14 +30,6 @@ const publicRoutes = [
 const adminRoutes = ['/admin']
 
 type UserRole = 'admin' | 'user' | 'guest'
-
-function isSessionDataCookie(name: string): boolean {
-  const knownNonSession = new Set(['theme', 'tenant_id', '__next_hmr_refresh_hash__', 'XSRF-TOKEN'])
-  if (knownNonSession.has(name)) {
-    return false
-  }
-  return /^[a-z0-9]{15,}$/i.test(name)
-}
 
 function isTrustedOrigin(url: string): boolean {
   try {
@@ -116,18 +100,6 @@ function isStaticOrApi(pathname: string): boolean {
   )
 }
 
-function buildAuthCookieHeader(request: NextRequest): string | null {
-  const authCookies = request.cookies
-    .getAll()
-    .filter((cookie) => AUTH_COOKIE_NAMES.has(cookie.name) || isSessionDataCookie(cookie.name))
-
-  if (authCookies.length === 0) {
-    return null
-  }
-
-  return authCookies.map((cookie) => `${cookie.name}=${cookie.value}`).join('; ')
-}
-
 function parseRoleFromAuthMeResponse(payload: unknown): UserRole | null {
   if (!payload || typeof payload !== 'object') {
     return null
@@ -152,7 +124,7 @@ async function getVerifiedRole(request: NextRequest): Promise<UserRole | null> {
     return null
   }
 
-  const cookieHeader = buildAuthCookieHeader(request)
+  const cookieHeader = buildAuthCookieHeader(request.cookies.getAll())
   if (!cookieHeader) {
     return null
   }

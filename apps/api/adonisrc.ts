@@ -1,6 +1,9 @@
+import { indexPolicies } from '@adonisjs/bouncer'
 import { defineConfig } from '@adonisjs/core/app'
+import { indexEntities } from '@adonisjs/core/generators'
 
 export default defineConfig({
+  hooks: { init: [indexEntities(), indexPolicies()] },
   /*
   |--------------------------------------------------------------------------
   | Experimental flags
@@ -96,12 +99,12 @@ export default defineConfig({
   tests: {
     suites: [
       {
-        files: ['tests/unit/**/*.spec(.ts|.js)', '../plugins/*/tests/unit/**/*.spec(.ts|.js)'],
+        files: ['tests/unit/**/*.spec.{ts,js}', '../plugins/*/tests/unit/**/*.spec.{ts,js}'],
         name: 'unit',
         timeout: 2000,
       },
       {
-        files: ['tests/functional/**/*.spec(.ts|.js)', '../plugins/*/tests/api/**/*.spec(.ts|.js)'],
+        files: ['tests/functional/**/*.spec.{ts,js}', '../plugins/*/tests/api/**/*.spec.{ts,js}'],
         name: 'functional',
         timeout: 30000,
       },

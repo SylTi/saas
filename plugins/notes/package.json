@@ -24,17 +24,17 @@
     "dev": "tsc -p tsconfig.build.json --watch"
   },
   "dependencies": {
-    "@adonisjs/lucid": "^21.6.1",
+    "@adonisjs/lucid": "^22.5.1",
     "@saas/plugins-core": "workspace:*",
     "@saas/shared": "workspace:*",
     "@saas/ui": "workspace:*",
     "lucide-react": "^0.561.0",
-    "sonner": "^2.0.7"
+    "sonner": "^2.0.8"
   },
   "devDependencies": {
-    "@types/node": "^20.19.27",
-    "@types/react": "^19.2.7",
-    "typescript": "^5.6.3"
+    "@types/node": "^20.19.43",
+    "@types/react": "^19.3.3",
+    "typescript": "^5.9.3"
   },
   "peerDependencies": {
     "react": "^18.0.0 || ^19.0.0"
