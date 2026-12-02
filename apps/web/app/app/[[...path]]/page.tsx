@@ -42,6 +42,7 @@ export default async function MainAppDispatcherPage({
     redirect(`/login?callbackUrl=${encodeURIComponent(callbackPath)}`)
   }
 
+  const workspaceKey = `${currentUser.id}:${currentUser.currentTenantId ?? 'none'}`
   const pluginId = getMainAppPluginId()
   const fullPath = path.length > 0 ? `/${path.join('/')}` : '/'
 
@@ -63,7 +64,7 @@ export default async function MainAppDispatcherPage({
 
   const PluginApp = (pluginModule as { default?: React.ComponentType<{ path: string }> }).default
   if (PluginApp && typeof PluginApp === 'function') {
-    return <PluginApp path={fullPath} />
+    return <PluginApp key={workspaceKey} path={fullPath} />
   }
 
   const matchPage = (pluginModule as { matchPage?: (pathname: string) => PageMatch | null }).matchPage
@@ -75,7 +76,7 @@ export default async function MainAppDispatcherPage({
 
     const MatchedPage = pageMatch.component
     return (
-      <Suspense fallback={<div className="container mx-auto py-8">{t('common.loading')}</div>}>
+      <Suspense key={workspaceKey} fallback={<div className="container mx-auto py-8">{t('common.loading')}</div>}>
         <MatchedPage params={pageMatch.params} />
       </Suspense>
     )
