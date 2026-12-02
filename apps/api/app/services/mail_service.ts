@@ -282,14 +282,15 @@ If you don't want to join this workspace, you can safely ignore this email.
   async sendSubscriptionExpirationEmail(
     email: string,
     userName: string,
-    tenantName: string,
+    workspace: { id: number; name: string },
     expiredTier: string
   ): Promise<SendResult> {
-    const renewUrl = `${this.frontendUrl}/dashboard/billing`
+    const renewUrl = `${this.frontendUrl}/billing`
 
     // Escape user-provided values to prevent HTML injection
     const safeName = escapeHtml(userName || 'there')
-    const safeTenantName = escapeHtml(tenantName)
+    const workspaceLabel = `${workspace.name} (#${workspace.id})`
+    const safeWorkspaceLabel = escapeHtml(workspaceLabel)
     const safeTier = escapeHtml(expiredTier)
 
     const html = `
@@ -306,10 +307,10 @@ If you don't want to join this workspace, you can safely ignore this email.
   </div>
   <div style="background: #f9f9f9; padding: 30px; border-radius: 0 0 10px 10px; border: 1px solid #eee; border-top: none;">
     <p>Hi ${safeName},</p>
-    <p>Your <strong>${safeTier}</strong> subscription for <strong>${safeTenantName}</strong> has expired.</p>
-    <p>Your workspace has been downgraded to the free tier. To regain access to premium features, please renew your subscription.</p>
+    <p>Your <strong>${safeTier}</strong> subscription for <strong>${safeWorkspaceLabel}</strong> has expired.</p>
+    <p>Your workspace has moved to the default plan. Select <strong>${safeWorkspaceLabel}</strong> in the workspace switcher before choosing a plan.</p>
     <div style="text-align: center; margin: 30px 0;">
-      <a href="${renewUrl}" style="background: #fcb69f; color: #333; padding: 14px 28px; text-decoration: none; border-radius: 6px; font-weight: 600; display: inline-block;">Renew Subscription</a>
+      <a href="${renewUrl}" style="background: #fcb69f; color: #333; padding: 14px 28px; text-decoration: none; border-radius: 6px; font-weight: 600; display: inline-block;">Open billing</a>
     </div>
     <hr style="border: none; border-top: 1px solid #eee; margin: 30px 0;">
     <p style="color: #999; font-size: 12px;">If you have any questions about your subscription, please contact our support team.</p>
@@ -318,11 +319,13 @@ If you don't want to join this workspace, you can safely ignore this email.
 </html>`
 
     const text = `
-Hi ${safeName},
+Hi ${userName || 'there'},
 
-Your ${safeTier} subscription for "${safeTenantName}" has expired.
+Your ${expiredTier} subscription for "${workspaceLabel}" has expired.
 
-Your workspace has been downgraded to the free tier. To regain access to premium features, please renew your subscription:
+Your workspace has moved to the default plan. Select ${workspaceLabel} in the workspace switcher before choosing a plan.
+
+Open billing:
 ${renewUrl}
 
 If you have any questions about your subscription, please contact our support team.

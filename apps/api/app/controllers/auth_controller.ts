@@ -204,7 +204,7 @@ export default class AuthController {
     const { personalTenant, joinedTenant } = await systemOps.withSystemContext(async (trx) => {
       // Create personal tenant for every user (tenant is the billing unit)
       const personalTenantSlug = `personal-${string.slug(user.email.split('@')[0]).toLowerCase()}-${string.random(4).toLowerCase()}`
-      const newPersonalTenant = await Tenant.create(
+      const newPersonalTenant = await Tenant.createWithMainApp(
         {
           name: user.fullName || user.email.split('@')[0],
           slug: personalTenantSlug,
@@ -213,7 +213,7 @@ export default class AuthController {
           balance: 0,
           balanceCurrency: 'usd',
         },
-        { client: trx }
+        trx
       )
 
       // Add user as owner of their personal tenant

@@ -1,4 +1,7 @@
 import { DateTime } from 'luxon'
+import { pluginRegistry } from '@saas/plugins-core'
+import { setRlsContext, setSystemRlsContext } from '#utils/rls_context'
+import type { ModelAttributes } from '@adonisjs/lucid/types/model'
 import { column, hasMany, belongsTo } from '@adonisjs/lucid/orm'
 import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
 import BaseModel from '#models/base_model'
@@ -17,6 +20,26 @@ export interface TenantQuotaOverrides {
 
 export default class Tenant extends BaseModel {
   static table = 'tenants'
+
+  /** Provision a workspace within the caller’s system RLS transaction. */
+  static async createWithMainApp(
+    values: Partial<ModelAttributes<Tenant>>,
+    trx: TransactionClientContract
+  ): Promise<Tenant> {
+    const tenant = await this.create(values, { client: trx })
+    const mainApp = pluginRegistry.getByTier('main-app').find(({ status }) => status === 'active')
+    if (mainApp) {
+      await setRlsContext(trx, tenant.id)
+      await trx.table('plugin_states').insert({
+        tenant_id: tenant.id,
+        plugin_id: mainApp.manifest.pluginId,
+        version: mainApp.manifest.version,
+        enabled: true,
+      })
+      await setSystemRlsContext(trx)
+    }
+    return tenant
+  }
 
   @column({ isPrimary: true })
   declare id: number

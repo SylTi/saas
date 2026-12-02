@@ -520,7 +520,7 @@ export default class OAuthController {
       )
 
       // Create personal tenant for the user (tenants has RLS - system context allows this)
-      const personalTenant = await Tenant.create(
+      const personalTenant = await Tenant.createWithMainApp(
         {
           name: oauthUser.name || email?.split('@')[0] || `User ${user.id}`,
           slug: `personal-${user.id}-${Date.now()}`,
@@ -529,7 +529,7 @@ export default class OAuthController {
           balance: 0,
           balanceCurrency: 'usd',
         },
-        { client: trx }
+        trx
       )
 
       // Add user as owner of personal tenant (tenant_memberships has RLS)

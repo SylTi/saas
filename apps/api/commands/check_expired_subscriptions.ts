@@ -24,8 +24,14 @@ export default class CheckExpiredSubscriptions extends BaseCommand {
       // Send expiration emails
       for (const subscription of expiredSubscriptions) {
         try {
-          await subscriptionService.sendExpirationEmail(subscription)
-          this.logger.info(`Sent expiration email to tenant owner: ${subscription.ownerEmail}`)
+          const delivered = await subscriptionService.sendExpirationEmail(subscription)
+          if (delivered) {
+            this.logger.info(`Sent expiration email for tenant ${subscription.tenantId}`)
+          } else {
+            this.logger.info(
+              `Logged expiration email for tenant ${subscription.tenantId} in dev mode`
+            )
+          }
         } catch (error) {
           this.logger.error(`Failed to send email to ${subscription.ownerEmail}: ${error}`)
         }

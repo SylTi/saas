@@ -118,13 +118,13 @@ export default class TenantsController {
       }
 
       // Create tenant
-      const newTenant = await Tenant.create(
+      const newTenant = await Tenant.createWithMainApp(
         {
           name: name.trim(),
           slug,
           ownerId: user.id,
         },
-        { client: trx }
+        trx
       )
 
       // Add creator as owner

@@ -122,6 +122,7 @@ export function TenantSwitcher({
               >
                 <User className="mr-2 h-4 w-4" />
                 <span className="truncate flex-1">{tenant.name}</span>
+                <span className="shrink-0 text-muted-foreground">#{tenant.id}</span>
                 {tenant.id === user.currentTenantId && (
                   <Check className="ml-2 h-4 w-4" />
                 )}
@@ -144,6 +145,7 @@ export function TenantSwitcher({
               >
                 <Building2 className="mr-2 h-4 w-4" />
                 <span className="truncate flex-1">{tenant.name}</span>
+                <span className="shrink-0 text-muted-foreground">#{tenant.id}</span>
                 {tenant.id === user.currentTenantId && (
                   <Check className="ml-2 h-4 w-4" />
                 )}
