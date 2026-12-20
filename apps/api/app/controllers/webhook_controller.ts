@@ -10,7 +10,7 @@ export default class WebhookController {
    */
   async handleStripe({ request, response }: HttpContext): Promise<void> {
     try {
-      const rawBody = request.rawBody
+      const rawBody = request.raw()
 
       if (!rawBody) {
         return response.badRequest({
@@ -58,7 +58,7 @@ export default class WebhookController {
    */
   async handlePaddle({ request, response }: HttpContext): Promise<void> {
     try {
-      const rawBody = request.rawBody
+      const rawBody = request.raw()
 
       if (!rawBody) {
         return response.badRequest({
@@ -104,7 +104,7 @@ export default class WebhookController {
    */
   async handleLemonSqueezy({ request, response }: HttpContext): Promise<void> {
     try {
-      const rawBody = request.rawBody
+      const rawBody = request.raw()
 
       if (!rawBody) {
         return response.badRequest({
@@ -151,7 +151,7 @@ export default class WebhookController {
    */
   async handlePolar({ request, response }: HttpContext): Promise<void> {
     try {
-      const rawBody = request.rawBody
+      const rawBody = request.raw()
 
       if (!rawBody) {
         return response.badRequest({

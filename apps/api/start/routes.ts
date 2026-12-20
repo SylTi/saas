@@ -8,6 +8,7 @@
 */
 
 import router from '@adonisjs/core/services/router'
+import { paymentWebhooks } from '#constants/payment_webhooks'
 import { middleware } from '#start/kernel'
 import {
   loginThrottle,
@@ -272,19 +273,12 @@ router
       })
       .prefix('/billing')
       .use([middleware.auth(), middleware.tenant(), apiThrottle])
-
-    // Webhooks - No auth (uses signature verification)
-    // Raw body is captured by server-level WebhookRawBodyMiddleware before bodyparser runs
-    router
-      .group(() => {
-        router.post('/stripe', [WebhookController, 'handleStripe'])
-        router.post('/paddle', [WebhookController, 'handlePaddle'])
-        router.post('/lemonsqueezy', [WebhookController, 'handleLemonSqueezy'])
-        router.post('/polar', [WebhookController, 'handlePolar'])
-      })
-      .prefix('/webhooks')
   })
   .prefix('/api/v1')
+
+for (const [path, action] of Object.entries(paymentWebhooks)) {
+  router.post(path, [WebhookController, action])
+}
 
 // Enterprise features - consolidated in separate file (silently skipped if not available)
 await import('#start/routes_enterprise_all').catch(() => {})

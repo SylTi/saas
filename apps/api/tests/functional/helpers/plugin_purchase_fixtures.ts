@@ -133,10 +133,10 @@ export function chargeRefundedEvent(input: {
   })
 }
 
-export async function postStripeWebhook(payload: string): Promise<request.Response> {
+export function postStripeWebhook(payload: string, signedPayload = payload): request.Test {
   const stripe = new Stripe('sk_test_placeholder_for_tests')
   const signature = stripe.webhooks.generateTestHeaderString({
-    payload,
+    payload: signedPayload,
     secret: process.env.STRIPE_WEBHOOK_SECRET ?? '',
   })
   return request(BASE_URL)

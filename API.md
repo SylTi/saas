@@ -538,9 +538,14 @@ All admin routes require authentication and admin role.
 
 ## Webhooks
 
+The payment endpoints verify the provider signature against the original UTF-8 request body. Send the signed JSON exactly as provided. The maximum size is 1 MiB. A larger payload returns HTTP 413 with `PayloadTooLarge`.
+
 | Method | Endpoint | Description |
 |--------|----------|-------------|
 | POST | `/webhooks/stripe` | Handle Stripe webhooks |
+| POST | `/webhooks/paddle` | Handle Paddle webhooks |
+| POST | `/webhooks/lemonsqueezy` | Handle Lemon Squeezy webhooks |
+| POST | `/webhooks/polar` | Handle Polar webhooks |
 
 ---
 

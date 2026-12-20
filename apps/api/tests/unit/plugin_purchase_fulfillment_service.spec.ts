@@ -169,7 +169,7 @@ test.group('PluginPurchaseFulfillmentService', (group) => {
   test('rejects a price that belongs to another provider', async ({ assert }) => {
     await assert.rejects(
       () => service.fulfill(buildPurchase({ provider: 'paddle' }), trx as never),
-      'belongs to provider "stripe", not "paddle"'
+      'Purchasable price 8 belongs to provider "stripe", not "paddle"'
     )
   })
 

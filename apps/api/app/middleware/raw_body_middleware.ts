@@ -1,52 +1,37 @@
+import { inject } from '@adonisjs/core'
+import BodyParser from '@adonisjs/core/bodyparser_middleware'
 import type { HttpContext } from '@adonisjs/core/http'
 import type { NextFn } from '@adonisjs/core/types/http'
+import getRawBody from 'raw-body'
+import { paymentWebhooks } from '#constants/payment_webhooks'
 
-/**
- * Raw body middleware captures the raw request body before it's parsed.
- * This is required for webhook signature verification.
- *
- * The raw body is stored in ctx.request.rawBody
- */
+@inject()
 export default class RawBodyMiddleware {
-  async handle(ctx: HttpContext, next: NextFn): Promise<void> {
-    const request = ctx.request
+  constructor(private readonly parser: BodyParser) {}
 
-    // Get the raw body from the request
-    // AdonisJS stores the raw body internally, we can access it via the underlying request
-    const rawBody = await this.getRawBody(request.request)
+  async handle(ctx: HttpContext, next: NextFn): Promise<unknown> {
+    if (!ctx.route || !Object.hasOwn(paymentWebhooks, ctx.route.pattern)) {
+      return this.parser.handle(ctx, next)
+    }
 
-    // Store raw body on request object
-    request.rawBody = rawBody
+    try {
+      // Read once regardless of Content-Type. Decoding the buffer preserves a signed BOM.
+      const body = await getRawBody(ctx.request.request, {
+        limit: 1024 * 1024,
+        length: ctx.request.header('content-length'),
+      })
+      ctx.request.updateRawBody(body.toString('utf8'))
+    } catch (error) {
+      if (error instanceof Error && 'type' in error && error.type === 'entity.too.large') {
+        ctx.request.request.resume()
+        return ctx.response.status(413).json({
+          error: 'PayloadTooLarge',
+          message: 'Request body exceeds maximum allowed size',
+        })
+      }
+      throw error
+    }
 
     return next()
-  }
-
-  /**
-   * Read raw body from incoming request
-   */
-  private getRawBody(request: import('node:http').IncomingMessage): Promise<string> {
-    return new Promise((resolve, reject) => {
-      const chunks: Buffer[] = []
-
-      // Check if body was already consumed
-      if (request.readableEnded) {
-        // Body already read - try to get from internal buffer if available
-        resolve('')
-        return
-      }
-
-      request.on('data', (chunk: Buffer) => {
-        chunks.push(chunk)
-      })
-
-      request.on('end', () => {
-        const rawBody = Buffer.concat(chunks).toString('utf8')
-        resolve(rawBody)
-      })
-
-      request.on('error', (err) => {
-        reject(err)
-      })
-    })
   }
 }

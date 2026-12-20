@@ -1,4 +1,5 @@
 import { defineConfig } from '@adonisjs/shield'
+import { paymentWebhooks } from '#constants/payment_webhooks'
 import env from '#start/env'
 
 const shieldConfig = defineConfig({
@@ -31,10 +32,7 @@ const shieldConfig = defineConfig({
    */
   csrf: {
     enabled: env.get('NODE_ENV') !== 'test',
-    exceptRoutes: [
-      // Webhook endpoints receive external requests (e.g., from Stripe)
-      '/api/v1/webhooks/*',
-    ],
+    exceptRoutes: Object.keys(paymentWebhooks),
     enableXsrfCookie: true, // Enable for SPA frontend to read CSRF token
     methods: ['POST', 'PUT', 'PATCH', 'DELETE'],
   },

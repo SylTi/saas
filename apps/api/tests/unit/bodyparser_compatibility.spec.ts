@@ -3,6 +3,7 @@ import BodyParserMiddleware from '@adonisjs/core/bodyparser_middleware'
 import type { HttpContext } from '@adonisjs/core/http'
 import { test } from '@japa/runner'
 import config from '#config/bodyparser'
+import RawBodyMiddleware from '#middleware/raw_body_middleware'
 
 const values = { password: ' padded value ', spaces: '   ', empty: '' }
 const expected = { ...values, empty: null }
@@ -28,6 +29,7 @@ test.group('Body parser compatibility', () => {
       const mediaType = type.split(';')[0]
       let parsed: unknown
       const context = {
+        route: { pattern: '/api/v1/auth/login' },
         request: {
           request: stream,
           method: () => 'POST',
@@ -41,7 +43,8 @@ test.group('Body parser compatibility', () => {
         },
       } as unknown as HttpContext
 
-      const result = new BodyParserMiddleware(config).handle(context, async () => {})
+      const parser = new RawBodyMiddleware(new BodyParserMiddleware(config))
+      const result = parser.handle(context, async () => {})
       stream.end(body)
       await result
       assert.deepEqual(parsed, expected)
