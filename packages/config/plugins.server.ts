@@ -12,7 +12,12 @@ import type { PluginManifest } from '@saas/plugins-core'
 import { readFileSync } from 'node:fs'
 import { resolve, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { ALL_PLUGINS, getMainAppPluginId } from './plugins.config.js'
+import {
+  ADDITIONAL_PLUGINS,
+  ALL_PLUGINS,
+  getMainAppPluginId,
+  importMainAppServer,
+} from './plugins.config.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 
@@ -81,12 +86,15 @@ export const serverPluginManifests: Record<string, ManifestLoader> = Object.from
  * Static map of plugin server entrypoints.
  * Keys are plugin IDs, values are dynamic imports of server.js.
  */
-export const serverPluginLoaders: Record<string, ServerPluginLoader> = Object.fromEntries(
-  Object.entries(ALL_PLUGINS).map(([id, config]) => [
-    id,
-    async () => importServerEntrypoint(config.serverEntrypoint ?? config.packageName),
-  ])
-)
+export const serverPluginLoaders: Record<string, ServerPluginLoader> = {
+  [getMainAppPluginId()]: importMainAppServer,
+  ...Object.fromEntries(
+    Object.entries(ADDITIONAL_PLUGINS).map(([id, config]) => [
+      id,
+      async () => importServerEntrypoint(config.serverEntrypoint ?? config.packageName),
+    ])
+  ),
+}
 
 /**
  * Get all registered plugin IDs.

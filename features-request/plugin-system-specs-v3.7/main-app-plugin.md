@@ -941,7 +941,7 @@ A fresh checkout uses the starter main-app plugin. To develop a separate main-ap
 
 1. Put the plugin package in `plugins/<plugin-id>` and add that checkout to Git's local exclude file.
 2. Set its ID and package name in `MAIN_APP_PLUGIN` in `packages/config/plugins.config.ts`. Use literal imports for its client and manifest.
-3. In `MAIN_APP_PLUGIN`, set `serverEntrypoint` to the new package's full import specifier, such as `@plugins/example` or `@plugins/example/server`.
+3. In the same file, update the literal import in `importMainAppServer()`, for example `return import('@plugins/example/server')`. The API and Next.js load the same module. It must export `design`.
 4. Add its workspace dependency in `packages/config/package.json` and update `packages/config/main-app.css` to import its Tailwind sources.
 5. Run `pnpm install` and `pnpm run build` from the workspace root. Keep the deployment-specific config and lockfile changes in the local checkout.
 
@@ -978,7 +978,7 @@ The skeleton uses these import paths (never direct plugin imports):
 | `@saas/config/main-app` | Server-side design |
 | `@saas/config/main-app/client` | Client-side design |
 
-These helpers load the selected plugin design through the client and server loader maps.
+The server helper uses `importMainAppServer()` directly so Next.js can resolve the selected plugin at build time. The client helper uses the client loader map.
 
 ---
 

@@ -1,7 +1,10 @@
 /**
- * Main App Design Re-export (Server)
+ * Main App Design Loader (Server)
  *
- * Re-exports from plugins.config.ts - edit THAT file to change main-app plugin.
+ * Resolves the configured main-app plugin design at runtime.
+ * This avoids hardcoding a specific package such as @plugins/main-app.
  */
-export { design } from './plugins.config.js';
+import { type AppDesign } from '@saas/plugins-core';
+export declare function loadMainAppDesign(): Promise<AppDesign>;
+export declare function resetMainAppDesignCacheForTests(): void;
 //# sourceMappingURL=main-app.d.ts.map

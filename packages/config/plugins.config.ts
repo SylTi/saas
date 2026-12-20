@@ -7,7 +7,10 @@
  */
 /// <reference path="./plugins-modules.d.ts" />
 
-import type { PluginManifest } from '@saas/plugins-core'
+import type { AppDesign, PluginManifest } from '@saas/plugins-core'
+
+// The API type-checks this module without the DOM library.
+declare const window: unknown
 
 // =============================================================================
 // TYPE DEFINITIONS
@@ -45,12 +48,19 @@ export type PluginConfig = {
  * Main-app plugin configuration.
  * Currently using @plugins/main-app as the main-app plugin.
  */
-export const MAIN_APP_PLUGIN: PluginConfig = {
+export const MAIN_APP_PLUGIN: Omit<PluginConfig, 'serverEntrypoint'> = {
   id: 'main-app',
   packageName: '@plugins/main-app',
-  serverEntrypoint: '@plugins/main-app',
   clientImport: () => import('@plugins/main-app/client'),
   manifestImport: () => import('@plugins/main-app/plugin.meta.json'),
+}
+
+// Next.js folds this branch at build time to exclude the server module from browser chunks.
+export function importMainAppServer(): Promise<{ design: AppDesign }> {
+  if (typeof window === 'undefined') {
+    return import('@plugins/main-app')
+  }
+  throw new Error('The main-app server module is unavailable in the browser')
 }
 
 // =============================================================================

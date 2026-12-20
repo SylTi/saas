@@ -6,26 +6,14 @@
  */
 
 import { isAppDesign, type AppDesign } from '@saas/plugins-core'
-import { getMainAppPluginId } from './plugins.config.js'
-import { serverPluginLoaders } from './plugins.server.js'
-
-type MainAppServerModule = {
-  design?: unknown
-}
+import { getMainAppPluginId, importMainAppServer } from './plugins.config.js'
 
 let cachedDesignPromise: Promise<AppDesign> | null = null
 
 async function resolveMainAppDesign(): Promise<AppDesign> {
-  const pluginId = getMainAppPluginId()
-  const loader = serverPluginLoaders[pluginId]
-
-  if (!loader) {
-    throw new Error(`No server loader configured for main-app plugin "${pluginId}"`)
-  }
-
-  const module = (await loader()) as MainAppServerModule
+  const module = await importMainAppServer()
   if (!isAppDesign(module.design)) {
-    throw new Error(`Main-app plugin "${pluginId}" does not export a valid "design" object`)
+    throw new Error(`Main-app plugin "${getMainAppPluginId()}" does not export a valid "design" object`)
   }
 
   return module.design

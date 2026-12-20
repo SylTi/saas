@@ -439,23 +439,22 @@ export default class PluginRouteMounter {
     }
   }
 
-  /**
-   * Mount routes for all active plugins that can register routes.
-   * Per spec §1.3: Tier B, Tier C, and main-app plugins can have routes.
-   */
+  /** A request opts a plugin into discovery. mountPlugin still checks the grant. */
+  getRouteManifests(): PluginManifest[] {
+    return pluginRegistry
+      .getActive()
+      .map((plugin) => plugin.manifest)
+      .filter(
+        (manifest) =>
+          (manifest.tier === 'B' || manifest.tier === 'C' || manifest.tier === 'main-app') &&
+          manifest.requestedCapabilities.some(({ capability }) => capability === 'app:routes')
+      )
+  }
+
   async mountPluginRoutes(): Promise<RouteMountResult[]> {
     const results: RouteMountResult[] = []
-
-    // Get all active plugins that can have routes (Tier B, Tier C, and main-app)
-    // Per spec §1.3: Main App may contain design module + optional Tier B server module
-    const activePlugins = pluginRegistry
-      .getActive()
-      .filter(
-        (p) => p.manifest.tier === 'B' || p.manifest.tier === 'C' || p.manifest.tier === 'main-app'
-      )
-
-    for (const plugin of activePlugins) {
-      const result = await this.mountPlugin(plugin.manifest)
+    for (const manifest of this.getRouteManifests()) {
+      const result = await this.mountPlugin(manifest)
       results.push(result)
     }
 

@@ -803,7 +803,6 @@ export default class PluginBootService {
    * Mount routes for all active plugins that can have routes.
    * This is called from a preload file AFTER kernel.ts is loaded,
    * so that named middleware like 'pluginEnforcement' are available.
-   * Per spec §1.3: Both Tier B and main-app plugins can register routes.
    */
   async mountRoutes(): Promise<{ mounted: number; warnings: string[] }> {
     const warnings: string[] = []
@@ -811,23 +810,17 @@ export default class PluginBootService {
 
     console.log('[PluginBootService] Mounting plugin routes...')
 
-    const activePlugins = pluginRegistry.getActive()
-    // Per spec: Tier B, Tier C, and main-app server modules can register routes.
-    const pluginsWithRoutes = activePlugins.filter(
-      (p) => p.manifest.tier === 'B' || p.manifest.tier === 'C' || p.manifest.tier === 'main-app'
-    )
-
-    for (const plugin of pluginsWithRoutes) {
+    for (const manifest of pluginRouteMounter.getRouteManifests()) {
       try {
-        const mountResult = await pluginRouteMounter.mountPlugin(plugin.manifest)
+        const mountResult = await pluginRouteMounter.mountPlugin(manifest)
         if (mountResult.success) {
           mounted++
         } else if (mountResult.error) {
-          warnings.push(`Route mount warning for ${plugin.manifest.pluginId}: ${mountResult.error}`)
+          warnings.push(`Route mount warning for ${manifest.pluginId}: ${mountResult.error}`)
         }
       } catch (error) {
         const errorMessage = error instanceof Error ? error.message : String(error)
-        warnings.push(`Route mount error for ${plugin.manifest.pluginId}: ${errorMessage}`)
+        warnings.push(`Route mount error for ${manifest.pluginId}: ${errorMessage}`)
       }
     }
 
