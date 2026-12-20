@@ -59,6 +59,9 @@ function ensureRegisteredNamespace(namespace: string, translations: PluginTransl
   registeredNamespaces.add(namespace)
 }
 
+// Built-in strings are needed during server rendering and the first client render.
+ensureRegisteredNamespace('skeleton', SKELETON_TRANSLATIONS)
+
 interface I18nContextValue {
   locale: string
   setLocale: (locale: string) => void
@@ -73,10 +76,6 @@ interface I18nProviderProps {
 
 export function I18nProvider({ children, initialLocale }: I18nProviderProps): React.ReactElement {
   const [locale, setLocaleState] = useState<string>(() => normalizeLocale(initialLocale ?? DEFAULT_LOCALE))
-
-  useEffect(() => {
-    ensureRegisteredNamespace('skeleton', SKELETON_TRANSLATIONS)
-  }, [])
 
   useEffect(() => {
     let cancelled = false

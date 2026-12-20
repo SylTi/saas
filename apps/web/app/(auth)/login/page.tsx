@@ -86,11 +86,6 @@ export default function LoginPage(): React.ReactElement {
     mode: "onBlur",
   });
 
-  // Set page title
-  useEffect(() => {
-    document.title = t("auth.login.pageTitle");
-  }, [t]);
-
   // Redirect authenticated users to callback URL or dashboard
   useEffect(() => {
     if (!authLoading && isAuthenticated) {
@@ -135,6 +130,7 @@ export default function LoginPage(): React.ReactElement {
 
   return (
     <>
+      <title>{t("auth.login.pageTitle")}</title>
       <div className="text-center">
         <h2 className="text-3xl font-bold tracking-tight text-foreground">
           {t("auth.login.title")}
