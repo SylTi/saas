@@ -1,5 +1,6 @@
 import type { Metadata } from 'next'
 import { cookies, headers } from 'next/headers'
+import { cache } from 'react'
 import '@fontsource/geist'
 import '@fontsource/geist-mono'
 import './globals.css'
@@ -11,10 +12,13 @@ import { type Theme, THEME_COOKIE_NAME, DEFAULT_THEME } from '@/lib/theme-config
 import { LOCALE_COOKIE_NAME } from '@/lib/i18n/constants'
 import { loadMainAppDesign } from '@saas/config/main-app'
 
-/**
- * Default metadata fallback.
- */
-const DEFAULT_METADATA: Metadata = {
+type AppBranding = {
+  title: string
+  description: string
+  icons?: Metadata['icons']
+}
+
+const DEFAULT_METADATA: AppBranding = {
   title: 'SaaS App',
   description: 'A modern SaaS application',
 }
@@ -46,7 +50,7 @@ function resolveAcceptLanguageLocale(value: string | null): string | null {
  * Generate metadata from main-app plugin design.
  * Falls back to defaults if design doesn't provide branding.
  */
-export async function generateMetadata(): Promise<Metadata> {
+const getAppBranding = cache(async (): Promise<AppBranding> => {
   try {
     const design = await loadMainAppDesign()
     const tokens = design.appTokens()
@@ -64,6 +68,12 @@ export async function generateMetadata(): Promise<Metadata> {
     // If design fails, use safe defaults
     return DEFAULT_METADATA
   }
+})
+
+export async function generateMetadata(): Promise<Metadata> {
+  // The persistent document title follows the active route, even across late server actions.
+  const { description, icons } = await getAppBranding()
+  return { description, icons }
 }
 
 /**
@@ -79,6 +89,7 @@ export default async function RootLayout({
 }: Readonly<{
   children: React.ReactNode
 }>): Promise<React.ReactElement> {
+  const { title } = await getAppBranding()
   const cookieStore = await cookies()
   const headerStore = await headers()
   const userInfoCookie = cookieStore.get('user-info')
@@ -109,6 +120,7 @@ export default async function RootLayout({
     <html lang={initialLocale} className={initialTheme === 'dark' ? 'dark' : ''}>
       <body className="antialiased">
         <Providers
+          siteTitle={title}
           initialHasUserInfoCookie={hasVerifiedUserCookie}
           initialUserRole={initialUserRole}
           initialLocale={initialLocale}

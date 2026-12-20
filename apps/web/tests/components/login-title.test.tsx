@@ -1,17 +1,27 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, it, vi } from 'vitest'
-import LoginPage from '@/app/(auth)/login/page'
+import { DocumentTitle } from '@/components/document-title'
 import { I18nProvider } from '@/contexts/i18n-context'
 import { SKELETON_TRANSLATIONS } from '@/lib/i18n/skeleton-translations'
 
-vi.mock('@/contexts/auth-context', () => ({
-  useAuth: () => ({ isAuthenticated: false, isLoading: false }),
-}))
+const pathname = vi.hoisted(() => vi.fn())
+vi.mock('next/navigation', () => ({ usePathname: pathname }))
+
+it('uses the configured site title outside the sign-in page', () => {
+  pathname.mockReturnValue('/')
+  const html = renderToStaticMarkup(
+    <I18nProvider>
+      <DocumentTitle siteTitle="Workshop" />
+    </I18nProvider>
+  )
+  expect(new DOMParser().parseFromString(html, 'text/html').title).toBe('Workshop')
+})
 
 it.each(['en', 'fr'])('renders the %s sign-in title before hydration', (locale) => {
+  pathname.mockReturnValue('/login')
   const html = renderToStaticMarkup(
     <I18nProvider initialLocale={locale}>
-      <LoginPage />
+      <DocumentTitle siteTitle="Workshop" />
     </I18nProvider>
   )
   const expected = SKELETON_TRANSLATIONS[locale]['auth.login.pageTitle']

@@ -10,6 +10,7 @@ import { FrameworkProvider, FrameworkAuthSync } from '@/contexts/framework-conte
 import { I18nProvider } from '@/contexts/i18n-context'
 import { ShellWrapper } from '@/components/shells/shell-wrapper'
 import { Header } from '@/components/header'
+import { DocumentTitle } from '@/components/document-title'
 import { loadMainAppClientDesign } from '@saas/config/main-app/client'
 import { type Theme } from '@/lib/theme-config'
 
@@ -24,6 +25,7 @@ type PluginAppProvidersComponent = ComponentType<{ children: ReactNode }>
  * Props for Providers component.
  */
 interface ProvidersProps {
+  siteTitle: string
   /** Page content to be wrapped by ShellWrapper */
   children: ReactNode
   initialHasUserInfoCookie?: boolean
@@ -130,6 +132,7 @@ export function Providers(props: ProvidersProps): React.ReactElement {
 
   return (
     <I18nProvider initialLocale={initialLocale}>
+      <DocumentTitle siteTitle={props.siteTitle} />
       <FrameworkProvider>
         {PluginAppProviders ? (
           <PluginAppProviders>
