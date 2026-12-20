@@ -2,7 +2,7 @@
 @import "@saas/config/main-app.css";
 @import "tw-animate-css";
 
-@source "../../packages/ui/src";
+@source "../../../packages/ui/src";
 
 @custom-variant dark (&:is(.dark *));
 
