@@ -213,6 +213,7 @@ export const api = {
 import type {
   BillingTierDTO,
   CheckoutSessionDTO,
+  CreatePortalRequest,
   CustomerPortalDTO,
   BillingSubscriptionDTO,
   SubscriptionTierDTO,
@@ -491,10 +492,10 @@ export const billingApi = {
   /**
    * Create a customer portal session
    */
-  async createPortal(returnUrl: string): Promise<CustomerPortalDTO> {
+  async createPortal(request: CreatePortalRequest): Promise<CustomerPortalDTO> {
     const response = await api.post<CustomerPortalDTO>(
       "/api/v1/billing/portal",
-      { returnUrl },
+      request,
     )
     if (!response.data) {
       throw new Error("Failed to create portal session")
@@ -505,9 +506,9 @@ export const billingApi = {
   /**
    * Get current subscription status
    */
-  async getSubscription(): Promise<BillingSubscriptionDTO> {
+  async getSubscription(tenantId: number): Promise<BillingSubscriptionDTO> {
     const response = await api.get<BillingSubscriptionDTO>(
-      "/api/v1/billing/subscription",
+      `/api/v1/billing/subscription?tenantId=${tenantId}`,
     )
     if (!response.data) {
       throw new Error("Failed to get subscription")
@@ -518,8 +519,8 @@ export const billingApi = {
   /**
    * Cancel current subscription
    */
-  async cancelSubscription(): Promise<void> {
-    await api.post("/api/v1/billing/cancel")
+  async cancelSubscription(tenantId: number): Promise<void> {
+    await api.post("/api/v1/billing/cancel", { tenantId })
   },
 
   /**
@@ -559,11 +560,10 @@ export const billingApi = {
   /**
    * Get current balance
    */
-  async getBalance(tenantId?: number): Promise<BalanceDTO> {
-    const endpoint = tenantId
-      ? `/api/v1/billing/balance?tenantId=${tenantId}`
-      : "/api/v1/billing/balance"
-    const response = await api.get<BalanceDTO>(endpoint)
+  async getBalance(tenantId: number): Promise<BalanceDTO> {
+    const response = await api.get<BalanceDTO>(
+      `/api/v1/billing/balance?tenantId=${tenantId}`,
+    )
     if (!response.data) {
       throw new Error("Failed to get balance")
     }

@@ -7,7 +7,10 @@ import type {
 } from '#services/types/payment_provider'
 import type PluginPurchasablePrice from '#models/plugin_purchasable_price'
 import { buildPurchaseMetadata } from '#services/plugin_purchases/purchase_metadata'
-import { createPaymentProvider } from '#services/providers/payment_provider_factory'
+import {
+  configuredPaymentProvider,
+  createPaymentProvider,
+} from '#services/providers/payment_provider_factory'
 import Tenant from '#models/tenant'
 import Price from '#models/price'
 import Product from '#models/product'
@@ -41,8 +44,8 @@ export default class PaymentService {
   /**
    * Get all billing tiers with prices
    */
-  async getBillingTiers(): Promise<Product[]> {
-    return Product.getProductsWithPrices(this.provider.name)
+  static async getBillingTiers(): Promise<Product[]> {
+    return Product.getProductsWithPrices(configuredPaymentProvider())
   }
 
   /**
@@ -175,8 +178,11 @@ export default class PaymentService {
   /**
    * Check if tenant can manage billing
    */
-  async canManageBilling(tenantId: number): Promise<boolean> {
-    const paymentCustomer = await PaymentCustomer.findByTenant(tenantId, this.provider.name)
+  static async canManageBilling(tenantId: number): Promise<boolean> {
+    const paymentCustomer = await PaymentCustomer.findByTenant(
+      tenantId,
+      configuredPaymentProvider()
+    )
     return paymentCustomer !== null
   }
 

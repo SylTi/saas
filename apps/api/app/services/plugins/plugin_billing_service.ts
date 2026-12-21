@@ -14,6 +14,7 @@ import type {
 } from '@saas/plugins-core'
 import PluginPurchasablePrice from '#models/plugin_purchasable_price'
 import PaymentService from '#services/payment_service'
+import { configuredPaymentProvider } from '#services/providers/payment_provider_factory'
 import { can } from '#services/rbac_service'
 import { ACTIONS } from '#constants/permissions'
 import {
@@ -93,7 +94,7 @@ const defaultDeps: PluginBillingDeps = {
     PluginPurchasablePrice.findActive(pluginId, sku, provider),
   canManageBilling: async (scope) => can(scope.actorRole ?? '', ACTIONS.BILLING_MANAGE),
   createPaymentGateway: () => PaymentService.create(),
-  configuredProvider: () => env.get('PAYMENT_PROVIDER', 'stripe'),
+  configuredProvider: configuredPaymentProvider,
   frontendOrigin: () => new URL(env.get('FRONTEND_URL', 'http://localhost:3000')).origin,
   registerPurchaseHandler: (pluginId, handler) =>
     purchaseHandlerRegistry.register(pluginId, handler),

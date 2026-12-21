@@ -1,19 +1,19 @@
 'use client'
 
-import { useEffect, useState, useCallback } from 'react'
+import { useEffect, useState } from 'react'
 import Link from 'next/link'
 import { useAuth } from '@/contexts/auth-context'
 import { useI18n } from '@/contexts/i18n-context'
 import { billingApi, ApiError } from '@/lib/api'
 import { PricingCard } from '@/components/billing/pricing-card'
-import { SubscriptionStatus } from '@/components/billing/subscription-status'
+import { SubscriptionStatus, type SubscriptionAction } from '@/components/billing/subscription-status'
 import { BalanceCard } from '@/components/billing/balance-card'
 import { CouponRedemption } from '@/components/billing/coupon-redemption'
 import { Tabs, TabsList, TabsTrigger } from '@saas/ui/tabs'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@saas/ui/select'
 import { Input } from '@saas/ui/input'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@saas/ui/card'
-import type { BillingTierDTO, BillingSubscriptionDTO, ValidateDiscountCodeResponse } from '@saas/shared'
+import type { BillingTierDTO, BillingSubscriptionDTO, UserDTO, ValidateDiscountCodeResponse } from '@saas/shared'
 import { Tag, X, CheckCircle } from 'lucide-react'
 import { toast } from 'sonner'
 
@@ -26,9 +26,30 @@ function formatAmount(amount: number, currency: string): string {
   }).format(amount / 100)
 }
 
+type SubscriptionRequest =
+  | { status: 'pending'; action: SubscriptionAction }
+  | { status: 'failed'; message: string }
+  | { status: 'redirect'; url: string }
+
 export default function BillingPage(): React.ReactElement {
+  const { user, isLoading } = useAuth()
+  return (
+    <BillingContent
+      key={`${user?.id}:${user?.currentTenantId}`}
+      user={user}
+      authLoading={isLoading}
+    />
+  )
+}
+
+function BillingContent({ user, authLoading }: {
+  user: UserDTO | null
+  authLoading: boolean
+}): React.ReactElement {
   const { t } = useI18n('skeleton')
-  const { user, isLoading: authLoading } = useAuth()
+  const tenantId = user?.currentTenantId
+  const [revision, setRevision] = useState(0)
+  const [request, setRequest] = useState<SubscriptionRequest | null>(null)
   const [tiers, setTiers] = useState<BillingTierDTO[]>([])
   const [subscription, setSubscription] = useState<BillingSubscriptionDTO | null>(null)
   const [isLoading, setIsLoading] = useState(true)
@@ -44,29 +65,53 @@ export default function BillingPage(): React.ReactElement {
   const [validatingDiscount, setValidatingDiscount] = useState(false)
   const [selectedPriceId, setSelectedPriceId] = useState<number | null>(null)
 
-  const loadData = useCallback(async (): Promise<void> => {
-    setIsLoading(true)
-    setError(null)
-    try {
-      const tiersData = await billingApi.getTiers()
-      setTiers(tiersData)
+  useEffect(() => {
+    if (authLoading) return
+    let active = true
+    const loadData = async (): Promise<void> => {
+      setIsLoading(true)
+      setError(null)
+      setSubscription(null)
+      try {
+        const tiersData = await billingApi.getTiers()
+        if (!active) return
+        setTiers(tiersData)
+        if (user?.currentTenantId) {
+          const current = await billingApi.getSubscription(user.currentTenantId)
+          if (active) setSubscription(current)
+        }
+      } catch (err) {
+        if (active) setError(err instanceof Error ? err.message : t('billing.loadError'))
+      } finally {
+        if (active) setIsLoading(false)
+      }
+    }
+    void loadData()
+    return () => { active = false }
+  }, [authLoading, user, revision, t])
 
-      if (user) {
-        const subData = await billingApi.getSubscription()
-        setSubscription(subData)
+  // Only the account and tenant that requested the portal can open it.
+  useEffect(() => {
+    if (request?.status === 'redirect') window.location.assign(request.url)
+  }, [request])
+
+  const handleSubscriptionAction = async (action: SubscriptionAction): Promise<void> => {
+    if (!tenantId) return
+    setRequest({ status: 'pending', action })
+    try {
+      if (action === 'portal') {
+        const { url } = await billingApi.createPortal({ tenantId, returnUrl: window.location.href })
+        setRequest({ status: 'redirect', url })
+      } else {
+        await billingApi.cancelSubscription(tenantId)
+        setRequest(null)
+        setRevision((value) => value + 1)
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : t('billing.loadError'))
-    } finally {
-      setIsLoading(false)
+      const fallback = action === 'portal' ? 'billing.portalOpenError' : 'billing.cancelSubscriptionError'
+      setRequest({ status: 'failed', message: err instanceof Error ? err.message : t(fallback) })
     }
-  }, [user, t])
-
-  useEffect(() => {
-    if (!authLoading) {
-      loadData()
-    }
-  }, [authLoading, loadData])
+  }
 
   const handleValidateDiscountCode = async (priceId: number): Promise<void> => {
     if (!discountCode.trim()) {
@@ -168,16 +213,21 @@ export default function BillingPage(): React.ReactElement {
         </div>
       )}
 
-      {user && (
+      {tenantId && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-8">
-          <BalanceCard key={balanceKey} />
+          <BalanceCard key={balanceKey} tenantId={tenantId} />
           <CouponRedemption onRedeemed={handleBalanceRefresh} />
         </div>
       )}
 
-      {user && subscription && (
+      {tenantId && subscription && (
         <div className="mb-8">
-          <SubscriptionStatus subscription={subscription} onUpdate={loadData} />
+          <SubscriptionStatus
+            subscription={subscription}
+            pending={request?.status === 'pending' ? request.action : null}
+            error={request?.status === 'failed' ? request.message : null}
+            onAction={handleSubscriptionAction}
+          />
         </div>
       )}
 

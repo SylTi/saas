@@ -295,6 +295,8 @@ DELETE /api/v1/admin/tiers/:id
 
 ## Billing
 
+The tier and subscription endpoints read local records without requiring payment credentials. Prices and payment customer records use the configured provider, which defaults to Stripe. Checkout, portal access and cancellation still require provider credentials.
+
 ### Get Subscription Tiers
 
 Get all available subscription tiers with their prices.

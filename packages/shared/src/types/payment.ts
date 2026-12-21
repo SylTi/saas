@@ -71,6 +71,7 @@ export interface CreateCheckoutRequest {
  * Request to create a customer portal session
  */
 export interface CreatePortalRequest {
+  tenantId: number;
   returnUrl?: string;
 }
 

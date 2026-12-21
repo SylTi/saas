@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { api, ApiError } from '@/lib/api'
+import { api, ApiError, billingApi, setTenantId } from '@/lib/api'
 
 const mockFetch = vi.fn()
 const originalFetch = globalThis.fetch
@@ -15,6 +15,44 @@ describe('api client essentials', () => {
 
   afterEach(() => {
     globalThis.fetch = originalFetch
+    setTenantId(null)
+  })
+
+  it('sends the displayed tenant in the subscription query and the active tenant in the header', async () => {
+    setTenantId(7)
+    mockFetch.mockResolvedValue({
+      ok: true,
+      json: async () => ({ data: { subscription: null, canManage: false, hasPaymentMethod: false } }),
+    })
+
+    await billingApi.getSubscription(7)
+
+    expect(mockFetch).toHaveBeenCalledWith(
+      'http://localhost:3333/api/v1/billing/subscription?tenantId=7',
+      expect.objectContaining({ headers: expect.objectContaining({ 'X-Tenant-ID': '7' }) })
+    )
+  })
+
+  it('keeps the displayed tenant in billing requests even if the active cookie changes', async () => {
+    setTenantId(8)
+    mockFetch.mockResolvedValue({ ok: true, json: async () => ({ data: {} }) })
+    const request = { tenantId: 7, returnUrl: 'https://example.com/billing' }
+
+    await billingApi.getBalance(7)
+    await billingApi.createPortal(request)
+    await billingApi.cancelSubscription(7)
+
+    const base = 'http://localhost:3333/api/v1/billing'
+    expect(mockFetch).toHaveBeenCalledWith(`${base}/balance?tenantId=7`, expect.objectContaining({
+      headers: expect.objectContaining({ 'X-Tenant-ID': '8' }),
+    }))
+    for (const [path, body] of [['portal', request], ['cancel', { tenantId: 7 }]]) {
+      expect(mockFetch).toHaveBeenCalledWith(`${base}/${path}`, expect.objectContaining({
+        method: 'POST',
+        headers: expect.objectContaining({ 'X-Tenant-ID': '8' }),
+        body: JSON.stringify(body),
+      }))
+    }
   })
 
   it('GET sends expected defaults and returns response body', async () => {

@@ -2,12 +2,16 @@ import env from '#start/env'
 import type { PaymentProvider } from '#services/types/payment_provider'
 import type { PaymentProviderName } from '@saas/shared'
 
+export function configuredPaymentProvider(): PaymentProviderName {
+  return env.get('PAYMENT_PROVIDER', 'stripe')
+}
+
 /**
  * Create a payment provider instance based on the PAYMENT_PROVIDER env var.
  * Uses dynamic imports so only the active provider's SDK is loaded.
  */
 export async function createPaymentProvider(name?: PaymentProviderName): Promise<PaymentProvider> {
-  const providerName = name ?? env.get('PAYMENT_PROVIDER', 'stripe')
+  const providerName = name ?? configuredPaymentProvider()
 
   switch (providerName) {
     case 'stripe': {

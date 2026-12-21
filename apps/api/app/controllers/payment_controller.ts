@@ -4,7 +4,7 @@ import DiscountCodeService from '#services/discount_code_service'
 import env from '#start/env'
 import DiscountCode from '#models/discount_code'
 import SubscriptionTier from '#models/subscription_tier'
-import Product from '#models/product'
+import Subscription from '#models/subscription'
 import {
   createCheckoutValidator,
   createPortalValidator,
@@ -22,10 +22,8 @@ export default class PaymentController {
    * GET /api/v1/billing/tiers
    */
   async getTiers({ response }: HttpContext): Promise<void> {
-    const paymentService = await PaymentService.create()
-    const provider = paymentService.providerName
     const tiers = await SubscriptionTier.getActiveTiers()
-    const products = await Product.getProductsWithPrices(provider)
+    const products = await PaymentService.getBillingTiers()
     const productsByTierId = new Map(products.map((product) => [product.tierId, product]))
 
     const data = tiers.map((tier) => {
@@ -199,7 +197,7 @@ export default class PaymentController {
    * Get current subscription details
    * GET /api/v1/billing/subscription
    */
-  async getSubscription({ request, response, tenant }: HttpContext): Promise<void> {
+  async getSubscription({ request, response, tenant, tenantDb }: HttpContext): Promise<void> {
     const { tenantId } = await request.validateUsing(getSubscriptionValidator)
 
     // Verify request tenantId matches the tenant context (set by middleware)
@@ -213,13 +211,11 @@ export default class PaymentController {
     // Membership already verified by tenant middleware
     const isAdmin = tenant.membership.role === 'owner' || tenant.membership.role === 'admin'
 
-    const paymentService = await PaymentService.create()
-    const subscription = await paymentService.getCurrentSubscription(tenantId)
-    const canManage = isAdmin && (await paymentService.canManageBilling(tenantId))
+    const subscription = await Subscription.getActiveForTenant(tenantId, tenantDb)
+    const canManage = isAdmin && (await PaymentService.canManageBilling(tenantId))
 
     let subscriptionData = null
     if (subscription) {
-      await subscription.load('tier')
       subscriptionData = {
         id: subscription.id,
         tenantId: subscription.tenantId,

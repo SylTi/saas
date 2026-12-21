@@ -8,7 +8,7 @@ import type { BalanceDTO } from '@saas/shared'
 import { Loader2, Wallet } from 'lucide-react'
 
 interface BalanceCardProps {
-  teamId?: number
+  tenantId: number
 }
 
 function formatBalance(amount: number, currency: string): string {
@@ -20,7 +20,7 @@ function formatBalance(amount: number, currency: string): string {
   }).format(amount / 100)
 }
 
-export function BalanceCard({ teamId }: BalanceCardProps): React.ReactElement {
+export function BalanceCard({ tenantId }: BalanceCardProps): React.ReactElement {
   const { t } = useI18n('skeleton')
   const [balance, setBalance] = useState<BalanceDTO | null>(null)
   const [isLoading, setIsLoading] = useState(true)
@@ -30,7 +30,7 @@ export function BalanceCard({ teamId }: BalanceCardProps): React.ReactElement {
     try {
       setIsLoading(true)
       setError(null)
-      const data = await billingApi.getBalance(teamId)
+      const data = await billingApi.getBalance(tenantId)
       setBalance(data)
     } catch (err) {
       if (err instanceof ApiError) {
@@ -41,7 +41,7 @@ export function BalanceCard({ teamId }: BalanceCardProps): React.ReactElement {
     } finally {
       setIsLoading(false)
     }
-  }, [teamId, t])
+  }, [tenantId, t])
 
   useEffect(() => {
     fetchBalance()

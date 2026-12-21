@@ -1,6 +1,5 @@
 'use client'
 
-import { useState } from 'react'
 import { Button } from '@saas/ui/button'
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@saas/ui/card'
 import {
@@ -15,53 +14,30 @@ import {
   AlertDialogTrigger,
 } from '@saas/ui/alert-dialog'
 import type { BillingSubscriptionDTO } from '@saas/shared'
-import { billingApi } from '@/lib/api'
 import { useI18n } from '@/contexts/i18n-context'
 import { cn } from '@saas/ui/utils'
 import { CreditCard, ExternalLink } from 'lucide-react'
 
+export type SubscriptionAction = 'portal' | 'cancel'
+
 interface SubscriptionStatusProps {
   subscription: BillingSubscriptionDTO
-  onUpdate?: () => void
+  pending: SubscriptionAction | null
+  error: string | null
+  onAction: (action: SubscriptionAction) => void
 }
 
 export function SubscriptionStatus({
   subscription,
-  onUpdate,
+  pending,
+  error,
+  onAction,
 }: SubscriptionStatusProps): React.ReactElement {
   const { t } = useI18n('skeleton')
-  const [isLoading, setIsLoading] = useState(false)
-  const [isCancelling, setIsCancelling] = useState(false)
-  const [error, setError] = useState<string | null>(null)
 
   const { subscription: sub, canManage, hasPaymentMethod } = subscription
   const tier = sub?.tier
   const canOpenPortal = canManage && hasPaymentMethod
-
-  const handleManageBilling = async (): Promise<void> => {
-    setIsLoading(true)
-    setError(null)
-    try {
-      const { url } = await billingApi.createPortal(window.location.href)
-      window.location.assign(url)
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t('billing.portalOpenError'))
-      setIsLoading(false)
-    }
-  }
-
-  const handleCancelSubscription = async (): Promise<void> => {
-    setIsCancelling(true)
-    setError(null)
-    try {
-      await billingApi.cancelSubscription()
-      onUpdate?.()
-    } catch (err) {
-      setError(err instanceof Error ? err.message : t('billing.cancelSubscriptionError'))
-    } finally {
-      setIsCancelling(false)
-    }
-  }
 
   const getStatusBadge = (): React.ReactElement | null => {
     if (!sub) return null
@@ -136,10 +112,10 @@ export function SubscriptionStatus({
         {canOpenPortal && (
           <Button
             variant="outline"
-            onClick={handleManageBilling}
-            disabled={isLoading}
+            onClick={() => onAction('portal')}
+            disabled={pending !== null}
           >
-            {isLoading ? (
+            {pending === 'portal' ? (
               t('common.loading')
             ) : (
               <>
@@ -153,8 +129,8 @@ export function SubscriptionStatus({
         {sub?.providerSubscriptionId && sub.status === 'active' && canManage && (
           <AlertDialog>
             <AlertDialogTrigger asChild>
-              <Button variant="destructive" disabled={isCancelling}>
-                {isCancelling ? t('billing.cancelling') : t('billing.cancelSubscription')}
+              <Button variant="destructive" disabled={pending !== null}>
+                {pending === 'cancel' ? t('billing.cancelling') : t('billing.cancelSubscription')}
               </Button>
             </AlertDialogTrigger>
             <AlertDialogContent>
@@ -166,7 +142,7 @@ export function SubscriptionStatus({
               </AlertDialogHeader>
               <AlertDialogFooter>
                 <AlertDialogCancel>{t('billing.keepSubscription')}</AlertDialogCancel>
-                <AlertDialogAction onClick={handleCancelSubscription}>
+                <AlertDialogAction onClick={() => onAction('cancel')}>
                   {t('billing.confirmCancel')}
                 </AlertDialogAction>
               </AlertDialogFooter>
