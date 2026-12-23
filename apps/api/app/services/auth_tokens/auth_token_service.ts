@@ -62,7 +62,7 @@ export interface ValidateAuthTokenInput {
   pluginId: string
   kind?: string
   tokenValue: string
-  expectedTenantId?: number
+  expectedTenantId: number
   requiredScopes?: string[]
   requestIp?: string | null
   requestUserAgent?: string | null
@@ -188,12 +188,15 @@ export default class AuthTokenService {
       if (!expiresAt.isValid) {
         throw new Error('Invalid expiration date format. Use ISO 8601 format.')
       }
+      if (expiresAt <= DateTime.now()) {
+        throw new Error('Expiration date must be in the future')
+      }
     }
 
     const token = await systemOps.withTenantContext(
       input.tenantId,
       async (trx) => {
-        await this.acquireIssuanceLock(input.tenantId, input.userId, trx)
+        await this.acquireIssuanceLock(input.tenantId, trx)
 
         const actorRole = await this.resolveMemberRole(input.tenantId, input.actorUserId, trx)
         if (!actorRole) {
@@ -291,9 +294,11 @@ export default class AuthTokenService {
       return { valid: false, error: 'Invalid token format' }
     }
 
-    return systemOps.withSystemContext(async (trx) => {
+    // auth_tokens rows are only visible inside the RLS context of their own tenant
+    return systemOps.withTenantContext(input.expectedTenantId, async (trx) => {
       const query = AuthToken.query({ client: trx })
-        .where('plugin_id', input.pluginId)
+        .where('tenant_id', input.expectedTenantId)
+        .andWhere('plugin_id', input.pluginId)
         .andWhere('token_hash', this.hashToken(input.tokenValue))
 
       if (input.kind) {
@@ -305,16 +310,14 @@ export default class AuthTokenService {
         return { valid: false, error: 'Token not found' }
       }
 
-      if (
-        input.expectedTenantId !== undefined &&
-        Number.isInteger(input.expectedTenantId) &&
-        token.tenantId !== input.expectedTenantId
-      ) {
-        return { valid: false, error: 'Token not found' }
-      }
-
       if (token.isExpired) {
         return { valid: false, error: 'Token has expired' }
+      }
+
+      // A token is only as good as its owner's membership
+      const ownerRole = await this.resolveMemberRole(token.tenantId, token.userId, trx)
+      if (!ownerRole) {
+        return { valid: false, error: 'Token not found' }
       }
 
       const usagePolicyViolation = await this.getUsagePolicyViolation(
@@ -336,16 +339,14 @@ export default class AuthTokenService {
 
       // Non-critical telemetry; don't fail token validation if this write fails.
       const now = new Date().toISOString()
-      trx
-        .from(AuthToken.table)
-        .where('id', token.id)
-        .update({
+      try {
+        await trx.from(AuthToken.table).where('id', token.id).update({
           last_used_at: now,
           updated_at: now,
         })
-        .catch((error) => {
-          logger.warn({ err: error, tokenId: token.id }, 'Failed to update auth token last_used_at')
-        })
+      } catch (error) {
+        logger.warn({ err: error, tokenId: token.id }, 'Failed to update auth token last_used_at')
+      }
 
       return {
         valid: true,
@@ -459,12 +460,16 @@ export default class AuthTokenService {
     })
   }
 
+  /**
+   * Serialize issuance per tenant: one of the quotas counts the tokens of all its members.
+   */
   private async acquireIssuanceLock(
     tenantId: number,
-    userId: number,
     trx: TransactionClientContract
   ): Promise<void> {
-    await trx.rawQuery('SELECT pg_advisory_xact_lock(?, ?)', [tenantId, userId])
+    await trx.rawQuery("SELECT pg_advisory_xact_lock(hashtext('auth_token_issuance'), ?)", [
+      tenantId,
+    ])
   }
 
   private async resolveMemberRole(
