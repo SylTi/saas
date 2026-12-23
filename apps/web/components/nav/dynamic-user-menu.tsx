@@ -95,41 +95,41 @@ function ThemeToggleMenuItem(): React.ReactElement {
   }
 
   return (
-    <div className="px-2 py-1.5">
-      <div className="flex items-center justify-between gap-3 rounded-sm px-1 text-sm">
-        <span className="font-medium">{t('header.themeLabel')}</span>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={isDark}
-          aria-label={isDark ? t('header.switchToLight') : t('header.switchToDark')}
-          onClick={toggleTheme}
+    <DropdownMenuItem
+      className="justify-between gap-3"
+      onSelect={(event) => {
+        event.preventDefault() // Keep the menu open
+        toggleTheme()
+      }}
+    >
+      <span className="font-medium">{t('header.themeLabel')}</span>
+      <span className="sr-only">
+        {isDark ? t('header.switchToLight') : t('header.switchToDark')}
+      </span>
+      <span
+        aria-hidden="true"
+        className="relative inline-flex h-7 w-12 shrink-0 items-center rounded-full border border-border bg-muted transition-colors"
+      >
+        <Sun
           className={cn(
-            'relative inline-flex h-7 w-12 shrink-0 cursor-pointer items-center rounded-full border border-border bg-muted transition-colors',
-            'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2'
+            'absolute left-1 h-3.5 w-3.5 transition-opacity',
+            isDark ? 'opacity-50 text-muted-foreground' : 'opacity-0'
           )}
-        >
-          <Sun
-            className={cn(
-              'absolute left-1 h-3.5 w-3.5 transition-opacity',
-              isDark ? 'opacity-50 text-muted-foreground' : 'opacity-0'
-            )}
-          />
-          <Moon
-            className={cn(
-              'absolute right-1 h-3.5 w-3.5 transition-opacity',
-              isDark ? 'opacity-0' : 'opacity-50 text-muted-foreground'
-            )}
-          />
-          <span
-            className={cn(
-              'pointer-events-none block h-5 w-5 rounded-full bg-background shadow-sm transition-transform',
-              isDark ? 'translate-x-6' : 'translate-x-0.5'
-            )}
-          />
-        </button>
-      </div>
-    </div>
+        />
+        <Moon
+          className={cn(
+            'absolute right-1 h-3.5 w-3.5 transition-opacity',
+            isDark ? 'opacity-0' : 'opacity-50 text-muted-foreground'
+          )}
+        />
+        <span
+          className={cn(
+            'pointer-events-none block h-5 w-5 rounded-full bg-background shadow-sm transition-transform',
+            isDark ? 'translate-x-6' : 'translate-x-0.5'
+          )}
+        />
+      </span>
+    </DropdownMenuItem>
   )
 }
 
