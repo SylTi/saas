@@ -1,6 +1,6 @@
 import { defineConfig } from '@adonisjs/shield'
-import { paymentWebhooks } from '#constants/payment_webhooks'
 import env from '#start/env'
+import { isCsrfExemptRoute } from '#utils/csrf_exempt_routes'
 
 const shieldConfig = defineConfig({
   /**
@@ -32,7 +32,8 @@ const shieldConfig = defineConfig({
    */
   csrf: {
     enabled: env.get('NODE_ENV') !== 'test',
-    exceptRoutes: Object.keys(paymentWebhooks),
+    // Payment webhooks, plus routes added with registerCsrfExemptRoute()
+    exceptRoutes: (ctx) => isCsrfExemptRoute(ctx.route?.pattern),
     enableXsrfCookie: true, // Enable for SPA frontend to read CSRF token
     methods: ['POST', 'PUT', 'PATCH', 'DELETE'],
   },
