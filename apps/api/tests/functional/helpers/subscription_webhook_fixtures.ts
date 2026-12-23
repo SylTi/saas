@@ -28,10 +28,14 @@ const PROVIDER_ENV: Record<string, string> = {
   POLAR_WEBHOOK_SECRET: `whsec_${Buffer.from('polar-test-webhook-secret').toString('base64')}`,
 }
 
+/** Subscriptions the application cancelled at their provider since useProviderEnv() */
+export const cancelledAtProvider: string[] = []
+
 /** Configure all providers; returns a function that restores the environment */
 export function useProviderEnv(): () => void {
   const previous = Object.keys(PROVIDER_ENV).map((key) => [key, process.env[key]] as const)
   Object.assign(process.env, PROVIDER_ENV)
+  cancelledAtProvider.length = 0
   return () => {
     for (const [key, value] of previous) {
       if (value === undefined) delete process.env[key]
@@ -50,6 +54,10 @@ export interface SubscriptionEventInput {
   periodEnd: DateTime
   /** When the event happened at the provider */
   at: DateTime
+  /** Checkout metadata besides the tenant */
+  metadata?: Record<string, string>
+  /** Defaults to a customer of this tenant only */
+  customerId?: string
 }
 
 export interface ProviderDriver {
@@ -71,6 +79,9 @@ function deliverTo(
   rawPayload: string,
   signature: string
 ): Promise<WebhookResult> {
+  provider.cancelSubscription = async (providerSubscriptionId) => {
+    cancelledAtProvider.push(providerSubscriptionId)
+  }
   return provider.handleWebhook({ id: '', type: '', data: {}, rawPayload, signature })
 }
 
@@ -122,9 +133,9 @@ function stripeDriver(): ProviderDriver {
         id: `cs_${uniqueId()}`,
         object: 'checkout.session',
         client_reference_id: `tenant_${input.tenantId}`,
-        customer: `cus_${input.tenantId}`,
+        customer: input.customerId ?? `cus_${input.tenantId}`,
         subscription: input.subscriptionId,
-        metadata: { tenant_id: String(input.tenantId) },
+        metadata: { ...input.metadata, tenant_id: String(input.tenantId) },
       })
     },
     updated: (input) =>
@@ -208,11 +219,11 @@ export function paddleTransactionCompleted(
   return paddleEvent('transaction.completed', input.at, {
     id: `txn_${uniqueId()}`,
     status: 'completed',
-    customer_id: `ctm_${input.tenantId}`,
+    customer_id: input.customerId ?? `ctm_${input.tenantId}`,
     subscription_id: input.subscriptionId,
     origin: input.origin ?? 'web',
     currency_code: 'USD',
-    custom_data: { tenant_id: String(input.tenantId) },
+    custom_data: { ...input.metadata, tenant_id: String(input.tenantId) },
     billing_period: {
       starts_at: input.periodEnd.minus({ months: 1 }).toISO(),
       ends_at: input.periodEnd.toISO(),
@@ -254,10 +265,11 @@ function paddleDriver(): ProviderDriver {
 export function lemonSqueezyEvent(
   eventName: string,
   tenantId: number,
-  data: { id: string; type: string; attributes: Record<string, unknown> }
+  data: { id: string; type: string; attributes: Record<string, unknown> },
+  metadata: Record<string, string> = {}
 ): string {
   return JSON.stringify({
-    meta: { event_name: eventName, custom_data: { tenant_id: String(tenantId) } },
+    meta: { event_name: eventName, custom_data: { ...metadata, tenant_id: String(tenantId) } },
     data,
   })
 }
@@ -267,18 +279,19 @@ function lemonSqueezySubscriptionEvent(
   input: SubscriptionEventInput,
   endsAt: DateTime | null = null
 ): string {
-  return lemonSqueezyEvent(eventName, input.tenantId, {
+  const data = {
     id: input.subscriptionId,
     type: 'subscriptions',
     attributes: {
-      customer_id: input.tenantId,
+      customer_id: input.customerId ?? input.tenantId,
       variant_id: Number(input.priceId),
       status: input.status,
       renews_at: input.periodEnd.toISO(),
       ends_at: endsAt?.toISO() ?? null,
       updated_at: input.at.toISO(),
     },
-  })
+  }
+  return lemonSqueezyEvent(eventName, input.tenantId, data, input.metadata)
 }
 
 function lemonSqueezyDriver(): ProviderDriver {
@@ -330,10 +343,10 @@ export function polarCheckout(
   return {
     id: `co_${input.subscriptionId}`,
     status: checkoutStatus,
-    customer_id: `polar_cus_${input.tenantId}`,
+    customer_id: input.customerId ?? `polar_cus_${input.tenantId}`,
     subscription_id: checkoutStatus === 'succeeded' ? input.subscriptionId : null,
     product_price_id: input.priceId,
-    metadata: { tenant_id: String(input.tenantId) },
+    metadata: { ...input.metadata, tenant_id: String(input.tenantId) },
   }
 }
 

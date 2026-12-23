@@ -2,11 +2,13 @@ import { test } from '@japa/runner'
 import sinon from 'sinon'
 import { DateTime } from 'luxon'
 import { hookRegistry } from '@saas/plugins-core'
+import DiscountCode from '#models/discount_code'
 import Subscription from '#models/subscription'
 import SubscriptionTier from '#models/subscription_tier'
 import { truncateAllTables } from '../bootstrap.js'
 import { adminDb, createTenant, uniqueId } from './helpers/plugin_purchase_fixtures.js'
 import {
+  cancelledAtProvider,
   createSubscriptionPrice,
   deliverPaddle,
   DRIVERS,
@@ -293,6 +295,78 @@ for (const [name, createDriver] of Object.entries(DRIVERS)) {
         active.map((row) => [row.provider_subscription_id, row.tier_id]),
         [[replacement.subscriptionId, upgrade.tierId]]
       )
+      // The first one must not be billed again
+      assert.deepEqual(cancelledAtProvider, [input.subscriptionId])
+    })
+
+    test('two checkouts paid at the same moment leave one subscription', async ({ assert }) => {
+      const { input, tenantId } = await createBuyer(name)
+      const second = { ...input, subscriptionId: `sub_${uniqueId()}` }
+
+      await Promise.all([
+        driver.deliver(driver.started(input)),
+        driver.deliver(driver.started(second)),
+      ])
+
+      const active = await activeProviderIds(tenantId)
+      assert.lengthOf(active, 1)
+      assert.sameMembers(
+        [...active, ...cancelledAtProvider],
+        [input.subscriptionId, second.subscriptionId]
+      )
+    })
+
+    test('the discount code of a paid checkout is used exactly once', async ({ assert }) => {
+      const { input, tenantId } = await createBuyer(name)
+      const code = await DiscountCode.create({
+        code: `SAVE${uniqueId()}`,
+        discountType: 'percent',
+        discountValue: 20,
+        timesUsed: 0,
+        isActive: true,
+      })
+      // The user no longer exists, which must not stop the subscription
+      const metadata = { discount_code_id: String(code.id), discount_used_by: '999999' }
+      const payload = driver.started({ ...input, metadata })
+
+      await driver.deliver(payload)
+      await driver.deliver(payload)
+      await driver.deliver(driver.started({ ...input, metadata, at: START.plus({ hours: 1 }) }))
+
+      const usages = await adminDb().from('discount_code_usages').where('tenant_id', tenantId)
+      assert.deepEqual(
+        usages.map((usage) => [usage.discount_code_id, usage.user_id]),
+        [[code.id, null]]
+      )
+      await code.refresh()
+      assert.equal(code.timesUsed, 1)
+    })
+
+    test('a deleted discount code does not stop a paid subscription', async ({ assert }) => {
+      const { input, tenantId } = await createBuyer(name)
+      const metadata = { discount_code_id: '999999', discount_used_by: '1' }
+
+      await driver.deliver(driver.started({ ...input, metadata }))
+
+      assert.deepEqual(await activeProviderIds(tenantId), [input.subscriptionId])
+      assert.isEmpty(await adminDb().from('discount_code_usages'))
+    })
+
+    test('two workspaces of one customer can both subscribe', async ({ assert }) => {
+      const first = await createBuyer(name)
+      const { tenant } = await createTenant()
+      const second = {
+        ...first.input,
+        subscriptionId: `sub_${uniqueId()}`,
+        tenantId: tenant.id,
+        customerId: '4242',
+      }
+
+      await driver.deliver(driver.started({ ...first.input, customerId: '4242' }))
+      await driver.deliver(driver.started(second))
+
+      assert.deepEqual(await activeProviderIds(first.tenantId), [first.input.subscriptionId])
+      assert.deepEqual(await activeProviderIds(tenant.id), [second.subscriptionId])
     })
 
     test('a renewal restores a subscription that was expired locally', async ({ assert }) => {

@@ -6,6 +6,7 @@ import { DateTime } from 'luxon'
 import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
 import type {
   PaymentProvider,
+  CheckoutDiscount,
   CheckoutSessionParams,
   CheckoutSessionResult,
   PurchaseCheckoutParams,
@@ -17,6 +18,7 @@ import type {
 import PaymentCustomer from '#models/payment_customer'
 import Price from '#models/price'
 import type { WebhookEventClaim } from '#models/processed_webhook_event'
+import { discountNotSupported, readDiscountRedemption } from '#services/providers/checkout_discount'
 import {
   applySubscriptionState,
   endSubscription,
@@ -100,7 +102,7 @@ export default class PolarProvider implements PaymentProvider {
    * Tenant is the billing unit - no user-level subscriptions
    */
   async createCheckoutSession(params: CheckoutSessionParams): Promise<CheckoutSessionResult> {
-    const { tenant, priceId, successUrl, metadata } = params
+    const { tenant, priceId, successUrl, metadata, discount } = params
 
     // Get the price from our database
     const price = await Price.query()
@@ -119,6 +121,9 @@ export default class PolarProvider implements PaymentProvider {
     // The providerProductId on our Product model maps to Polar's product ID
     const result = await this.polar.checkouts.create({
       products: [price.product.providerProductId],
+      discountId: discount
+        ? await this.createDiscount(discount, price.product.providerProductId)
+        : undefined,
       successUrl,
       customerEmail: tenant.email,
       metadata: {
@@ -132,6 +137,33 @@ export default class PolarProvider implements PaymentProvider {
       sessionId: result.id,
       url: result.url,
     }
+  }
+
+  /**
+   * Create a single-use Polar discount for the first payment; returns its ID
+   */
+  private async createDiscount(
+    { code, type, value, currency }: CheckoutDiscount,
+    providerProductId: string
+  ): Promise<string> {
+    if (type === 'fixed' && currency !== 'usd') {
+      // The installed SDK only creates fixed discounts in US dollars
+      throw discountNotSupported('This discount code can only be used for prices in USD')
+    }
+
+    const shared = {
+      name: code,
+      duration: 'once' as const,
+      maxRedemptions: 1,
+      products: [providerProductId],
+      organizationId: this.organizationId,
+    }
+    const discount = await this.polar.discounts.create(
+      type === 'percent'
+        ? { ...shared, type: 'percentage', basisPoints: Math.round(value * 100) }
+        : { ...shared, type: 'fixed', amount: value, currency }
+    )
+    return discount.id
   }
 
   /**
@@ -430,6 +462,8 @@ export default class PolarProvider implements PaymentProvider {
         providerSubscriptionId: subscriptionId,
         status: mapProviderStatus(this.name, polarSubscription.status),
         expiresAt: currentPeriodEnd ? DateTime.fromJSDate(currentPeriodEnd) : null,
+        discount: readDiscountRedemption(metadata, data.id as string),
+        cancelAtProvider: (id) => this.cancelSubscription(id),
       },
       trx
     )

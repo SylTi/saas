@@ -5,6 +5,7 @@ import { DateTime } from 'luxon'
 import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
 import type {
   PaymentProvider,
+  CheckoutDiscount,
   CheckoutSessionParams,
   CheckoutSessionResult,
   PurchaseCheckoutParams,
@@ -16,6 +17,7 @@ import type {
 import PaymentCustomer from '#models/payment_customer'
 import Price from '#models/price'
 import type { WebhookEventClaim } from '#models/processed_webhook_event'
+import { readDiscountRedemption } from '#services/providers/checkout_discount'
 import {
   applySubscriptionState,
   endSubscription,
@@ -87,7 +89,7 @@ export default class StripeProvider implements PaymentProvider {
    * Tenant is the billing unit - no user-level subscriptions
    */
   async createCheckoutSession(params: CheckoutSessionParams): Promise<CheckoutSessionResult> {
-    const { tenant, priceId, successUrl, cancelUrl, metadata } = params
+    const { tenant, priceId, successUrl, cancelUrl, metadata, discount } = params
 
     // Get the price from our database
     const price = await Price.query()
@@ -124,6 +126,7 @@ export default class StripeProvider implements PaymentProvider {
       ],
       success_url: successUrl,
       cancel_url: cancelUrl,
+      discounts: discount ? [{ coupon: await this.createCoupon(discount) }] : undefined,
       client_reference_id: clientReferenceId,
       customer: customerId,
       customer_email: customerId ? undefined : tenant.email,
@@ -142,6 +145,21 @@ export default class StripeProvider implements PaymentProvider {
       sessionId: session.id,
       url: session.url,
     }
+  }
+
+  /**
+   * Create a single-use Stripe coupon for the first invoice; returns its ID
+   */
+  private async createCoupon(discount: CheckoutDiscount): Promise<string> {
+    const coupon = await this.stripe.coupons.create({
+      name: discount.code.slice(0, 40), // Longest name Stripe accepts
+      duration: 'once',
+      max_redemptions: 1,
+      ...(discount.type === 'percent'
+        ? { percent_off: discount.value }
+        : { amount_off: discount.value, currency: discount.currency }),
+    })
+    return coupon.id
   }
 
   /**
@@ -367,6 +385,8 @@ export default class StripeProvider implements PaymentProvider {
         providerSubscriptionId: stripeSubscription.id,
         status: mapProviderStatus(this.name, stripeSubscription.status),
         expiresAt: subscriptionPeriodEnd(stripeSubscription),
+        discount: readDiscountRedemption(session.metadata, session.id),
+        cancelAtProvider: (id) => this.cancelSubscription(id),
       },
       trx
     )

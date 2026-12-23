@@ -5,6 +5,7 @@ import env from '#start/env'
 import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
 import type {
   PaymentProvider,
+  CheckoutDiscount,
   CheckoutSessionParams,
   CheckoutSessionResult,
   PurchaseCheckoutParams,
@@ -17,6 +18,7 @@ import { PaymentProviderConfigError, WebhookVerificationError } from '#exception
 import PaymentCustomer from '#models/payment_customer'
 import Price from '#models/price'
 import type { WebhookEventClaim } from '#models/processed_webhook_event'
+import { readDiscountRedemption } from '#services/providers/checkout_discount'
 import {
   applySubscriptionState,
   endSubscription,
@@ -52,6 +54,26 @@ function reportedPrice(price: Record<string, unknown> | undefined): Record<strin
   }
 }
 
+/**
+ * Discount of a single transaction, on the first payment only. A flat amount needs the currency
+ * of the transaction.
+ */
+function transactionDiscount(
+  { code, type, value, currency }: CheckoutDiscount,
+  providerPriceId: string
+): Record<string, unknown> {
+  return {
+    discount: {
+      type: type === 'percent' ? 'percentage' : 'flat',
+      amount: String(value),
+      description: code,
+      recur: false,
+      restrictTo: [providerPriceId],
+    },
+    ...(type === 'fixed' && { currencyCode: currency.toUpperCase() }),
+  }
+}
+
 export default class PaddleProvider implements PaymentProvider {
   readonly name = 'paddle'
   private paddle: Paddle
@@ -73,7 +95,7 @@ export default class PaddleProvider implements PaymentProvider {
    * Tenant is the billing unit - no user-level subscriptions
    */
   async createCheckoutSession(params: CheckoutSessionParams): Promise<CheckoutSessionResult> {
-    const { tenant, priceId, successUrl, metadata } = params
+    const { tenant, priceId, successUrl, metadata, discount } = params
 
     // Get the price from our database
     const price = await Price.query()
@@ -108,6 +130,7 @@ export default class PaddleProvider implements PaymentProvider {
         tenant_id: String(tenant.tenantId),
         tier_id: String(price.product.tierId),
       },
+      ...(discount && transactionDiscount(discount, price.providerPriceId)),
     }
 
     if (customerId) {
@@ -397,6 +420,8 @@ export default class PaddleProvider implements PaymentProvider {
         providerSubscriptionId: subscriptionId,
         status: 'active',
         expiresAt: parseProviderDate(billingPeriod?.endsAt),
+        discount: readDiscountRedemption(customData, data.id as string),
+        cancelAtProvider: (id) => this.cancelSubscription(id),
       },
       trx
     )

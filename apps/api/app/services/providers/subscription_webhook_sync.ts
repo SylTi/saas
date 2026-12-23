@@ -8,6 +8,11 @@ import PaymentCustomer from '#models/payment_customer'
 import ProcessedWebhookEvent, { type WebhookEventClaim } from '#models/processed_webhook_event'
 import Subscription, { type SubscriptionStatus } from '#models/subscription'
 import SubscriptionTier from '#models/subscription_tier'
+import {
+  recordDiscountRedemption,
+  type DiscountRedemption,
+} from '#services/providers/checkout_discount'
+import { retryOnActiveSubscriptionConflict } from '#utils/active_subscription_conflict'
 import { setRlsContext, setSystemRlsContext } from '#utils/rls_context'
 
 /**
@@ -75,6 +80,10 @@ export interface NewProviderSubscription {
   providerSubscriptionId: string
   status: SubscriptionStatus
   expiresAt: DateTime | null
+  /** Discount code used in the checkout, from its metadata */
+  discount: DiscountRedemption | null
+  /** Stop the renewal of a subscription at this provider */
+  cancelAtProvider: (providerSubscriptionId: string) => Promise<void>
 }
 
 export interface ProviderSubscriptionState {
@@ -116,7 +125,7 @@ export async function processWebhookEvent(
   event: WebhookEventClaim,
   handler: (trx: TransactionClientContract) => Promise<void>
 ): Promise<WebhookResult> {
-  const claimed = await db.transaction(async (trx) => {
+  const applyOnce = async (trx: TransactionClientContract): Promise<boolean> => {
     if (event.subjectId) {
       // Events of one subscription are applied one at a time, even before its row exists
       await trx.rawQuery('SELECT pg_advisory_xact_lock(hashtextextended(?, 0))', [
@@ -126,7 +135,8 @@ export async function processWebhookEvent(
     if (!(await ProcessedWebhookEvent.claim(event, trx))) return false
     await handler(trx)
     return true
-  })
+  }
+  const claimed = await retryOnActiveSubscriptionConflict(() => db.transaction(applyOnce))
 
   return claimed
     ? { processed: true, eventType: event.eventType }
@@ -180,7 +190,9 @@ export async function provisionSubscription(
   )
   const status = hasEnded ? 'cancelled' : input.status
   if (status === 'active') {
-    await cancelRows(await findActiveRows(tenantId, trx))
+    const replacedRows = await findActiveRows(tenantId, trx)
+    await cancelRows(replacedRows)
+    stopBillingAfterCommit(replacedRows, input, trx)
   }
 
   const subscription = await Subscription.create(
@@ -195,7 +207,42 @@ export async function provisionSubscription(
     },
     { client: trx }
   )
+  if (input.discount && input.status === 'active') {
+    await recordDiscountRedemption(input.discount, tenantId, trx)
+  }
   return status === 'active' ? subscription : null
+}
+
+/**
+ * Two checkouts opened side by side can both be paid. Only the last one stays active here, so the
+ * provider must stop billing the others. A failure is logged and does not undo the new
+ * subscription.
+ */
+function stopBillingAfterCommit(
+  rows: Subscription[],
+  { provider, tenantId, cancelAtProvider }: NewProviderSubscription,
+  trx: TransactionClientContract
+): void {
+  const billedRows = rows.filter((row) => row.isProviderManaged())
+  if (billedRows.length === 0) return
+
+  trx.after('commit', async () => {
+    for (const { providerName, providerSubscriptionId } of billedRows) {
+      const details = { tenantId, providerName, providerSubscriptionId }
+      try {
+        if (providerName !== provider) {
+          throw new Error(`Subscription is billed by ${providerName}, not by ${provider}`)
+        }
+        await cancelAtProvider(providerSubscriptionId!)
+        logger.info(details, 'Cancelled a replaced subscription at the payment provider')
+      } catch (error) {
+        logger.error(
+          { ...details, err: error },
+          'A replaced subscription is still billed: cancel it at the payment provider'
+        )
+      }
+    }
+  })
 }
 
 /**

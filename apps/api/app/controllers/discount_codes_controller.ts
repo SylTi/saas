@@ -1,14 +1,31 @@
 import type { HttpContext } from '@adonisjs/core/http'
 import { DateTime } from 'luxon'
-import DiscountCode from '#models/discount_code'
+import DiscountCode, { type DiscountType } from '#models/discount_code'
 import DiscountCodeUsage from '#models/discount_code_usage'
 import DiscountCodeService from '#services/discount_code_service'
-import db from '@adonisjs/lucid/services/db'
 import {
   createDiscountCodeValidator,
   updateDiscountCodeValidator,
   validateDiscountCodeValidator,
 } from '#validators/discount_code'
+import { setSystemRlsContext } from '#utils/rls_context'
+import { runInRlsTransaction } from '#utils/rls_transaction'
+
+/** Check the fields that only make sense together; returns what is wrong with them */
+function findDiscountProblem(discount: {
+  discountType: DiscountType
+  discountValue: number
+  currency?: string | null
+}): string | null {
+  // PostgreSQL returns numeric columns as strings
+  if (discount.discountType === 'percent' && Number(discount.discountValue) > 100) {
+    return 'Percentage discount must be between 0 and 100'
+  }
+  if (discount.discountType === 'fixed' && !discount.currency) {
+    return 'A fixed discount needs a currency'
+  }
+  return null
+}
 
 export default class DiscountCodesController {
   /**
@@ -86,16 +103,13 @@ export default class DiscountCodesController {
   async store({ request, response }: HttpContext): Promise<void> {
     const data = await request.validateUsing(createDiscountCodeValidator)
 
-    // Validate percentage range
-    if (data.discountType === 'percent' && data.discountValue > 100) {
-      return response.badRequest({
-        error: 'ValidationError',
-        message: 'Percentage discount must be between 0 and 100',
-      })
+    const problem = findDiscountProblem(data)
+    if (problem) {
+      return response.badRequest({ error: 'ValidationError', message: problem })
     }
 
     // Use transaction to prevent race conditions
-    const discountCode = await db.transaction(async (trx) => {
+    const discountCode = await runInRlsTransaction(setSystemRlsContext, async (trx) => {
       const existingCode = await DiscountCode.query({ client: trx })
         .where('code', data.code)
         .first()
@@ -180,6 +194,16 @@ export default class DiscountCodesController {
       discountCode.expiresAt = data.expiresAt ? DateTime.fromJSDate(data.expiresAt) : null
     }
     if (data.isActive !== undefined) discountCode.isActive = data.isActive
+
+    // An older code that breaks these rules can still be deactivated
+    const changesDiscount =
+      data.discountType !== undefined ||
+      data.discountValue !== undefined ||
+      data.currency !== undefined
+    const problem = changesDiscount ? findDiscountProblem(discountCode) : null
+    if (problem) {
+      return response.badRequest({ error: 'ValidationError', message: problem })
+    }
 
     await discountCode.save()
 

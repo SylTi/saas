@@ -1,5 +1,6 @@
 import type {
   PaymentProvider,
+  CheckoutDiscount,
   CheckoutSessionResult,
   CustomerPortalResult,
   WebhookResult,
@@ -11,12 +12,25 @@ import {
   configuredPaymentProvider,
   createPaymentProvider,
 } from '#services/providers/payment_provider_factory'
+import { buildDiscountMetadata } from '#services/providers/checkout_discount'
+import DiscountCodeService from '#services/discount_code_service'
+import { BillingRequestError } from '#exceptions/billing_request_error'
 import Tenant from '#models/tenant'
 import Price from '#models/price'
 import Product from '#models/product'
 import PaymentCustomer from '#models/payment_customer'
 import Subscription from '#models/subscription'
 import { systemOps } from '#services/system_operation_service'
+
+interface CheckoutInput {
+  tenantId: number
+  priceId: number
+  /** Who starts the checkout */
+  userId: number
+  discountCode?: string
+  successUrl: string
+  cancelUrl: string
+}
 
 export default class PaymentService {
   private provider: PaymentProvider
@@ -51,25 +65,28 @@ export default class PaymentService {
   /**
    * Create a checkout session for a tenant
    * Tenant is the billing unit - no user-level subscriptions
+   *
+   * @throws {BillingRequestError} When the tenant cannot buy this price or use this discount
    */
-  async createCheckoutSession(
-    tenantId: number,
-    priceId: number,
-    successUrl: string,
-    cancelUrl: string
-  ): Promise<CheckoutSessionResult> {
+  async createCheckoutSession(input: CheckoutInput): Promise<CheckoutSessionResult> {
+    const { tenantId, priceId, successUrl, cancelUrl } = input
+    await this.assertNotAlreadyBilled(tenantId)
+
     // Get tenant info
     const tenantInfo = await this.getTenantInfo(tenantId)
 
-    // Verify the price exists and is active
+    // Verify the price and its tier exist and are active
     const price = await Price.query()
       .where('id', priceId)
       .where('provider', this.provider.name)
       .where('isActive', true)
+      .preload('product', (query) => {
+        query.preload('tier')
+      })
       .first()
 
-    if (!price) {
-      throw new Error('Price not found or inactive')
+    if (!price?.product?.tier?.isActive) {
+      throw new BillingRequestError('CheckoutError', 'Price not found or inactive')
     }
 
     return this.provider.createCheckoutSession({
@@ -77,7 +94,56 @@ export default class PaymentService {
       priceId,
       successUrl,
       cancelUrl,
+      ...(await this.resolveDiscount(input, price)),
     })
+  }
+
+  /**
+   * A second checkout would bill the tenant twice. Tenants on the free tier, on a trial or on a
+   * tier granted by an administrator have no provider subscription and can buy one.
+   */
+  private async assertNotAlreadyBilled(tenantId: number): Promise<void> {
+    const subscription = await this.getCurrentSubscription(tenantId)
+    if (subscription?.isProviderManaged() && subscription.tier.slug !== 'free') {
+      throw new BillingRequestError(
+        'SubscriptionConflict',
+        'This workspace already has a paid subscription. Use the billing portal to change it.',
+        409
+      )
+    }
+  }
+
+  /**
+   * Validate the discount code and describe it to the provider. Its use is recorded by the
+   * webhook that confirms the payment, which reads the metadata.
+   */
+  private async resolveDiscount(
+    { discountCode: code, tenantId, priceId, userId }: CheckoutInput,
+    price: Price
+  ): Promise<{ discount?: CheckoutDiscount; metadata?: Record<string, string> }> {
+    if (!code) return {}
+
+    const result = await new DiscountCodeService().validateCode(code, priceId, tenantId)
+    const { discountCode, discountApplied } = result
+    if (!result.valid || !discountCode) {
+      throw new BillingRequestError(
+        'InvalidDiscountCode',
+        result.message ?? 'Invalid discount code'
+      )
+    }
+
+    const amount = Math.round(discountApplied)
+    if (amount <= 0) return {}
+    const type = discountCode.discountType
+    return {
+      discount: {
+        code: discountCode.code,
+        type,
+        value: type === 'percent' ? Number(discountCode.discountValue) : amount,
+        currency: price.currency.toLowerCase(),
+      },
+      metadata: buildDiscountMetadata(discountCode.id, userId),
+    }
   }
 
   /**
@@ -110,17 +176,25 @@ export default class PaymentService {
 
   /**
    * Create a customer portal session for a tenant
+   *
+   * @param userId - Who opens the portal
+   * @throws {BillingRequestError} When this user may not open the portal of this tenant
    */
   async createCustomerPortalSession(
     tenantId: number,
-    returnUrl: string
+    returnUrl: string,
+    userId: number
   ): Promise<CustomerPortalResult> {
     // Check if tenant has a payment customer
     const paymentCustomer = await PaymentCustomer.findByTenant(tenantId, this.provider.name)
 
     if (!paymentCustomer) {
-      throw new Error('No billing account found. Please subscribe first.')
+      throw new BillingRequestError(
+        'PortalError',
+        'No billing account found. Please subscribe first.'
+      )
     }
+    await this.assertCanOpenPortal(paymentCustomer, userId)
 
     // Get tenant info
     const tenantInfo = await this.getTenantInfo(tenantId)
@@ -129,6 +203,26 @@ export default class PaymentService {
       tenant: tenantInfo,
       returnUrl,
     })
+  }
+
+  /**
+   * Tenants of one owner can share a provider customer, and the portal of that customer shows the
+   * invoices and subscriptions of all of them. Only somebody who owns them all may open it.
+   */
+  private async assertCanOpenPortal(customer: PaymentCustomer, userId: number): Promise<void> {
+    const linkedCustomers = await systemOps.withSystemContext(async (trx) =>
+      PaymentCustomer.query({ client: trx })
+        .where('provider', customer.provider)
+        .where('providerCustomerId', customer.providerCustomerId)
+        .preload('tenant')
+    )
+    if (linkedCustomers.length <= 1) return
+    if (linkedCustomers.some(({ tenant }) => tenant?.ownerId !== userId)) {
+      throw new BillingRequestError(
+        'PortalError',
+        'This billing account is shared with other workspaces. Only the owner of all of them can open the billing portal.'
+      )
+    }
   }
 
   /**
@@ -155,7 +249,10 @@ export default class PaymentService {
    */
   async cancelSubscription(subscription: Subscription): Promise<void> {
     if (!subscription.providerSubscriptionId || subscription.providerName !== this.provider.name) {
-      throw new Error('Subscription is not managed by this payment provider')
+      throw new BillingRequestError(
+        'CancelError',
+        'Subscription is not managed by this payment provider'
+      )
     }
 
     // Cancel at the provider
@@ -181,11 +278,11 @@ export default class PaymentService {
   /**
    * Get current subscription for a tenant
    *
-   * Uses system RLS context because this service may be called from
-   * contexts without tenant RLS setup (webhooks, background jobs).
+   * Sets the RLS context of the tenant because this service may be called from
+   * contexts without one (webhooks, background jobs).
    */
   async getCurrentSubscription(tenantId: number): Promise<Subscription | null> {
-    return systemOps.withSystemContext(async (trx) => {
+    return systemOps.withTenantContext(tenantId, async (trx) => {
       return Subscription.getActiveForTenant(tenantId, trx)
     })
   }

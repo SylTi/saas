@@ -1,6 +1,7 @@
 import {
   lemonSqueezySetup,
   createCheckout,
+  createDiscount,
   cancelSubscription as lsCancelSubscription,
   getCustomer as lsGetCustomer,
   getSubscription as lsGetSubscription,
@@ -8,10 +9,11 @@ import {
 import crypto from 'node:crypto'
 import app from '@adonisjs/core/services/app'
 import env from '#start/env'
-import type { DateTime } from 'luxon'
+import { DateTime } from 'luxon'
 import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
 import type {
   PaymentProvider,
+  CheckoutDiscount,
   CheckoutSessionParams,
   CheckoutSessionResult,
   PurchaseCheckoutParams,
@@ -23,6 +25,7 @@ import type {
 import PaymentCustomer from '#models/payment_customer'
 import Price from '#models/price'
 import type { WebhookEventClaim } from '#models/processed_webhook_event'
+import { discountNotSupported, readDiscountRedemption } from '#services/providers/checkout_discount'
 import {
   applySubscriptionState,
   endSubscription,
@@ -58,6 +61,8 @@ interface LemonSqueezyWebhookBody {
       tier_id?: string
       purchase_price_id?: string
       purchased_by?: string
+      discount_code_id?: string
+      discount_used_by?: string
     }
   }
   data: {
@@ -66,6 +71,9 @@ interface LemonSqueezyWebhookBody {
     attributes: Record<string, unknown>
   }
 }
+
+/** How long a checkout with a discount can be paid */
+const DISCOUNT_VALID_FOR = { hours: 24 }
 
 /** Events whose data is the subscription itself */
 const SUBSCRIPTION_STATE_EVENTS = new Set([
@@ -120,7 +128,7 @@ export default class LemonSqueezyProvider implements PaymentProvider {
    * Tenant is the billing unit - no user-level subscriptions
    */
   async createCheckoutSession(params: CheckoutSessionParams): Promise<CheckoutSessionResult> {
-    const { tenant, priceId, successUrl } = params
+    const { tenant, priceId, successUrl, metadata, discount } = params
 
     // Get the price from our database
     const price = await Price.query()
@@ -135,12 +143,19 @@ export default class LemonSqueezyProvider implements PaymentProvider {
       return { sessionId: 'test_session', url: successUrl }
     }
 
+    const expiresAt = discount ? DateTime.utc().plus(DISCOUNT_VALID_FOR).toISO() : undefined
+    const discountCode = discount
+      ? await this.createDiscountCode(discount, price.providerPriceId, expiresAt!)
+      : undefined
+
     // LemonSqueezy createCheckout takes (storeId, variantId, options)
     // providerPriceId in our DB maps to the LemonSqueezy variant ID
     const { data, error } = await createCheckout(this.storeId, price.providerPriceId, {
       checkoutData: {
         email: tenant.email,
+        discountCode,
         custom: {
+          ...metadata,
           tenant_id: String(tenant.tenantId),
           tier_id: String(price.product.tierId),
         },
@@ -151,6 +166,7 @@ export default class LemonSqueezyProvider implements PaymentProvider {
       productOptions: {
         redirectUrl: successUrl,
       },
+      expiresAt,
     })
 
     if (error) {
@@ -165,6 +181,39 @@ export default class LemonSqueezyProvider implements PaymentProvider {
       sessionId: data.data.id,
       url: data.data.attributes.url as string,
     }
+  }
+
+  /**
+   * Create a single-use LemonSqueezy discount for the first payment. LemonSqueezy only takes
+   * discounts by code: this one is random, so that nobody else can use it.
+   */
+  private async createDiscountCode(
+    discount: CheckoutDiscount,
+    variantId: string,
+    expiresAt: string
+  ): Promise<string> {
+    if (!Number.isInteger(discount.value)) {
+      throw discountNotSupported('This discount code cannot be used with this payment provider')
+    }
+
+    const code = crypto.randomBytes(12).toString('hex').toUpperCase()
+    const { error } = await createDiscount({
+      storeId: this.storeId,
+      variantIds: [variantId],
+      isLimitedToProducts: true,
+      name: discount.code,
+      code,
+      amount: discount.value,
+      amountType: discount.type,
+      duration: 'once',
+      isLimitedRedemptions: true,
+      maxRedemptions: 1,
+      expiresAt,
+    })
+    if (error) {
+      throw new Error(`LemonSqueezy discount creation failed: ${error.message}`)
+    }
+    return code
   }
 
   /**
@@ -396,6 +445,9 @@ export default class LemonSqueezyProvider implements PaymentProvider {
         providerSubscriptionId: subscriptionId,
         status: mapProviderStatus(this.name, attributes.status as string),
         expiresAt: subscriptionPeriodEnd(attributes),
+        // The webhook does not name the checkout
+        discount: readDiscountRedemption(customData, null),
+        cancelAtProvider: (id) => this.cancelSubscription(id),
       },
       trx
     )
