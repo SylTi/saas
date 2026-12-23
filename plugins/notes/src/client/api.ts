@@ -5,7 +5,8 @@
  * Uses inline helpers instead of importing from apps/web/lib/api.
  */
 
-import type { NoteDTO } from '../types'
+import type { PaginatedResponse } from '@saas/shared'
+import type { NoteDTO, NoteListItemDTO } from '../types'
 
 type ApiResponse<T> = {
   data?: T
@@ -62,11 +63,14 @@ async function ensureXsrfToken(): Promise<string | null> {
   return getXsrfToken()
 }
 
-async function requestData<T>(
+/**
+ * Send a request and return the response envelope, or undefined on 204 No Content.
+ */
+async function request<R extends ApiResponse<unknown>>(
   method: 'GET' | 'POST' | 'PUT' | 'DELETE',
   endpoint: string,
   body?: unknown
-): Promise<T> {
+): Promise<R | undefined> {
   const tenantId = getTenantId()
   const xsrfToken = method === 'GET' ? null : await ensureXsrfToken()
   const response = await fetch(`${getApiUrl()}${endpoint}`, {
@@ -85,8 +89,8 @@ async function requestData<T>(
     ? {}
     : await response.json().catch(() => ({}))
 
-  const parsed = (typeof payload === 'object' && payload !== null && !Array.isArray(payload))
-    ? (payload as ApiResponse<T>)
+  const parsed: ApiResponse<unknown> = (typeof payload === 'object' && payload !== null && !Array.isArray(payload))
+    ? payload
     : {}
 
   if (!response.ok) {
@@ -96,14 +100,23 @@ async function requestData<T>(
 
   // 204 No Content — nothing to return (used by DELETE)
   if (response.status === 204) {
-    return undefined as T
+    return undefined
   }
 
   if (parsed.data === undefined) {
     throw new Error('Missing response data')
   }
 
-  return parsed.data
+  return parsed as R
+}
+
+async function requestData<T>(
+  method: 'GET' | 'POST' | 'PUT' | 'DELETE',
+  endpoint: string,
+  body?: unknown
+): Promise<T> {
+  const response = await request<ApiResponse<T>>(method, endpoint, body)
+  return response?.data as T
 }
 
 export const notesApi = {
@@ -125,8 +138,15 @@ export const notesApi = {
   },
 
   // Notes CRUD
-  list(): Promise<NoteDTO[]> {
-    return requestData<NoteDTO[]>('GET', '/api/v1/apps/notes/notes')
+  async list(page: number): Promise<PaginatedResponse<NoteListItemDTO>> {
+    const response = await request<PaginatedResponse<NoteListItemDTO>>(
+      'GET',
+      `/api/v1/apps/notes/notes?page=${page}`
+    )
+    if (!response) {
+      throw new Error('Missing response data')
+    }
+    return response
   },
 
   get(id: number): Promise<NoteDTO> {

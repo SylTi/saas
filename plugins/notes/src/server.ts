@@ -16,11 +16,10 @@
  * ⚠️  For production:                                                         ⚠️
  * ⚠️  1. Use proper Lucid models with ctx.tenantDb                           ⚠️
  * ⚠️  2. Implement RBAC checks against plugin_notes_roles tables              ⚠️
- * ⚠️  3. Add proper input validation                                         ⚠️
  * ⚠️ ═══════════════════════════════════════════════════════════════════════ ⚠️
  */
 
-import type { AuthzContext, AuthzCheck, AuthzDecision } from '@saas/shared'
+import type { AuthzContext, AuthzCheck, AuthzDecision, PaginatedResponse } from '@saas/shared'
 import type { PluginBillingService } from '@saas/plugins-core'
 
 /**
@@ -36,10 +35,16 @@ interface RoutesRegistrar {
   put(path: string, handler: (ctx: HttpContext) => Promise<void> | void): Promise<void>
   delete(path: string, handler: (ctx: HttpContext) => Promise<void> | void): Promise<void>
 }
-import type { CreateNoteDTO, UpdateNoteDTO, NoteDTO } from './types.js'
-import { NOTES_ABILITIES } from './types.js'
+import type { CreateNoteDTO, UpdateNoteDTO, NoteDTO, NoteListItemDTO } from './types.js'
+import { NOTE_EXCERPT_LENGTH, NOTES_ABILITIES } from './types.js'
 import { notesText } from './translations.js'
 import { getCreditBalance, grantPurchasedCredits, revokeRefundedCredits } from './credits.js'
+import {
+  parsePositiveInteger,
+  validateNoteBody,
+  validatePagination,
+  type ValidationIssue,
+} from './validation.js'
 
 /**
  * Plugin context passed during registration.
@@ -58,6 +63,7 @@ interface HttpContext {
   request: {
     body: () => Record<string, unknown>
     param: (key: string) => string | undefined
+    qs: () => Record<string, unknown>
   }
   response: {
     json: (data: unknown) => void
@@ -116,6 +122,21 @@ function serializeNote(row: NoteRow): NoteDTO {
   }
 }
 
+function respondNoteNotFound(ctx: HttpContext): void {
+  ctx.response.notFound({
+    error: 'NoteNotFound',
+    message: notesText('api.note.notFound'),
+  })
+}
+
+function respondInvalid(ctx: HttpContext, errors: ValidationIssue[]): void {
+  ctx.response.unprocessableEntity({
+    error: 'ValidationError',
+    message: errors.length === 1 ? errors[0].message : notesText('api.validation.failed'),
+    errors,
+  })
+}
+
 /**
  * Check authorization for a notes ability.
  *
@@ -158,15 +179,38 @@ export async function register(context: PluginContext): Promise<void> {
       })
     }
 
-    const result = await ctx.tenantDb!.rawQuery<NoteRow>(
-      `SELECT id, tenant_id, user_id, title, content, created_at, updated_at
-       FROM plugin_notes_notes
-       WHERE tenant_id = ?
-       ORDER BY created_at DESC`,
+    const pagination = validatePagination(ctx.request.qs())
+    if (pagination.errors) {
+      return respondInvalid(ctx, pagination.errors)
+    }
+    const { page, limit } = pagination.data
+
+    const countResult = await ctx.tenantDb!.rawQuery<{ total: string }>(
+      `SELECT COUNT(*) AS total FROM plugin_notes_notes WHERE tenant_id = ?`,
       [ctx.tenant!.id]
     )
+    const total = Number(countResult.rows[0]?.total ?? 0)
 
-    ctx.response.json({ data: result.rows.map(serializeNote) })
+    const result = await ctx.tenantDb!.rawQuery<NoteRow>(
+      `SELECT id, tenant_id, user_id, title, LEFT(content, ?::int) AS content,
+              created_at, updated_at
+       FROM plugin_notes_notes
+       WHERE tenant_id = ?
+       ORDER BY created_at DESC, id DESC
+       LIMIT ? OFFSET ?`,
+      [NOTE_EXCERPT_LENGTH, ctx.tenant!.id, limit, (page - 1) * limit]
+    )
+
+    const body: PaginatedResponse<NoteListItemDTO> = {
+      data: result.rows.map(serializeNote),
+      meta: {
+        total,
+        perPage: limit,
+        currentPage: page,
+        lastPage: Math.max(1, Math.ceil(total / limit)),
+      },
+    }
+    ctx.response.json(body)
   })
 
   // GET /api/v1/apps/notes/notes/:id - Get note
@@ -180,7 +224,11 @@ export async function register(context: PluginContext): Promise<void> {
       })
     }
 
-    const noteId = parseInt(ctx.request.param('id') ?? '0', 10)
+    const noteId = parsePositiveInteger(ctx.request.param('id'))
+    if (noteId === null) {
+      return respondNoteNotFound(ctx)
+    }
+
     const result = await ctx.tenantDb!.rawQuery<NoteRow>(
       `SELECT id, tenant_id, user_id, title, content, created_at, updated_at
        FROM plugin_notes_notes
@@ -191,10 +239,7 @@ export async function register(context: PluginContext): Promise<void> {
     const note = result.rows[0]
 
     if (!note) {
-      return ctx.response.notFound({
-        error: 'NoteNotFound',
-        message: notesText('api.note.notFound'),
-      })
+      return respondNoteNotFound(ctx)
     }
 
     ctx.response.json({ data: serializeNote(note) })
@@ -211,14 +256,9 @@ export async function register(context: PluginContext): Promise<void> {
       })
     }
 
-    const body = ctx.request.body() as unknown as CreateNoteDTO
-
-    if (!body.title || body.title.trim() === '') {
-      return ctx.response.unprocessableEntity({
-        error: 'ValidationError',
-        message: notesText('api.validation.titleRequired'),
-        errors: [{ field: 'title', message: notesText('api.validation.titleRequired'), rule: 'required' }],
-      })
+    const input = validateNoteBody(ctx.request.body(), { titleRequired: true })
+    if (input.errors) {
+      return respondInvalid(ctx, input.errors)
     }
 
     const insertResult = await ctx.tenantDb!.rawQuery<NoteRow>(
@@ -227,7 +267,7 @@ export async function register(context: PluginContext): Promise<void> {
        )
        VALUES (?, ?, ?, NULLIF(?, ''), NOW(), NOW())
        RETURNING id, tenant_id, user_id, title, content, created_at, updated_at`,
-      [ctx.tenant!.id, ctx.auth.user!.id, body.title.trim(), body.content ?? '']
+      [ctx.tenant!.id, ctx.auth.user!.id, input.data.title, input.data.content ?? '']
     )
 
     ctx.response.created({ data: serializeNote(insertResult.rows[0]) })
@@ -244,8 +284,15 @@ export async function register(context: PluginContext): Promise<void> {
       })
     }
 
-    const noteId = parseInt(ctx.request.param('id') ?? '0', 10)
-    const body = ctx.request.body() as unknown as UpdateNoteDTO
+    const noteId = parsePositiveInteger(ctx.request.param('id'))
+    if (noteId === null) {
+      return respondNoteNotFound(ctx)
+    }
+
+    const input = validateNoteBody(ctx.request.body(), { titleRequired: false })
+    if (input.errors) {
+      return respondInvalid(ctx, input.errors)
+    }
 
     const existingResult = await ctx.tenantDb!.rawQuery<NoteRow>(
       `SELECT id, tenant_id, user_id, title, content, created_at, updated_at
@@ -256,22 +303,11 @@ export async function register(context: PluginContext): Promise<void> {
     )
     const existing = existingResult.rows[0]
     if (!existing) {
-      return ctx.response.notFound({
-        error: 'NoteNotFound',
-        message: notesText('api.note.notFound'),
-      })
+      return respondNoteNotFound(ctx)
     }
 
-    const nextTitle = body.title !== undefined ? body.title.trim() : existing.title
-    const nextContent = body.content !== undefined ? body.content : existing.content
-
-    if (!nextTitle) {
-      return ctx.response.unprocessableEntity({
-        error: 'ValidationError',
-        message: notesText('api.validation.titleRequired'),
-        errors: [{ field: 'title', message: notesText('api.validation.titleRequired'), rule: 'required' }],
-      })
-    }
+    const nextTitle = input.data.title ?? existing.title
+    const nextContent = input.data.content !== undefined ? input.data.content : existing.content
 
     const updateResult = await ctx.tenantDb!.rawQuery<NoteRow>(
       `UPDATE plugin_notes_notes
@@ -295,7 +331,11 @@ export async function register(context: PluginContext): Promise<void> {
       })
     }
 
-    const noteId = parseInt(ctx.request.param('id') ?? '0', 10)
+    const noteId = parsePositiveInteger(ctx.request.param('id'))
+    if (noteId === null) {
+      return respondNoteNotFound(ctx)
+    }
+
     const deleteResult = await ctx.tenantDb!.rawQuery<{ id: number }>(
       `DELETE FROM plugin_notes_notes
        WHERE tenant_id = ? AND id = ?
@@ -304,10 +344,7 @@ export async function register(context: PluginContext): Promise<void> {
     )
 
     if (deleteResult.rows.length === 0) {
-      return ctx.response.notFound({
-        error: 'NoteNotFound',
-        message: notesText('api.note.notFound'),
-      })
+      return respondNoteNotFound(ctx)
     }
     ctx.response.noContent()
   })
@@ -411,5 +448,5 @@ export async function authzResolver(
 }
 
 // Export types
-export type { NoteDTO, CreateNoteDTO, UpdateNoteDTO }
+export type { NoteDTO, NoteListItemDTO, CreateNoteDTO, UpdateNoteDTO }
 export { NOTES_ABILITIES }

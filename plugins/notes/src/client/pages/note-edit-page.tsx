@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useCallback } from 'react'
 import { notesApi } from '../api'
+import { NOTE_CONTENT_MAX_LENGTH, NOTE_TITLE_MAX_LENGTH } from '../../types'
 import type { NoteDTO } from '../../types'
 import { useNotesI18n } from '../../use_notes_i18n'
 import { Button } from '@saas/ui/button'
@@ -112,6 +113,7 @@ export function NoteEditPage({ noteId, onNavigate }: NoteEditPageProps): React.R
                 id="title"
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
+                maxLength={NOTE_TITLE_MAX_LENGTH}
                 placeholder={t('ui.edit.titlePlaceholder')}
                 disabled={isSubmitting}
                 data-testid="note-title-input"
@@ -127,6 +129,7 @@ export function NoteEditPage({ noteId, onNavigate }: NoteEditPageProps): React.R
                 id="content"
                 value={content}
                 onChange={(e) => setContent(e.target.value)}
+                maxLength={NOTE_CONTENT_MAX_LENGTH}
                 placeholder={t('ui.edit.contentPlaceholder')}
                 rows={8}
                 disabled={isSubmitting}
