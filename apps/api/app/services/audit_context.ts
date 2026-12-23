@@ -18,6 +18,7 @@
  * ```
  */
 
+import { isIP } from 'node:net'
 import type { HttpContext } from '@adonisjs/core/http'
 import type { AuditEventResource, AuditEventType, AuditEventActor } from '@saas/shared'
 import { auditEventEmitter, type RequestContext } from '#services/audit_event_emitter'
@@ -163,22 +164,15 @@ export class AuditContext {
   }
 
   /**
-   * Extract client IP from request.
-   * Handles X-Forwarded-For for proxied requests.
+   * Resolve the client IP through the framework, which applies the configured
+   * `http.trustProxy` policy to X-Forwarded-For.
+   *
+   * A trusted proxy can still relay a malformed forwarded value, so anything that
+   * is not an IP address is dropped. An IPv6 zone id has no length limit: strip it.
    */
   private extractIp(): string | null {
-    // Check X-Forwarded-For header first (for proxied requests)
-    const forwardedFor = this.ctx.request.header('x-forwarded-for')
-    if (forwardedFor) {
-      // Take the first IP in the chain (original client)
-      const firstIp = forwardedFor.split(',')[0]?.trim()
-      if (firstIp) {
-        return firstIp
-      }
-    }
-
-    // Fall back to direct IP
-    return this.ctx.request.ip() ?? null
+    const ip = this.ctx.request.ip()?.split('%')[0]
+    return ip && isIP(ip) ? ip : null
   }
 }
 
