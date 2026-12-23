@@ -4,26 +4,21 @@ import { isCsrfExemptRoute } from '#utils/csrf_exempt_routes'
 
 const shieldConfig = defineConfig({
   /**
-   * Configure CSP policies for your app. Refer documentation
-   * to learn more
+   * CSP, X-Frame-Options, HSTS and X-Content-Type-Options are set by
+   * security_headers_middleware, which also covers unmatched routes. Shield runs
+   * after it and would overwrite its stricter values, so its guards stay off.
    */
   csp: {
-    enabled: true,
-    directives: {
-      defaultSrc: ["'self'"],
-      scriptSrc: ["'self'"],
-      styleSrc: ["'self'", "'unsafe-inline'"],
-      imgSrc: ["'self'", 'data:', 'https:'],
-      fontSrc: ["'self'"],
-      connectSrc: ["'self'"],
-      frameSrc: ["'none'"],
-      objectSrc: ["'none'"],
-      baseUri: ["'self'"],
-      formAction: ["'self'"],
-      frameAncestors: ["'none'"],
-      upgradeInsecureRequests: [],
-    },
-    reportOnly: false,
+    enabled: false,
+  },
+  xFrame: {
+    enabled: false,
+  },
+  hsts: {
+    enabled: false,
+  },
+  contentTypeSniffing: {
+    enabled: false,
   },
 
   /**
@@ -36,32 +31,6 @@ const shieldConfig = defineConfig({
     exceptRoutes: (ctx) => isCsrfExemptRoute(ctx.route?.pattern),
     enableXsrfCookie: true, // Enable for SPA frontend to read CSRF token
     methods: ['POST', 'PUT', 'PATCH', 'DELETE'],
-  },
-
-  /**
-   * Control how your website should be embedded inside
-   * iFrames
-   */
-  xFrame: {
-    enabled: true,
-    action: 'DENY',
-  },
-
-  /**
-   * Force browser to always use HTTPS
-   */
-  hsts: {
-    enabled: true,
-    maxAge: '180 days',
-    includeSubDomains: true,
-  },
-
-  /**
-   * Disable browsers from sniffing the content type of a
-   * response and always rely on the "content-type" header.
-   */
-  contentTypeSniffing: {
-    enabled: true,
   },
 })
 

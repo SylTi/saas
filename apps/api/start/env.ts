@@ -10,6 +10,7 @@
 */
 
 import { Env } from '@adonisjs/core/env'
+import { encryptionMasterKey } from '#utils/env_rules'
 
 export default await Env.create(new URL('../', import.meta.url), {
   NODE_ENV: Env.schema.enum(['development', 'production', 'test'] as const),
@@ -28,6 +29,17 @@ export default await Env.create(new URL('../', import.meta.url), {
 
   /*
   |----------------------------------------------------------
+  | Proxy trust and rate limiting
+  |----------------------------------------------------------
+  | TRUST_PROXY: comma-separated IPs, CIDR ranges or proxy-addr names (loopback,
+  | linklocal, uniquelocal). Default: loopback. See config/app.ts
+  | LIMITER_STORE: memory (default) or database. See config/limiter.ts
+  */
+  TRUST_PROXY: Env.schema.string.optional(),
+  LIMITER_STORE: Env.schema.enum.optional(['memory', 'database'] as const),
+
+  /*
+  |----------------------------------------------------------
   | Variables for configuring database connection
   |----------------------------------------------------------
   */
@@ -36,9 +48,13 @@ export default await Env.create(new URL('../', import.meta.url), {
   DB_USER: Env.schema.string(),
   DB_PASSWORD: Env.schema.string.optional(),
   DB_DATABASE: Env.schema.string(),
-  // Optional app user credentials (non-superuser for RLS enforcement in tests)
+  // Restricted role the API connects as when DB_ENFORCE_RLS is on (also used by tests)
+  DB_ENFORCE_RLS: Env.schema.boolean.optional(),
   DB_APP_USER: Env.schema.string.optional(),
   DB_APP_PASSWORD: Env.schema.string.optional(),
+  // TLS to the database, and the CA certificate (PEM) when it is not a public one
+  DB_SSL: Env.schema.boolean.optional(),
+  DB_SSL_CA: Env.schema.string.optional(),
 
   /*
   |----------------------------------------------------------
@@ -72,6 +88,8 @@ export default await Env.create(new URL('../', import.meta.url), {
   | Variables for seed users (development only)
   |----------------------------------------------------------
   */
+  SEED_ADMIN_EMAIL: Env.schema.string.optional(),
+  SEED_USER_EMAIL: Env.schema.string.optional(),
   SEED_ADMIN_PASSWORD: Env.schema.string.optional(),
   SEED_USER_PASSWORD: Env.schema.string.optional(),
 
@@ -97,6 +115,14 @@ export default await Env.create(new URL('../', import.meta.url), {
     'lemonsqueezy',
     'polar',
   ] as const),
+  PAYMENT_WEBHOOK_TOLERANCE_SECONDS: Env.schema.number.optional(),
+
+  /*
+  |----------------------------------------------------------
+  | Plugin recovery mode
+  |----------------------------------------------------------
+  */
+  SAFE_MODE: Env.schema.boolean.optional(),
 
   /*
   |----------------------------------------------------------
@@ -139,6 +165,8 @@ export default await Env.create(new URL('../', import.meta.url), {
   |----------------------------------------------------------
   | Variables for signed user cookie (middleware optimization)
   |----------------------------------------------------------
+  | Shared with the web server. Falls back to APP_KEY, with a warning in production:
+  | the web server then holds the key that protects API sessions.
   */
   USER_COOKIE_SECRET: Env.schema.string.optional(),
 
@@ -147,10 +175,10 @@ export default await Env.create(new URL('../', import.meta.url), {
   | Variables for at-rest encryption (secrets, SSO configs)
   |----------------------------------------------------------
   | ENCRYPTION_MASTER_KEY: Dedicated key for encrypting sensitive data at rest.
-  | - Must be at least 32 characters (or 32 bytes base64-encoded)
-  | - Falls back to APP_KEY if not set
+  | - Must be at least 32 characters (or 32 bytes base64-encoded), checked at startup
+  | - Falls back to APP_KEY if not set, with a warning in production
   | - For key rotation, use comma-separated keys: "newKey,oldKey"
   |   The first key is used for encryption, all keys are tried for decryption.
   */
-  ENCRYPTION_MASTER_KEY: Env.schema.string.optional(),
+  ENCRYPTION_MASTER_KEY: encryptionMasterKey,
 })
