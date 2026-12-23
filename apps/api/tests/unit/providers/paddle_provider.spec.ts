@@ -1,5 +1,12 @@
 import { test } from '@japa/runner'
 import crypto from 'node:crypto'
+import sinon from 'sinon'
+import app from '@adonisjs/core/services/app'
+import { Paddle } from '@paddle/paddle-node-sdk'
+import PaymentCustomer from '#models/payment_customer'
+import Price from '#models/price'
+import PaddleProvider from '#services/providers/paddle_provider'
+import { mapProviderStatus } from '#services/providers/subscription_webhook_sync'
 
 /**
  * Unit tests for the Paddle payment provider.
@@ -136,7 +143,6 @@ test.group('Paddle Provider - Webhook Signature Verification', () => {
   })
 
   test('rejects stale timestamps outside tolerance window', async ({ assert }) => {
-    const { default: PaddleProvider } = await import('#services/providers/paddle_provider')
     const provider = Object.create(PaddleProvider.prototype) as {
       verifyWebhookSignature: (rawPayload: string, signature: string) => boolean
     }
@@ -259,18 +265,82 @@ test.group('Paddle Provider - Webhook Payload Parsing', () => {
     assert.isTrue(Number.isNaN(tenantId))
   })
 
-  test('maps Paddle subscription status to internal status correctly', async ({ assert }) => {
-    const mapStatus = (paddleStatus: string): 'active' | 'expired' | 'cancelled' => {
-      if (paddleStatus === 'canceled') return 'cancelled'
-      if (paddleStatus === 'paused') return 'cancelled'
-      if (paddleStatus === 'active' || paddleStatus === 'trialing') return 'active'
-      return 'active'
+  test('maps Paddle status {providerStatus} to {expected}')
+    .with([
+      { providerStatus: 'active', expected: 'active' },
+      { providerStatus: 'trialing', expected: 'active' },
+      { providerStatus: 'past_due', expected: 'active' },
+      { providerStatus: 'canceled', expected: 'cancelled' },
+      { providerStatus: 'paused', expected: 'cancelled' },
+      { providerStatus: 'unknown_status', expected: 'expired' },
+    ])
+    .run(({ assert }, { providerStatus, expected }) => {
+      assert.equal(mapProviderStatus('paddle', providerStatus), expected)
+    })
+})
+
+test.group('Paddle Provider - API calls', (group) => {
+  function createProvider(client: Paddle): PaddleProvider {
+    return Object.assign(Object.create(PaddleProvider.prototype), {
+      name: 'paddle',
+      paddle: client,
+    })
+  }
+
+  group.each.teardown(() => {
+    sinon.restore()
+    Reflect.deleteProperty(app, 'inTest')
+  })
+
+  test('cancels at the end of the paid period', async ({ assert }) => {
+    const client = new Paddle('pdl_test_key')
+    const cancel = sinon.stub(client.subscriptions, 'cancel').resolves()
+
+    await createProvider(client).cancelSubscription('sub_1')
+
+    assert.deepEqual(cancel.firstCall.args, ['sub_1', { effectiveFrom: 'next_billing_period' }])
+  })
+
+  test('reports ended and non-renewing subscriptions as cancelled', async ({ assert }) => {
+    const client = new Paddle('pdl_test_key')
+    const get = sinon.stub(client.subscriptions, 'get')
+    const isCancelled = (status: string, action: string | null): Promise<boolean> => {
+      get.resolves({ status, scheduledChange: action ? { action } : null } as never)
+      return createProvider(client).isSubscriptionCancelled('sub_1')
     }
 
-    assert.equal(mapStatus('active'), 'active')
-    assert.equal(mapStatus('trialing'), 'active')
-    assert.equal(mapStatus('canceled'), 'cancelled')
-    assert.equal(mapStatus('paused'), 'cancelled')
+    assert.isTrue(await isCancelled('canceled', null))
+    assert.isTrue(await isCancelled('active', 'cancel'))
+    assert.isFalse(await isCancelled('active', 'pause'))
+    assert.isFalse(await isCancelled('active', null))
+  })
+
+  test('fails when Paddle returns no checkout URL', async ({ assert }) => {
+    // The provider skips the API in tests; this test needs the call, on a stubbed client
+    Object.defineProperty(app, 'inTest', { value: false, configurable: true })
+    const price = { providerPriceId: 'pri_1', product: { tierId: 2 } }
+    const query = {
+      where: sinon.stub().returnsThis(),
+      preload: sinon.stub().returnsThis(),
+      firstOrFail: sinon.stub().resolves(price),
+    }
+    sinon.stub(Price, 'query').returns(query as unknown as ReturnType<typeof Price.query>)
+    sinon.stub(PaymentCustomer, 'findByTenant').resolves(null)
+    const client = new Paddle('pdl_test_key')
+    const create = sinon.stub(client.transactions, 'create')
+    create.resolves({ id: 'txn_1', checkout: null } as Awaited<ReturnType<typeof create>>)
+
+    await assert.rejects(
+      () =>
+        createProvider(client).createCheckoutSession({
+          tenant: { tenantId: 1, email: 'owner@example.test' },
+          priceId: 1,
+          successUrl: 'https://app.example.test/success',
+          cancelUrl: 'https://app.example.test/cancel',
+        }),
+      'Failed to create Paddle checkout'
+    )
+    assert.isTrue(create.calledOnce)
   })
 })
 

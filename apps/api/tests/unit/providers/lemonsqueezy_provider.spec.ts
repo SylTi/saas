@@ -1,5 +1,9 @@
 import { test } from '@japa/runner'
 import crypto from 'node:crypto'
+import { lemonSqueezySetup } from '@lemonsqueezy/lemonsqueezy.js'
+import LemonSqueezyProvider from '#services/providers/lemonsqueezy_provider'
+import { mapProviderStatus } from '#services/providers/subscription_webhook_sync'
+import { routedHandlers } from './helpers/webhook_routing.js'
 
 /**
  * Unit tests for the LemonSqueezy payment provider.
@@ -10,6 +14,34 @@ import crypto from 'node:crypto'
  *
  * LemonSqueezy signature format: HMAC-SHA256 hex digest of the raw payload body
  */
+
+/** Set an environment variable for the duration of a callback */
+async function withEnv<T>(key: string, value: string, callback: () => Promise<T>): Promise<T> {
+  const previous = process.env[key]
+  process.env[key] = value
+  try {
+    return await callback()
+  } finally {
+    if (previous === undefined) delete process.env[key]
+    else process.env[key] = previous
+  }
+}
+
+function createProvider(): LemonSqueezyProvider {
+  return Object.assign(Object.create(LemonSqueezyProvider.prototype), { name: 'lemonsqueezy' })
+}
+
+function routeEvent(eventType: string): Promise<string[]> {
+  const secret = 'ls_whsec_test_secret_key_12345'
+  const payload = JSON.stringify({
+    meta: { event_name: eventType },
+    data: { id: '1', type: 'subscriptions', attributes: {} },
+  })
+  const signature = crypto.createHmac('sha256', secret).update(payload).digest('hex')
+  return withEnv('LEMONSQUEEZY_WEBHOOK_SECRET', secret, () =>
+    routedHandlers(createProvider(), payload, signature)
+  )
+}
 
 test.group('LemonSqueezy Provider - Webhook Signature Verification', () => {
   test('returns true for valid HMAC-SHA256 hex signature', async ({ assert }) => {
@@ -78,46 +110,21 @@ test.group('LemonSqueezy Provider - Webhook Signature Verification', () => {
 })
 
 test.group('LemonSqueezy Provider - Event Type Mapping', () => {
-  test('LemonSqueezy event types map to expected internal handlers', async ({ assert }) => {
-    const handledEvents: Record<string, string> = {
-      order_created: 'handleCheckoutCompleted',
-      subscription_updated: 'handleSubscriptionUpdated',
-      subscription_cancelled: 'handleSubscriptionDeleted',
-      subscription_payment_failed: 'handlePaymentFailed',
-      subscription_payment_success: 'handlePaymentSucceeded',
-      order_refunded: 'handleOrderRefunded',
-    }
-
-    assert.properties(handledEvents, [
-      'order_created',
-      'subscription_updated',
-      'subscription_cancelled',
-      'subscription_payment_failed',
-      'subscription_payment_success',
-      'order_refunded',
+  test('routes LemonSqueezy event {eventType} to its handler')
+    .with([
+      { eventType: 'order_created', handlers: ['handleOrderCreated'] },
+      { eventType: 'subscription_created', handlers: ['handleSubscriptionCreated'] },
+      { eventType: 'subscription_updated', handlers: ['handleSubscriptionUpdated'] },
+      { eventType: 'subscription_cancelled', handlers: ['handleSubscriptionUpdated'] },
+      { eventType: 'subscription_expired', handlers: ['handleSubscriptionExpired'] },
+      { eventType: 'subscription_payment_failed', handlers: ['handlePaymentFailed'] },
+      { eventType: 'subscription_payment_success', handlers: ['handlePaymentSucceeded'] },
+      { eventType: 'order_refunded', handlers: ['handleOrderRefunded'] },
+      { eventType: 'license_key_created', handlers: [] },
     ])
-
-    assert.equal(handledEvents['order_created'], 'handleCheckoutCompleted')
-    assert.equal(handledEvents['subscription_updated'], 'handleSubscriptionUpdated')
-    assert.equal(handledEvents['subscription_cancelled'], 'handleSubscriptionDeleted')
-    assert.equal(handledEvents['subscription_payment_failed'], 'handlePaymentFailed')
-    assert.equal(handledEvents['subscription_payment_success'], 'handlePaymentSucceeded')
-    assert.equal(handledEvents['order_refunded'], 'handleOrderRefunded')
-  })
-
-  test('unhandled LemonSqueezy events are not in the mapping', async ({ assert }) => {
-    const handledEvents = new Set([
-      'order_created',
-      'subscription_updated',
-      'subscription_cancelled',
-      'subscription_payment_failed',
-      'subscription_payment_success',
-      'order_refunded',
-    ])
-
-    assert.isFalse(handledEvents.has('subscription_created'))
-    assert.isFalse(handledEvents.has('license_key_created'))
-  })
+    .run(async ({ assert }, { eventType, handlers }) => {
+      assert.deepEqual(await routeEvent(eventType), handlers)
+    })
 })
 
 test.group('LemonSqueezy Provider - Webhook Body Parsing', () => {
@@ -229,22 +236,61 @@ test.group('LemonSqueezy Provider - Webhook Body Parsing', () => {
     assert.equal(variantId, 111)
   })
 
-  test('maps LemonSqueezy subscription status to internal status correctly', async ({ assert }) => {
-    const mapStatus = (lsStatus: string): 'active' | 'expired' | 'cancelled' => {
-      if (lsStatus === 'cancelled') return 'cancelled'
-      if (lsStatus === 'expired') return 'expired'
-      if (lsStatus === 'paused') return 'cancelled'
-      if (lsStatus === 'active' || lsStatus === 'on_trial') return 'active'
-      if (lsStatus === 'past_due') return 'active'
-      return 'active'
+  test('maps LemonSqueezy status {providerStatus} to {expected}')
+    .with([
+      { providerStatus: 'active', expected: 'active' },
+      { providerStatus: 'on_trial', expected: 'active' },
+      { providerStatus: 'past_due', expected: 'active' },
+      { providerStatus: 'cancelled', expected: 'active' },
+      { providerStatus: 'expired', expected: 'expired' },
+      { providerStatus: 'unpaid', expected: 'expired' },
+      { providerStatus: 'paused', expected: 'cancelled' },
+      { providerStatus: 'unknown_status', expected: 'expired' },
+    ])
+    .run(({ assert }, { providerStatus, expected }) => {
+      assert.equal(mapProviderStatus('lemonsqueezy', providerStatus), expected)
+    })
+})
+
+test.group('LemonSqueezy Provider - Cancellation', (group) => {
+  const originalFetch = globalThis.fetch
+  group.each.teardown(() => {
+    globalThis.fetch = originalFetch
+  })
+
+  function respondWith(status: number, body: unknown): string[] {
+    const requests: string[] = []
+    lemonSqueezySetup({ apiKey: 'ls_test_key' })
+    globalThis.fetch = (async (url: string, init: RequestInit) => {
+      requests.push(`${init.method} ${url}`)
+      return new Response(JSON.stringify(body), { status })
+    }) as typeof fetch
+    return requests
+  }
+
+  test('cancels the subscription at LemonSqueezy', async ({ assert }) => {
+    const requests = respondWith(200, { data: { id: '42' } })
+    await createProvider().cancelSubscription('42')
+    assert.deepEqual(requests, ['DELETE https://api.lemonsqueezy.com/v1/subscriptions/42'])
+  })
+
+  test('reports ended and non-renewing subscriptions as cancelled', async ({ assert }) => {
+    const isCancelled = (status: string, cancelled: boolean): Promise<boolean> => {
+      respondWith(200, { data: { id: '42', attributes: { status, cancelled } } })
+      return createProvider().isSubscriptionCancelled('42')
     }
 
-    assert.equal(mapStatus('active'), 'active')
-    assert.equal(mapStatus('on_trial'), 'active')
-    assert.equal(mapStatus('past_due'), 'active')
-    assert.equal(mapStatus('cancelled'), 'cancelled')
-    assert.equal(mapStatus('expired'), 'expired')
-    assert.equal(mapStatus('paused'), 'cancelled')
+    assert.isTrue(await isCancelled('cancelled', true))
+    assert.isTrue(await isCancelled('expired', false))
+    assert.isFalse(await isCancelled('active', false))
+  })
+
+  test('rejects when LemonSqueezy refuses the cancellation', async ({ assert }) => {
+    respondWith(404, { errors: [{ detail: 'Not found' }] })
+    await assert.rejects(
+      () => createProvider().cancelSubscription('42'),
+      /LemonSqueezy subscription cancellation failed/
+    )
   })
 })
 

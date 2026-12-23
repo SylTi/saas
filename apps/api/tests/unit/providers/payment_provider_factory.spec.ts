@@ -36,6 +36,7 @@ test.group('Payment Provider Factory - Stripe (configured)', () => {
     assert.isFunction(provider.handleWebhook)
     assert.isFunction(provider.verifyWebhookSignature)
     assert.isFunction(provider.cancelSubscription)
+    assert.isFunction(provider.isSubscriptionCancelled)
     assert.property(provider, 'name')
   })
 })

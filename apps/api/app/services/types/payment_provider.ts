@@ -114,4 +114,9 @@ export interface PaymentProvider {
    * Cancel a subscription at the payment provider
    */
   cancelSubscription(providerSubscriptionId: string): Promise<void>
+
+  /**
+   * Whether the subscription ended, or will not renew at the payment provider
+   */
+  isSubscriptionCancelled(providerSubscriptionId: string): Promise<boolean>
 }

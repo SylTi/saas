@@ -150,7 +150,8 @@ export default class PaymentService {
   }
 
   /**
-   * Cancel a subscription
+   * Cancel a subscription. Succeeds when it is already cancelled at the provider, where
+   * customers can also cancel by themselves.
    */
   async cancelSubscription(subscription: Subscription): Promise<void> {
     if (!subscription.providerSubscriptionId || subscription.providerName !== this.provider.name) {
@@ -158,9 +159,23 @@ export default class PaymentService {
     }
 
     // Cancel at the provider
-    await this.provider.cancelSubscription(subscription.providerSubscriptionId)
+    try {
+      await this.provider.cancelSubscription(subscription.providerSubscriptionId)
+    } catch (error) {
+      if (!(await this.isAlreadyCancelled(subscription.providerSubscriptionId))) {
+        throw error
+      }
+    }
 
     // The webhook will handle updating the local subscription status
+  }
+
+  private async isAlreadyCancelled(providerSubscriptionId: string): Promise<boolean> {
+    try {
+      return await this.provider.isSubscriptionCancelled(providerSubscriptionId)
+    } catch {
+      return false // The error of the cancellation is the one worth reporting
+    }
   }
 
   /**

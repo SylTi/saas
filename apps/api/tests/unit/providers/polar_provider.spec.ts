@@ -1,5 +1,9 @@
 import { test } from '@japa/runner'
 import crypto from 'node:crypto'
+import { Polar } from '@polar-sh/sdk'
+import PolarProvider from '#services/providers/polar_provider'
+import { mapProviderStatus } from '#services/providers/subscription_webhook_sync'
+import { routedHandlers } from './helpers/webhook_routing.js'
 
 /**
  * Unit tests for the Polar payment provider.
@@ -13,6 +17,38 @@ import crypto from 'node:crypto'
  *   - HMAC-SHA256 is computed over: `${webhookId}.${timestamp}.${rawPayload}`
  *   - Secret may be prefixed with "whsec_" and is base64-encoded
  */
+
+/** Set an environment variable for the duration of a callback */
+async function withEnv<T>(key: string, value: string, callback: () => Promise<T>): Promise<T> {
+  const previous = process.env[key]
+  process.env[key] = value
+  try {
+    return await callback()
+  } finally {
+    if (previous === undefined) delete process.env[key]
+    else process.env[key] = previous
+  }
+}
+
+function routeEvent(eventType: string): Promise<string[]> {
+  const secretBytes = crypto.randomBytes(32)
+  const timestamp = String(Math.floor(Date.now() / 1000))
+  const payload = JSON.stringify({
+    type: eventType,
+    timestamp: new Date().toISOString(),
+    data: { id: 'resource_1' },
+  })
+  const signature = crypto
+    .createHmac('sha256', secretBytes)
+    .update(`msg_1.${timestamp}.${payload}`)
+    .digest('base64')
+  const provider: PolarProvider = Object.assign(Object.create(PolarProvider.prototype), {
+    name: 'polar',
+  })
+  return withEnv('POLAR_WEBHOOK_SECRET', `whsec_${secretBytes.toString('base64')}`, () =>
+    routedHandlers(provider, payload, `msg_1|${timestamp}|v1,${signature}`)
+  )
+}
 
 test.group('Polar Provider - Webhook Signature Verification (Standard Webhooks)', () => {
   test('returns true for valid Standard Webhooks signature', async ({ assert }) => {
@@ -206,7 +242,6 @@ test.group('Polar Provider - Webhook Signature Verification (Standard Webhooks)'
   })
 
   test('rejects stale timestamps outside tolerance window', async ({ assert }) => {
-    const { default: PolarProvider } = await import('#services/providers/polar_provider')
     const provider = Object.create(PolarProvider.prototype) as {
       verifyWebhookSignature: (rawPayload: string, signature: string) => boolean
     }
@@ -239,77 +274,23 @@ test.group('Polar Provider - Webhook Signature Verification (Standard Webhooks)'
 })
 
 test.group('Polar Provider - Event Type Mapping', () => {
-  test('Polar event types map to expected internal handlers', async ({ assert }) => {
-    const handledEvents: Record<string, string> = {
-      'checkout.created': 'handleCheckoutCompleted',
-      'subscription.updated': 'handleSubscriptionUpdated',
-      'subscription.active': 'handleSubscriptionUpdated',
-      'subscription.revoked': 'handleSubscriptionDeleted',
-      'subscription.canceled': 'handleSubscriptionDeleted',
-      'order.created': 'handlePaymentSucceeded',
-      'order.paid': 'handlePurchaseOrderPaid',
-      'order.refunded': 'handleOrderRefunded',
-    }
-
-    assert.properties(handledEvents, [
-      'checkout.created',
-      'subscription.updated',
-      'subscription.active',
-      'subscription.revoked',
-      'subscription.canceled',
-      'order.created',
-      'order.paid',
-      'order.refunded',
+  test('routes Polar event {eventType} to its handler')
+    .with([
+      { eventType: 'checkout.created', handlers: [] },
+      { eventType: 'checkout.updated', handlers: ['handleCheckoutUpdated'] },
+      { eventType: 'subscription.updated', handlers: ['handleSubscriptionUpdated'] },
+      { eventType: 'subscription.active', handlers: ['handleSubscriptionUpdated'] },
+      { eventType: 'subscription.canceled', handlers: ['handleSubscriptionUpdated'] },
+      { eventType: 'subscription.revoked', handlers: ['handleSubscriptionRevoked'] },
+      { eventType: 'order.created', handlers: ['handlePurchaseOrder'] },
+      { eventType: 'order.paid', handlers: ['handleOrderPaid'] },
+      { eventType: 'order.refunded', handlers: ['handleOrderRefunded'] },
+      { eventType: 'product.created', handlers: [] },
+      { eventType: 'benefit.created', handlers: [] },
     ])
-
-    assert.equal(handledEvents['checkout.created'], 'handleCheckoutCompleted')
-    assert.equal(handledEvents['subscription.updated'], 'handleSubscriptionUpdated')
-    assert.equal(handledEvents['subscription.active'], 'handleSubscriptionUpdated')
-    assert.equal(handledEvents['subscription.revoked'], 'handleSubscriptionDeleted')
-    assert.equal(handledEvents['subscription.canceled'], 'handleSubscriptionDeleted')
-    assert.equal(handledEvents['order.created'], 'handlePaymentSucceeded')
-    assert.equal(handledEvents['order.paid'], 'handlePurchaseOrderPaid')
-    assert.equal(handledEvents['order.refunded'], 'handleOrderRefunded')
-  })
-
-  test('subscription.updated and subscription.active share the same handler', async ({
-    assert,
-  }) => {
-    const handlerMap: Record<string, string> = {
-      'subscription.updated': 'handleSubscriptionUpdated',
-      'subscription.active': 'handleSubscriptionUpdated',
-    }
-
-    assert.equal(handlerMap['subscription.updated'], handlerMap['subscription.active'])
-  })
-
-  test('subscription.revoked and subscription.canceled share the same handler', async ({
-    assert,
-  }) => {
-    const handlerMap: Record<string, string> = {
-      'subscription.revoked': 'handleSubscriptionDeleted',
-      'subscription.canceled': 'handleSubscriptionDeleted',
-    }
-
-    assert.equal(handlerMap['subscription.revoked'], handlerMap['subscription.canceled'])
-  })
-
-  test('unhandled Polar events are not in the mapping', async ({ assert }) => {
-    const handledEvents = new Set([
-      'checkout.created',
-      'subscription.updated',
-      'subscription.active',
-      'subscription.revoked',
-      'subscription.canceled',
-      'order.created',
-      'order.paid',
-      'order.refunded',
-    ])
-
-    assert.isFalse(handledEvents.has('checkout.updated'))
-    assert.isFalse(handledEvents.has('product.created'))
-    assert.isFalse(handledEvents.has('benefit.created'))
-  })
+    .run(async ({ assert }, { eventType, handlers }) => {
+      assert.deepEqual(await routeEvent(eventType), handlers)
+    })
 })
 
 test.group('Polar Provider - Webhook Payload Parsing', () => {
@@ -317,9 +298,9 @@ test.group('Polar Provider - Webhook Payload Parsing', () => {
     const checkoutData = {
       id: 'ch_01abc',
       status: 'succeeded',
-      customerId: 'cust_01xyz',
-      subscriptionId: 'sub_01def',
-      productPriceId: 'price_01ghi',
+      customer_id: 'cust_01xyz',
+      subscription_id: 'sub_01def',
+      product_price_id: 'price_01ghi',
       metadata: {
         tenant_id: '42',
         tier_id: '3',
@@ -335,25 +316,24 @@ test.group('Polar Provider - Webhook Payload Parsing', () => {
     assert.isFalse(Number.isNaN(tenantId))
   })
 
-  test('extracts customerId from checkout data', async ({ assert }) => {
+  test('extracts customer_id from checkout data', async ({ assert }) => {
     const data = {
       id: 'ch_01abc',
-      customerId: 'cust_01xyz',
-      customer_id: undefined,
+      customer_id: 'cust_01xyz',
     }
 
-    const customerId = (data.customerId as string) || (data.customer_id as string | undefined)
+    const customerId = data.customer_id as string
     assert.exists(customerId)
     assert.equal(customerId, 'cust_01xyz')
   })
 
-  test('extracts subscriptionId from checkout data', async ({ assert }) => {
+  test('extracts subscription_id from checkout data', async ({ assert }) => {
     const data = {
       id: 'ch_01abc',
-      subscriptionId: 'sub_01def',
+      subscription_id: 'sub_01def',
     }
 
-    const subscriptionId = data.subscriptionId as string
+    const subscriptionId = data.subscription_id as string
     assert.exists(subscriptionId)
     assert.equal(subscriptionId, 'sub_01def')
   })
@@ -391,26 +371,24 @@ test.group('Polar Provider - Webhook Payload Parsing', () => {
     }
 
     const status = data.status as string | undefined
-    // The provider only processes 'succeeded' or 'confirmed' checkouts
+    // The provider only processes 'succeeded' checkouts
     assert.notEqual(status, 'succeeded')
-    assert.notEqual(status, 'confirmed')
   })
 
-  test('maps Polar subscription status to internal status correctly', async ({ assert }) => {
-    const mapStatus = (polarStatus: string): 'active' | 'expired' | 'cancelled' => {
-      if (polarStatus === 'canceled' || polarStatus === 'revoked') return 'cancelled'
-      if (polarStatus === 'past_due' || polarStatus === 'unpaid') return 'active'
-      if (polarStatus === 'active' || polarStatus === 'trialing') return 'active'
-      return 'active'
-    }
-
-    assert.equal(mapStatus('active'), 'active')
-    assert.equal(mapStatus('trialing'), 'active')
-    assert.equal(mapStatus('past_due'), 'active')
-    assert.equal(mapStatus('unpaid'), 'active')
-    assert.equal(mapStatus('canceled'), 'cancelled')
-    assert.equal(mapStatus('revoked'), 'cancelled')
-  })
+  test('maps Polar status {providerStatus} to {expected}')
+    .with([
+      { providerStatus: 'active', expected: 'active' },
+      { providerStatus: 'trialing', expected: 'active' },
+      { providerStatus: 'past_due', expected: 'active' },
+      { providerStatus: 'unpaid', expected: 'expired' },
+      { providerStatus: 'incomplete', expected: 'expired' },
+      { providerStatus: 'incomplete_expired', expected: 'expired' },
+      { providerStatus: 'canceled', expected: 'cancelled' },
+      { providerStatus: 'unknown_status', expected: 'expired' },
+    ])
+    .run(({ assert }, { providerStatus, expected }) => {
+      assert.equal(mapProviderStatus('polar', providerStatus), expected)
+    })
 
   test('extracts prices array from subscription data for plan change detection', async ({
     assert,
@@ -418,14 +396,51 @@ test.group('Polar Provider - Webhook Payload Parsing', () => {
     const subscriptionData = {
       id: 'sub_01def',
       status: 'active',
-      prices: [{ id: 'price_01ghi', amount: 1999, currency: 'usd', recurringInterval: 'month' }],
-      currentPeriodEnd: '2025-02-01T00:00:00Z',
+      prices: [{ id: 'price_01ghi', amount: 1999, currency: 'usd', recurring_interval: 'month' }],
+      current_period_end: '2025-02-01T00:00:00Z',
     }
 
     const prices = subscriptionData.prices as Array<Record<string, unknown>> | undefined
     assert.exists(prices)
     assert.equal(prices!.length, 1)
     assert.equal(prices![0]?.id, 'price_01ghi')
+  })
+})
+
+test.group('Polar Provider - Cancellation', () => {
+  test('cancels at the end of the paid period instead of revoking', async ({ assert }) => {
+    const client = new Polar({ accessToken: 'polar_test_token' })
+    const updates: unknown[] = []
+    client.subscriptions.update = (async (request: unknown) => {
+      updates.push(request)
+    }) as unknown as typeof client.subscriptions.update
+    const provider: PolarProvider = Object.assign(Object.create(PolarProvider.prototype), {
+      name: 'polar',
+      polar: client,
+    })
+
+    await provider.cancelSubscription('sub_1')
+
+    assert.deepEqual(updates, [{ id: 'sub_1', subscriptionUpdate: { cancelAtPeriodEnd: true } }])
+  })
+
+  test('reports ended and non-renewing subscriptions as cancelled', async ({ assert }) => {
+    const client = new Polar({ accessToken: 'polar_test_token' })
+    const provider: PolarProvider = Object.assign(Object.create(PolarProvider.prototype), {
+      name: 'polar',
+      polar: client,
+    })
+    const isCancelled = (status: string, cancelAtPeriodEnd: boolean): Promise<boolean> => {
+      client.subscriptions.get = (async () => ({
+        status,
+        cancelAtPeriodEnd,
+      })) as unknown as typeof client.subscriptions.get
+      return provider.isSubscriptionCancelled('sub_1')
+    }
+
+    assert.isTrue(await isCancelled('canceled', false))
+    assert.isTrue(await isCancelled('active', true))
+    assert.isFalse(await isCancelled('active', false))
   })
 })
 

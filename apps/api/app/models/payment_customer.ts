@@ -1,5 +1,6 @@
 import { DateTime } from 'luxon'
 import { column, belongsTo } from '@adonisjs/lucid/orm'
+import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
 import BaseModel from '#models/base_model'
 import type { BelongsTo } from '@adonisjs/lucid/types/relations'
 import Tenant from '#models/tenant'
@@ -31,9 +32,19 @@ export default class PaymentCustomer extends BaseModel {
 
   /**
    * Find payment customer by tenant and provider
+   *
+   * @param trx - Optional transaction client with RLS context set
    */
-  static async findByTenant(tenantId: number, provider: string): Promise<PaymentCustomer | null> {
-    return PaymentCustomer.query().where('tenantId', tenantId).where('provider', provider).first()
+  static async findByTenant(
+    tenantId: number,
+    provider: string,
+    trx?: TransactionClientContract
+  ): Promise<PaymentCustomer | null> {
+    const queryOptions = trx ? { client: trx } : {}
+    return PaymentCustomer.query(queryOptions)
+      .where('tenantId', tenantId)
+      .where('provider', provider)
+      .first()
   }
 
   /**
@@ -58,13 +69,16 @@ export default class PaymentCustomer extends BaseModel {
 
   /**
    * Update or create a payment customer for a tenant (upsert)
+   *
+   * @param trx - Optional transaction client with RLS context set
    */
   static async upsertByTenant(
     tenantId: number,
     provider: string,
-    providerCustomerId: string
+    providerCustomerId: string,
+    trx?: TransactionClientContract
   ): Promise<PaymentCustomer> {
-    const existing = await PaymentCustomer.findByTenant(tenantId, provider)
+    const existing = await PaymentCustomer.findByTenant(tenantId, provider, trx)
 
     if (existing) {
       existing.providerCustomerId = providerCustomerId
@@ -72,11 +86,8 @@ export default class PaymentCustomer extends BaseModel {
       return existing
     }
 
-    return PaymentCustomer.create({
-      tenantId,
-      provider,
-      providerCustomerId,
-    })
+    const createOptions = trx ? { client: trx } : {}
+    return PaymentCustomer.create({ tenantId, provider, providerCustomerId }, createOptions)
   }
 
   /**
