@@ -203,16 +203,18 @@ async function createInvitation(
   invitedBy: User,
   email: string,
   expiresAt: DateTime
-): Promise<TenantInvitation> {
-  return TenantInvitation.create({
+): Promise<{ invitation: TenantInvitation; token: string }> {
+  const token = TenantInvitation.generateToken()
+  const invitation = await TenantInvitation.create({
     tenantId: tenant.id,
     invitedById: invitedBy.id,
     email,
-    token: TenantInvitation.generateToken(),
+    token: TenantInvitation.hashToken(token),
     status: 'pending',
     role: 'member',
     expiresAt,
   })
+  return { invitation, token }
 }
 
 test.group('Tenants API - leaving a tenant', (group) => {
@@ -346,7 +348,9 @@ test.group('Tenants API - invitations', (group) => {
     const link = new URL(response.body.data.invitationLink)
     assert.equal(link.pathname, '/tenant/invite')
     const invitation = await TenantInvitation.findOrFail(response.body.data.id)
-    assert.equal(link.searchParams.get('token'), invitation.token)
+    const token = link.searchParams.get('token')!
+    assert.notEqual(invitation.token, token)
+    assert.equal(invitation.token, TenantInvitation.hashToken(token))
 
     // The new invitation is still valid, so it does count
     await request(BASE_URL)
@@ -371,19 +375,21 @@ test.group('Tenants API - invitations', (group) => {
     const response = await invite('johndoe+work@gmail.com').expect(201)
     const invitation = await TenantInvitation.findOrFail(response.body.data.id)
     assert.equal(invitation.email, 'johndoe@gmail.com')
+    const token = new URL(response.body.data.invitationLink).searchParams.get('token')
 
     await request(BASE_URL)
-      .post(`/api/v1/invitations/${invitation.token}/accept`)
+      .post(`/api/v1/invitations/${token}/accept`)
       .set('Cookie', await loginAndGetCookie(invitee.email, 'password123'))
       .expect(200)
 
     const again = await invite('John.Doe@gmail.com').expect(400)
-    assert.equal(again.body.error, 'AlreadyMember')
+    assert.equal(again.body.error, 'ValidationError')
+    assert.equal(again.body.message, 'User is already a member of this tenant')
   })
 
   test('accepting as an existing member marks the invitation accepted', async ({ assert }) => {
     const { owner, member, tenant } = await createTeam()
-    const invitation = await createInvitation(
+    const { invitation, token } = await createInvitation(
       tenant,
       owner,
       member.email,
@@ -392,7 +398,7 @@ test.group('Tenants API - invitations', (group) => {
     const cookies = await loginAndGetCookie(member.email, 'password123')
 
     const response = await request(BASE_URL)
-      .post(`/api/v1/invitations/${invitation.token}/accept`)
+      .post(`/api/v1/invitations/${token}/accept`)
       .set('Cookie', cookies)
       .expect(400)
 
@@ -403,7 +409,7 @@ test.group('Tenants API - invitations', (group) => {
 
   test('invitations of a deleted inviter are still listed', async ({ assert }) => {
     const { owner, tenant } = await createTeam()
-    const invitation = await createInvitation(
+    const { invitation } = await createInvitation(
       tenant,
       owner,
       'invitee@example.com',

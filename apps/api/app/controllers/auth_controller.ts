@@ -16,21 +16,23 @@ import MfaService from '#services/mfa_service'
 import SignInService from '#services/sign_in_service'
 import { signInPolicy } from '#services/sign_in_policy'
 import { clearUserInfoCookie } from '#services/cookie_signing_service'
-import TenantInvitation from '#models/tenant_invitation'
 import TenantMembership from '#models/tenant_membership'
 import Tenant from '#models/tenant'
-import Subscription from '#models/subscription'
 import SubscriptionTier from '#models/subscription_tier'
-import User from '#models/user'
+import type User from '#models/user'
 import type { LoginMethod } from '#models/login_history'
-import { TENANT_ROLES, type TenantRole } from '#constants/roles'
+import { TENANT_ROLES } from '#constants/roles'
 import { AuditContext } from '#services/audit_context'
 import { AUDIT_EVENT_TYPES } from '#constants/audit_events'
 import { systemOps } from '#services/system_operation_service'
+import { resolveTenantSubscription } from '#services/tenant_subscription_resolver'
 import { hookRegistry } from '@saas/plugins-core'
 import type { RegisterResponseDTO } from '@saas/shared'
-import { tenantQuotaService } from '#services/tenant_quota_service'
-import { isSameEmail } from '#utils/email'
+import {
+  invitationService,
+  InvitationRefusedError,
+  type InvitationRefusal,
+} from '#services/invitation_service'
 
 /**
  * Responses that must not reveal whether an email is registered take at least
@@ -55,6 +57,21 @@ function isDuplicateEmailError(error: unknown): boolean {
   )
 }
 
+/**
+ * How registration reports an invitation that cannot be used. Without a message of its own,
+ * a refusal keeps the one of the error.
+ */
+const REGISTER_REFUSALS: Record<InvitationRefusal, { error: string; message?: string }> = {
+  NOT_FOUND: { error: 'InvalidInvitation', message: 'Invalid invitation token' },
+  NOT_PENDING: { error: 'InvalidInvitation' },
+  EXPIRED: { error: 'InvalidInvitation' },
+  EMAIL_MISMATCH: {
+    error: 'EmailMismatch',
+    message: 'Your email does not match the invitation email',
+  },
+  LIMIT_REACHED: { error: 'LimitReached' },
+}
+
 export default class AuthController {
   private authService = new AuthService()
   private mailService = new MailService()
@@ -77,28 +94,14 @@ export default class AuthController {
   }
 
   /**
-   * Get effective tier for a tenant (tenant is the billing unit)
-   *
-   * Uses system RLS context because:
-   * - This is called during login/me where no tenant context is set
-   * - Tier data is not security-sensitive (just determines features)
-   * - The subscription policy requires either system bypass or tenant_id match
+   * Get effective tier of the user's current tenant (tenant is the billing unit)
    */
-  private async getEffectiveTier(tenantId: number | null) {
-    if (tenantId) {
-      // Use system context to bypass RLS for subscription lookup
-      const tenantSubscription = await systemOps.withSystemContext(async (trx) => {
-        return Subscription.getActiveForTenant(tenantId, trx)
-      })
-      if (tenantSubscription?.tier) {
-        return tenantSubscription.tier
-      }
+  private async getEffectiveTier(user: User): Promise<SubscriptionTier> {
+    if (!user.currentTenantId) {
+      return SubscriptionTier.getFreeTier()
     }
-
-    // Free tier lookup also needs system context for consistency
-    return systemOps.withSystemContext(async (trx) => {
-      return SubscriptionTier.getFreeTier(trx)
-    })
+    const { tier } = await resolveTenantSubscription(user.currentTenantId, user.id)
+    return tier
   }
 
   /**
@@ -109,7 +112,7 @@ export default class AuthController {
    * Security: Returns generic response to prevent user enumeration.
    * Generic responses take a uniform time to prevent timing-based attacks.
    *
-   * Uses system RLS context for invitation lookup and tenant/membership creation
+   * Uses system RLS context for invitation use and tenant/membership creation
    * since this is a public endpoint without authenticated user context.
    */
   async register(ctx: HttpContext): Promise<void> {
@@ -126,103 +129,15 @@ export default class AuthController {
       return this.sendGenericRegisterResponse(ctx, startedAt)
     }
 
-    // Check for valid invitation if token is provided
-    // Uses system context because tenant_invitations has RLS
-    let invitationData: {
-      id: number
-      tenantId: number
-      email: string
-      role: TenantRole
-      status: string
-      expiresAt: Date | null
-      tenantName: string
-      tenantSlug: string
-      memberCount: number
-    } | null = null
-
-    if (data.invitationToken) {
-      invitationData = await systemOps.withSystemContext(async (trx) => {
-        const invitation = await TenantInvitation.query({ client: trx })
-          .where('token', data.invitationToken!)
-          .preload('tenant', (query) => {
-            query.preload('memberships')
-          })
-          .first()
-
-        if (!invitation) {
-          return null
-        }
-
-        return {
-          id: invitation.id,
-          tenantId: invitation.tenantId,
-          email: invitation.email,
-          role: invitation.role as TenantRole,
-          status: invitation.status,
-          expiresAt: invitation.expiresAt?.toJSDate() ?? null,
-          tenantName: invitation.tenant.name,
-          tenantSlug: invitation.tenant.slug,
-          memberCount: invitation.tenant.memberships.length,
-        }
-      })
-
-      if (!invitationData) {
-        response.badRequest({
-          error: 'InvalidInvitation',
-          message: 'Invalid invitation token',
-        })
-        return
-      }
-
-      // Check if invitation is valid
-      const isExpired = invitationData.expiresAt && new Date() > invitationData.expiresAt
-      if (invitationData.status !== 'pending') {
-        response.badRequest({
-          error: 'InvalidInvitation',
-          message: `This invitation has been ${invitationData.status}`,
-        })
-        return
-      }
-      if (isExpired) {
-        response.badRequest({
-          error: 'InvalidInvitation',
-          message: 'This invitation has expired',
-        })
-        return
-      }
-
-      // Verify email matches invitation
-      if (!(await isSameEmail(invitationData.email, data.email))) {
-        response.badRequest({
-          error: 'EmailMismatch',
-          message: 'Your email does not match the invitation email',
-        })
-        return
-      }
-
-      // Check tenant member limit (need to load tier to check)
-      const canAddMember = await systemOps.withSystemContext(async (trx) => {
-        const tenant = await Tenant.query({ client: trx })
-          .where('id', invitationData!.tenantId)
-          .first()
-        if (!tenant) return false
-        const limits = await tenantQuotaService.getEffectiveLimits(tenant, trx)
-        return !tenantQuotaService.willExceed(limits.members, invitationData!.memberCount, 1)
-      })
-
-      if (!canAddMember) {
-        response.badRequest({
-          error: 'LimitReached',
-          message: 'This tenant has reached its member limit',
-        })
-        return
-      }
-    }
-
     // Create the user, personal tenant and memberships in one transaction: an account
-    // without a tenant is unusable and could not be registered again.
+    // without a tenant is unusable and could not be registered again. An invitation that
+    // cannot be used rolls everything back, so the person can register again without it.
     // Uses system context because tenants and tenant_memberships have RLS
     const createAccount = systemOps.withSystemContext(async (trx) => {
+      const locked = data.invitationToken
+        ? await invitationService.lockUsable(data.invitationToken, data.email, trx)
+        : null
+
       const { user, verificationToken } = await this.authService.register(data, trx)
 
       // Create personal tenant for every user (tenant is the billing unit)
@@ -248,51 +163,30 @@ export default class AuthController {
         { client: trx }
       )
 
-      // Set personal tenant as current tenant
-      let currentTenantId = newPersonalTenant.id
+      // Set personal tenant as current tenant (users table has no RLS)
+      user.currentTenantId = newPersonalTenant.id
+      await user.save()
+
+      // Join the inviting tenant, which becomes the current one
       let joined: { id: number; name: string; slug: string; role: string } | null = null
-
-      // Auto-join tenant if there's a valid invitation
-      if (invitationData) {
-        // Add user to invited tenant
-        await TenantMembership.create(
-          {
-            userId: user.id,
-            tenantId: invitationData.tenantId,
-            role: invitationData.role,
-          },
-          { client: trx }
-        )
-
-        // Update user's current tenant to the invited one
-        currentTenantId = invitationData.tenantId
-
-        // Mark invitation as accepted
-        await TenantInvitation.query({ client: trx })
-          .where('id', invitationData.id)
-          .update({ status: 'accepted' })
-
-        joined = {
-          id: invitationData.tenantId,
-          name: invitationData.tenantName,
-          slug: invitationData.tenantSlug,
-          role: invitationData.role,
-        }
+      if (locked) {
+        await invitationService.join(locked, user, trx)
+        const { tenant, invitation } = locked
+        joined = { id: tenant.id, name: tenant.name, slug: tenant.slug, role: invitation.role }
       }
-
-      // Update user's current tenant (User table doesn't have RLS but we're in transaction)
-      await User.query({ client: trx }).where('id', user.id).update({
-        current_tenant_id: currentTenantId,
-      })
-      user.currentTenantId = currentTenantId
 
       return { user, verificationToken, personalTenant: newPersonalTenant, joinedTenant: joined }
     })
 
     const account = await createAccount.catch((error: unknown) => {
       if (isDuplicateEmailError(error)) return null
+      if (error instanceof InvitationRefusedError) return error
       throw error
     })
+    if (account instanceof InvitationRefusedError) {
+      response.badRequest({ message: account.message, ...REGISTER_REFUSALS[account.reason] })
+      return
+    }
     if (!account) {
       // A simultaneous registration for the same email won
       return this.sendGenericRegisterResponse(ctx, startedAt)
@@ -319,6 +213,14 @@ export default class AuthController {
     // For new registrations with invitation, we can be more specific
     // since the invitation token already proves the user was invited
     if (joinedTenant) {
+      hookRegistry
+        .doAction('team:member_added', {
+          tenantId: joinedTenant.id,
+          userId: user.id,
+          role: joinedTenant.role,
+        })
+        .catch(() => {})
+
       // Emit audit event for registration with invitation
       audit.emitWithActor(
         AUDIT_EVENT_TYPES.AUTH_REGISTER,
@@ -549,12 +451,17 @@ export default class AuthController {
    * Signed-in user as returned by login and /auth/me
    */
   private async serializeCurrentUser(user: User) {
-    // Load current tenant if exists
-    if (user.currentTenantId) {
-      await user.load('currentTenant')
-    }
+    const currentTenantId = user.currentTenantId
+    // No RLS context is set during sign-in, and tenants are only visible to their members
+    const currentTenant = currentTenantId
+      ? await systemOps.withTenantContext(
+          currentTenantId,
+          (trx) => Tenant.find(currentTenantId, { client: trx }),
+          user.id
+        )
+      : null
 
-    const effectiveTier = await this.getEffectiveTier(user.currentTenantId)
+    const effectiveTier = await this.getEffectiveTier(user)
 
     return {
       id: user.id,
@@ -562,14 +469,14 @@ export default class AuthController {
       fullName: user.fullName,
       role: user.role,
       currentTenantId: user.currentTenantId,
-      currentTenant: user.currentTenant
+      currentTenant: currentTenant
         ? {
-            id: user.currentTenant.id,
-            name: user.currentTenant.name,
-            slug: user.currentTenant.slug,
-            type: user.currentTenant.type,
-            balance: user.currentTenant.balance,
-            balanceCurrency: user.currentTenant.balanceCurrency,
+            id: currentTenant.id,
+            name: currentTenant.name,
+            slug: currentTenant.slug,
+            type: currentTenant.type,
+            balance: currentTenant.balance,
+            balanceCurrency: currentTenant.balanceCurrency,
           }
         : null,
       effectiveSubscriptionTier: this.serializeTier(effectiveTier),

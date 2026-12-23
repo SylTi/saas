@@ -28,7 +28,21 @@ import { systemOps } from '#services/system_operation_service'
 import { hookRegistry } from '@saas/plugins-core'
 import { tenantQuotaService } from '#services/tenant_quota_service'
 import { buildInvitationUrl } from '#utils/invitation_url'
-import { canonicalizeEmail, getEmailLookupCandidates, isSameEmail } from '#utils/email'
+import { canonicalizeEmail, getEmailLookupCandidates } from '#utils/email'
+import {
+  invitationService,
+  InvitationRefusedError,
+  type AcceptedInvitation,
+  type InvitationRefusal,
+} from '#services/invitation_service'
+
+const INVITATION_REFUSALS: Record<InvitationRefusal, { status: number; error: string }> = {
+  NOT_FOUND: { status: 404, error: 'NotFound' },
+  NOT_PENDING: { status: 400, error: 'InvalidInvitation' },
+  EXPIRED: { status: 400, error: 'InvalidInvitation' },
+  EMAIL_MISMATCH: { status: 403, error: 'Forbidden' },
+  LIMIT_REACHED: { status: 400, error: 'LimitReached' },
+}
 
 export default class TenantsController {
   private mailService = new MailService()
@@ -215,7 +229,7 @@ export default class TenantsController {
    */
   async show({ auth, params, response }: HttpContext): Promise<void> {
     const user = auth.user!
-    const tenantId = params.id
+    const tenantId = Number(params.id)
 
     // Check membership and RBAC permission
     const result = await this.getMembershipWithGuard(user.id, tenantId)
@@ -235,14 +249,23 @@ export default class TenantsController {
       })
     }
 
-    const tenant = await Tenant.query()
-      .where('id', tenantId)
-      .preload('memberships', (query) => {
-        query.preload('user')
-      })
-      .firstOrFail()
-
-    const quotas = await tenantQuotaService.getSnapshot(tenant, user.id)
+    // The other members, the subscription and the usage are only visible in tenant context
+    const { tenant, quotas } = await systemOps.withTenantContext(
+      tenantId,
+      async (trx) => {
+        const found = await Tenant.query({ client: trx })
+          .where('id', tenantId)
+          .preload('memberships', (query) => {
+            query.preload('user')
+          })
+          .firstOrFail()
+        return {
+          tenant: found,
+          quotas: await tenantQuotaService.getSnapshot(found, user.id, trx),
+        }
+      },
+      user.id
+    )
 
     response.json({
       data: {
@@ -354,7 +377,12 @@ export default class TenantsController {
     }
 
     const tenant = await Tenant.findOrFail(tenantId)
-    const quotas = await tenantQuotaService.getSnapshot(tenant, user.id)
+    // The subscription and the usage are only visible in tenant context
+    const quotas = await systemOps.withTenantContext(
+      tenantId,
+      (trx) => tenantQuotaService.getSnapshot(tenant, user.id, trx),
+      user.id
+    )
 
     response.json({
       data: {
@@ -749,9 +777,12 @@ export default class TenantsController {
     const { auth, params, response } = ctx
     const audit = new AuditContext(ctx)
     const user = auth.user!
-    const tenantId = params.id
+    const tenantId = Number(params.id)
 
-    const tenant = await Tenant.find(tenantId)
+    // RLS hides the tenant from non-members, who must get the 403 below and not a 404
+    const tenant = await systemOps.withSystemContext((trx) =>
+      Tenant.find(tenantId, { client: trx })
+    )
     if (!tenant) {
       return response.notFound({
         error: 'NotFound',
@@ -909,13 +940,14 @@ export default class TenantsController {
             return { error: 'INVITATION_EXISTS' as const }
           }
 
-          // Create invitation within locked transaction
+          // Create invitation within locked transaction. Only the hash of the token is stored.
+          const token = TenantInvitation.generateToken()
           const invitation = await TenantInvitation.create(
             {
               tenantId: Number(tenantId),
               invitedById: user.id,
               email,
-              token: TenantInvitation.generateToken(),
+              token: TenantInvitation.hashToken(token),
               status: 'pending',
               role: inviteRole,
               expiresAt: DateTime.now().plus({ days: 7 }),
@@ -923,7 +955,7 @@ export default class TenantsController {
             { client: trx }
           )
 
-          return { success: true as const, invitation, tenantName: tenant.name }
+          return { success: true as const, invitation, token, tenantName: tenant.name }
         },
         user.id
       )
@@ -959,11 +991,11 @@ export default class TenantsController {
         }
       }
 
-      const { invitation, tenantName } = invitationResult
+      const { invitation, token, tenantName } = invitationResult
 
       // Generate invitation link using FRONTEND_URL
       const frontendUrl = env.get('FRONTEND_URL', 'http://localhost:3000')
-      const invitationLink = buildInvitationUrl(frontendUrl, invitation.token)
+      const invitationLink = buildInvitationUrl(frontendUrl, token)
 
       // Send invitation email (non-blocking, after transaction commits)
       this.mailService
@@ -971,7 +1003,7 @@ export default class TenantsController {
           email,
           tenantName,
           user.fullName ?? user.email,
-          invitation.token,
+          token,
           inviteRole,
           invitation.expiresAt.toJSDate()
         )
@@ -1096,10 +1128,12 @@ export default class TenantsController {
     const deleted = await systemOps.withTenantContext(
       Number(tenantId),
       async (trx) => {
+        // Locked, so that it cannot be accepted while it is being cancelled
         const invitation = await TenantInvitation.query({ client: trx })
           .where('id', invitationId)
           .where('tenantId', tenantId)
           .where('status', 'pending')
+          .forUpdate()
           .first()
 
         if (!invitation) {
@@ -1136,7 +1170,7 @@ export default class TenantsController {
    * Uses SECURITY DEFINER function to bypass RLS (unauthenticated access)
    */
   async getInvitationByToken({ params, response }: HttpContext): Promise<void> {
-    const { token } = params
+    const tokenHash = TenantInvitation.hashToken(params.token)
 
     // Use SECURITY DEFINER function to bypass RLS for public access
     const result = await db.rawQuery<{
@@ -1153,7 +1187,7 @@ export default class TenantsController {
         inviter_full_name: string | null
         inviter_email: string | null
       }>
-    }>('SELECT * FROM app_get_invitation_by_token(?)', [token])
+    }>('SELECT * FROM app_get_invitation_by_token(?)', [tokenHash])
 
     const invitation = result.rows[0]
 
@@ -1175,7 +1209,7 @@ export default class TenantsController {
     const expiresAt = DateTime.fromJSDate(invitation.expires_at)
     if (expiresAt < DateTime.now()) {
       // Update status using SECURITY DEFINER function
-      await db.rawQuery('SELECT app_update_invitation_status(?, ?)', [token, 'expired'])
+      await db.rawQuery('SELECT app_update_invitation_status(?, ?)', [tokenHash, 'expired'])
       return response.badRequest({
         error: 'InvitationExpired',
         message: 'This invitation has expired',
@@ -1203,146 +1237,64 @@ export default class TenantsController {
   }
 
   /**
+   * Send the response for an invitation that cannot be used. Other errors are rethrown.
+   */
+  private refuseInvitation(error: unknown, response: HttpContext['response']): void {
+    if (!(error instanceof InvitationRefusedError)) {
+      throw error
+    }
+    const refusal = INVITATION_REFUSALS[error.reason]
+    response.status(refusal.status).json({ error: refusal.error, message: error.message })
+  }
+
+  /**
    * Accept invitation (for authenticated users)
-   * Uses transaction with row locking to prevent race conditions
    */
   async acceptInvitation(ctx: HttpContext): Promise<void> {
     const { auth, params, response } = ctx
     const audit = new AuditContext(ctx)
     const user = auth.user!
-    const { token } = params
 
-    const invitation = await TenantInvitation.query()
-      .where('token', token)
-      .preload('tenant', (query) => {
-        query.preload('memberships')
-      })
-      .first()
-
-    if (!invitation) {
-      return response.notFound({
-        error: 'NotFound',
-        message: 'Invitation not found',
-      })
-    }
-
-    if (!invitation.isValid()) {
-      return response.badRequest({
-        error: 'InvalidInvitation',
-        message: invitation.isExpired()
-          ? 'This invitation has expired'
-          : `This invitation has been ${invitation.status}`,
-      })
-    }
-
-    // Check if invitation email matches user email
-    if (!(await isSameEmail(invitation.email, user.email))) {
-      return response.forbidden({
-        error: 'Forbidden',
-        message: 'This invitation was sent to a different email address',
-      })
-    }
-
-    // Use tenant context with row locking to prevent race condition.
-    // We use tenant context because this is a user joining a specific tenant.
+    let accepted: AcceptedInvitation
     try {
-      const outcome = await systemOps.withTenantContext(
-        invitation.tenantId,
-        async (trx) => {
-          // Lock the tenant row to prevent concurrent modifications
-          const tenant = await Tenant.query({ client: trx })
-            .where('id', invitation.tenantId)
-            .forUpdate()
-            .preload('memberships')
-            .firstOrFail()
-
-          // Double-check membership inside transaction
-          const existingMembership = await TenantMembership.query({ client: trx })
-            .where('userId', user.id)
-            .where('tenantId', invitation.tenantId)
-            .first()
-
-          if (existingMembership) {
-            invitation.status = 'accepted'
-            invitation.useTransaction(trx)
-            await invitation.save()
-            // Returned, not thrown: a throw would roll the status change back
-            return 'ALREADY_MEMBER' as const
-          }
-
-          // Check tenant member quota (inside transaction with lock)
-          const limits = await tenantQuotaService.getEffectiveLimits(tenant, trx)
-          if (tenantQuotaService.willExceed(limits.members, tenant.memberships.length, 1)) {
-            throw new Error('LIMIT_REACHED')
-          }
-
-          // Add user to tenant
-          await TenantMembership.create(
-            {
-              userId: user.id,
-              tenantId: invitation.tenantId,
-              role: invitation.role,
-            },
-            { client: trx }
-          )
-
-          // Update user (users table has no RLS)
-          user.currentTenantId = invitation.tenantId
-          user.useTransaction(trx)
-          await user.save()
-
-          // Mark invitation as accepted
-          invitation.status = 'accepted'
-          invitation.useTransaction(trx)
-          await invitation.save()
-          return 'JOINED' as const
-        },
-        user.id
-      )
-
-      if (outcome === 'ALREADY_MEMBER') {
-        return response.badRequest({
-          error: 'AlreadyMember',
-          message: 'You are already a member of this tenant',
-        })
-      }
-
-      // Emit audit event for invitation acceptance
-      audit.emitForTenant(
-        AUDIT_EVENT_TYPES.INVITATION_ACCEPT,
-        invitation.tenantId,
-        { type: 'invitation', id: invitation.id },
-        { role: invitation.role }
-      )
-
-      // Emit plugin hook
-      hookRegistry
-        .doAction('team:member_added', {
-          tenantId: invitation.tenantId,
-          userId: user.id,
-          role: invitation.role,
-        })
-        .catch(() => {})
-
-      response.json({
-        data: {
-          tenantId: invitation.tenantId,
-          tenantName: invitation.tenant.name,
-          role: invitation.role,
-        },
-        message: 'You have joined the tenant successfully',
-      })
+      accepted = await invitationService.accept(params.token, user)
     } catch (error) {
-      if (error instanceof Error) {
-        if (error.message === 'LIMIT_REACHED') {
-          return response.badRequest({
-            error: 'LimitReached',
-            message: 'This tenant has reached its member limit',
-          })
-        }
-      }
-      throw error
+      return this.refuseInvitation(error, response)
     }
+
+    const { invitation, tenant, joined } = accepted
+    if (!joined) {
+      return response.badRequest({
+        error: 'AlreadyMember',
+        message: 'You are already a member of this tenant',
+      })
+    }
+
+    // Emit audit event for invitation acceptance
+    audit.emitForTenant(
+      AUDIT_EVENT_TYPES.INVITATION_ACCEPT,
+      tenant.id,
+      { type: 'invitation', id: invitation.id },
+      { role: invitation.role }
+    )
+
+    // Emit plugin hook
+    hookRegistry
+      .doAction('team:member_added', {
+        tenantId: tenant.id,
+        userId: user.id,
+        role: invitation.role,
+      })
+      .catch(() => {})
+
+    response.json({
+      data: {
+        tenantId: tenant.id,
+        tenantName: tenant.name,
+        role: invitation.role,
+      },
+      message: 'You have joined the tenant successfully',
+    })
   }
 
   /**
@@ -1351,35 +1303,13 @@ export default class TenantsController {
   async declineInvitation(ctx: HttpContext): Promise<void> {
     const { auth, params, response } = ctx
     const audit = new AuditContext(ctx)
-    const user = auth.user!
-    const { token } = params
 
-    const invitation = await TenantInvitation.query().where('token', token).first()
-
-    if (!invitation) {
-      return response.notFound({
-        error: 'NotFound',
-        message: 'Invitation not found',
-      })
+    let invitation: TenantInvitation
+    try {
+      invitation = await invitationService.decline(params.token, auth.user!)
+    } catch (error) {
+      return this.refuseInvitation(error, response)
     }
-
-    // Check if invitation email matches user email
-    if (!(await isSameEmail(invitation.email, user.email))) {
-      return response.forbidden({
-        error: 'Forbidden',
-        message: 'This invitation was sent to a different email address',
-      })
-    }
-
-    if (invitation.status !== 'pending') {
-      return response.badRequest({
-        error: 'InvalidInvitation',
-        message: `This invitation has been ${invitation.status}`,
-      })
-    }
-
-    invitation.status = 'declined'
-    await invitation.save()
 
     // Emit audit event for invitation decline
     audit.emitForTenant(AUDIT_EVENT_TYPES.INVITATION_DECLINE, invitation.tenantId, {
