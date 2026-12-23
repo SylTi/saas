@@ -59,7 +59,7 @@ export function NoteEditPage({ noteId, onNavigate }: NoteEditPageProps): React.R
     try {
       await notesApi.update(noteId, {
         title: title.trim(),
-        content: content.trim() || undefined,
+        content: content.trim(),
       })
       toast.success(t('ui.edit.updateSuccessToast'))
       onNavigate('/')
