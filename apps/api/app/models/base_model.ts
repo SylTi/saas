@@ -1,8 +1,13 @@
 import { BaseModel as LucidBaseModel } from '@adonisjs/lucid/orm'
-import { HttpContext } from '@adonisjs/core/http'
 import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
 import type { NormalizeConstructor } from '@adonisjs/core/types/helpers'
-import type { ModelAttributes } from '@adonisjs/lucid/types/model'
+import type {
+  LucidModel,
+  ModelAdapterOptions,
+  ModelAttributes,
+  ModelQueryBuilderContract,
+} from '@adonisjs/lucid/types/model'
+import { currentRlsTransaction } from '#utils/rls_transaction'
 
 type QueryWithClient = {
   client?: {
@@ -27,13 +32,27 @@ function hasTransactionClient(query: unknown): query is QueryWithClient {
 function withRlsContext<T extends NormalizeConstructor<typeof LucidBaseModel>>(superclass: T) {
   class ModelWithRls extends superclass {
     /**
-     * Get the RLS transaction from HttpContext if available.
+     * Get the open transaction that carries the RLS context, if any.
      */
     static getRlsTransaction(): TransactionClientContract | undefined {
-      const ctx = HttpContext.get()
-      if (!ctx) return undefined
-      // Prefer tenantDb (has both user_id and tenant_id) over authDb (user_id only)
-      return ctx.tenantDb ?? ctx.authDb
+      return currentRlsTransaction()
+    }
+
+    /**
+     * Query builder - bound to the RLS transaction unless the caller chose a client.
+     * Query builder update() and delete() run no hooks, so they are only covered here.
+     */
+    static query<Model extends LucidModel, Result = InstanceType<Model>>(
+      this: Model,
+      options?: ModelAdapterOptions
+    ): ModelQueryBuilderContract<Model, Result> {
+      const model = this as unknown as typeof ModelWithRls
+      const client =
+        options?.client ?? (options?.connection ? undefined : model.getRlsTransaction())
+      return super.query.call(
+        this,
+        client ? { ...options, client } : options
+      ) as ModelQueryBuilderContract<Model, Result>
     }
 
     /**
@@ -138,22 +157,19 @@ function withRlsContext<T extends NormalizeConstructor<typeof LucidBaseModel>>(s
  * - Model.find(id) ✅ (uses query internally)
  * - Model.findOrFail(id) ✅ (uses query internally)
  * - Model.create({...}) ✅ (calls save() internally)
+ * - Model.query().where(...).update({...}) ✅ (query() is overridden)
+ * - Model.query().where(...).delete() ✅ (query() is overridden)
  * - instance.save() ✅ (overridden)
  * - instance.delete() ✅ (overridden)
  * - Model.createManyWithRls([...]) ✅ (RLS-aware wrapper)
  *
  * NOT COVERED (requires explicit handling):
  * -----------------------------------------
- * - Model.query().where(...).update({...}) ❌ Query builder update bypasses hooks
- * - Model.query().where(...).delete() ❌ Query builder delete bypasses hooks
  * - Model.createMany([...]) ⚠️ Creates own transaction without RLS context
  * - Raw queries ❌ Use ctx.tenantDb explicitly
  *
- * For query builder writes, either:
- * 1. Convert to instance methods: fetch rows, modify, call save()/delete()
- * 2. Use ctx.tenantDb explicitly: Model.query({ client: ctx.tenantDb }).update()
- * 3. For webhooks/system ops: use setRlsContext() from #utils/rls_context
- * 4. Use SystemOperationService for privileged cross-tenant operations
+ * Outside a request (webhooks, commands), or for privileged cross-tenant operations, use
+ * SystemOperationService and pass its transaction: Model.query({ client: trx })
  *
  * For createMany in authenticated context, use:
  *   Model.createManyWithRls([...])  // Automatically uses RLS context

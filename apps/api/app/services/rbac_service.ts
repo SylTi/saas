@@ -35,6 +35,17 @@ try {
 }
 
 /**
+ * Look up the permissions of a role. Only the map's own keys count, so a role named after
+ * an inherited object property ('constructor', 'toString', ...) is unknown.
+ */
+function lookupRolePermissions<T extends string>(
+  rolePermissions: Record<string, readonly T[]>,
+  role: string
+): readonly T[] {
+  return Object.hasOwn(rolePermissions, role) ? rolePermissions[role] : []
+}
+
+/**
  * Actions that resource ownership can bypass.
  * These are safe, non-destructive actions where the resource owner
  * should have access regardless of their tenant role.
@@ -91,17 +102,11 @@ export function can(role: TenantRole | string, action: TenantAction | string): b
     if (!ssoRolePermissions) {
       return false // SSO module not available - deny by default
     }
-    const ssoPermissions = ssoRolePermissions[role]
-    return ssoPermissions?.includes(action) ?? false
+    return lookupRolePermissions(ssoRolePermissions, role).includes(action)
   }
 
   // Deny by default for unknown roles
-  const permissions = ROLE_PERMISSIONS[role as TenantRole]
-  if (!permissions) {
-    return false
-  }
-
-  return permissions.includes(action as TenantAction)
+  return getPermissionsForRole(role).includes(action as TenantAction)
 }
 
 /**
@@ -172,8 +177,7 @@ export function isSensitiveAction(action: TenantAction | string): boolean {
  * ```
  */
 export function getPermissionsForRole(role: TenantRole | string): readonly TenantAction[] {
-  const permissions = ROLE_PERMISSIONS[role as TenantRole]
-  return permissions ?? []
+  return lookupRolePermissions(ROLE_PERMISSIONS, role)
 }
 
 /**

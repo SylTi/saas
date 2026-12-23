@@ -1,4 +1,7 @@
 import { test } from '@japa/runner'
+import sinon from 'sinon'
+import { HttpContext } from '@adonisjs/core/http'
+import { hookRegistry } from '@saas/plugins-core'
 import AuditEventBus, { auditEventBus } from '#services/audit_event_bus'
 import { AUDIT_EVENT_TYPES, type AuditEvent } from '@saas/shared'
 
@@ -223,5 +226,32 @@ test.group('AuditEventBus', (group) => {
     const bus = new AuditEventBus()
     assert.instanceOf(bus, AuditEventBus)
     assert.equal(bus.getSubscriptionCount(), 0)
+  })
+
+  test('publish waits for the request transaction, committed or not', ({ assert, cleanup }) => {
+    const after = sinon.stub()
+    const contextStub = sinon
+      .stub(HttpContext, 'get')
+      .returns({ authDb: { isCompleted: false, after } } as never)
+    const hookStub = sinon.stub(hookRegistry, 'doAction').resolves()
+    cleanup(() => {
+      contextStub.restore()
+      hookStub.restore()
+    })
+
+    auditEventBus.publish({
+      type: AUDIT_EVENT_TYPES.AUTH_LOGIN_SUCCESS,
+      tenantId: null,
+      at: new Date().toISOString(),
+      actor: { type: 'user', id: 1, ip: null, userAgent: null },
+    })
+
+    assert.isTrue(hookStub.notCalled)
+    assert.deepEqual(
+      after.getCalls().map((call) => call.args[0]),
+      ['commit', 'rollback']
+    )
+    after.firstCall.args[1]()
+    assert.isTrue(hookStub.calledOnceWith('audit:record'))
   })
 })

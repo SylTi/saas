@@ -1,3 +1,5 @@
+import { HttpContext } from '@adonisjs/core/http'
+import logger from '@adonisjs/core/services/logger'
 import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
 
 /**
@@ -60,8 +62,23 @@ export async function setRlsContext(
  *
  * After determining the tenant, call setRlsContext(trx, tenantId) to
  * switch to proper tenant-scoped context.
+ *
+ * This is the only way to get cross-tenant access, so every use is logged with the
+ * request and the user it was made for.
  */
 export async function setSystemRlsContext(trx: TransactionClientContract): Promise<void> {
   await trx.rawQuery("SELECT set_config('app.user_id', '0', true)")
   await trx.rawQuery("SELECT set_config('app.tenant_id', '0', true)")
+
+  const ctx = HttpContext.get()
+  logger.info(
+    {
+      event: 'rls.system_context',
+      requestId: ctx?.request.id(),
+      userId: ctx?.auth?.user?.id,
+      // The pattern, not the URL: some URLs contain a secret token
+      route: ctx?.route?.pattern,
+    },
+    'Cross-tenant database context opened'
+  )
 }

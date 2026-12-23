@@ -1,6 +1,7 @@
 import type { HttpContext } from '@adonisjs/core/http'
 import type { NextFn } from '@adonisjs/core/types/http'
-import db from '@adonisjs/lucid/services/db'
+import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
+import { runRequestTransaction } from '#utils/request_transaction'
 
 /**
  * Auth Context Middleware
@@ -13,6 +14,7 @@ import db from '@adonisjs/lucid/services/db'
  *
  * IMPORTANT: Controllers must use ctx.authDb for queries that need RLS.
  * The session variable is only set within the transaction provided.
+ * The transaction is rolled back when the request ends with an exception.
  *
  * For full tenant context (which also sets tenant_id), use TenantContextMiddleware.
  */
@@ -26,7 +28,7 @@ export default class AuthContextMiddleware {
     }
 
     // Wrap request in transaction with RLS context
-    await db.transaction(async (trx) => {
+    await runRequestTransaction(ctx, async (trx) => {
       // Set PostgreSQL session variable for RLS (is_local=true for transaction scope)
       await trx.rawQuery("SELECT set_config('app.user_id', ?, true)", [String(user.id)])
 
@@ -43,6 +45,6 @@ export default class AuthContextMiddleware {
  */
 declare module '@adonisjs/core/http' {
   interface HttpContext {
-    authDb?: ReturnType<typeof db.transaction> extends Promise<infer T> ? T : never
+    authDb?: TransactionClientContract
   }
 }

@@ -1,7 +1,7 @@
-import db from '@adonisjs/lucid/services/db'
 import logger from '@adonisjs/core/services/logger'
 import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
 import { setRlsContext, setSystemRlsContext } from '#utils/rls_context'
+import { runInRlsTransaction } from '#utils/rls_transaction'
 import User from '#models/user'
 import ProcessedWebhookEvent from '#models/processed_webhook_event'
 import { DateTime } from 'luxon'
@@ -31,6 +31,10 @@ import { DateTime } from 'luxon'
  * 2. Ensure authorization is checked BEFORE calling this service
  * 3. Log the operation for audit trail
  * 4. Keep operations atomic within transactions
+ *
+ * TRANSACTIONS:
+ * Inside a request, these operations run in a savepoint of the request transaction (see
+ * #utils/rls_transaction): they are rolled back when the request fails, and must be awaited.
  */
 export default class SystemOperationService {
   /**
@@ -46,11 +50,8 @@ export default class SystemOperationService {
    * @param callerUserId - The user performing the deletion (for audit trail)
    */
   async clearMembersCurrentTenant(tenantId: number, callerUserId: number): Promise<number> {
-    return await db.transaction(async (trx) => {
-      // Set system RLS context (user_id=0, tenant_id=0)
-      // This allows bypassing user-scoped RLS policies
-      await setSystemRlsContext(trx)
-
+    // System RLS context (user_id=0, tenant_id=0) allows bypassing user-scoped RLS policies
+    return runInRlsTransaction(setSystemRlsContext, async (trx) => {
       // Count affected users for audit
       const countResult = await User.query({ client: trx })
         .where('currentTenantId', tenantId)
@@ -118,10 +119,7 @@ export default class SystemOperationService {
    * @returns Result of the callback
    */
   async withSystemContext<T>(callback: (trx: TransactionClientContract) => Promise<T>): Promise<T> {
-    return await db.transaction(async (trx) => {
-      await setSystemRlsContext(trx)
-      return callback(trx)
-    })
+    return runInRlsTransaction(setSystemRlsContext, callback)
   }
 
   /**
@@ -145,10 +143,7 @@ export default class SystemOperationService {
     callback: (trx: TransactionClientContract) => Promise<T>,
     userId?: number
   ): Promise<T> {
-    return await db.transaction(async (trx) => {
-      await setRlsContext(trx, tenantId, userId)
-      return callback(trx)
-    })
+    return runInRlsTransaction((trx) => setRlsContext(trx, tenantId, userId), callback)
   }
 
   /**
@@ -171,9 +166,8 @@ export default class SystemOperationService {
     lookupFn: (trx: TransactionClientContract) => Promise<number | null>,
     operationFn: (trx: TransactionClientContract, tenantId: number) => Promise<T>
   ): Promise<T | null> {
-    return await db.transaction(async (trx) => {
+    return runInRlsTransaction(setSystemRlsContext, async (trx) => {
       // Phase 1: System context for lookup
-      await setSystemRlsContext(trx)
       const tenantId = await lookupFn(trx)
 
       if (tenantId === null) {

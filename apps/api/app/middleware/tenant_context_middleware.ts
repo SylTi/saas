@@ -1,6 +1,8 @@
 import type { HttpContext } from '@adonisjs/core/http'
 import type { NextFn } from '@adonisjs/core/types/http'
-import db from '@adonisjs/lucid/services/db'
+import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
+import { runRequestTransaction } from '#utils/request_transaction'
+import { setRlsContext } from '#utils/rls_context'
 
 /**
  * Tenant context middleware resolves the tenant from header/cookie
@@ -30,29 +32,26 @@ export default class TenantContextMiddleware {
       })
     }
 
-    // ALWAYS verify membership on backend - never trust the hint alone
-    // Use SECURITY DEFINER function to bypass RLS (context not set yet)
-    const membershipResult = await db.rawQuery<{
-      rows: Array<{ id: number; tenant_id: number; user_id: number; role: string }>
-    }>('SELECT * FROM app_check_user_membership(?, ?)', [tenantIdHint, user.id])
-
-    const membership = membershipResult.rows[0]
-
-    if (!membership) {
-      return ctx.response.forbidden({
-        error: 'Forbidden',
-        message: 'Not a member of this tenant',
-      })
-    }
-
-    // Membership verified - now safe to set RLS context
-    const verifiedTenantId = membership.tenant_id
-
     // Wrap request in transaction with RLS context
-    await db.transaction(async (trx) => {
-      // Set PostgreSQL session variables for RLS
-      await trx.rawQuery("SELECT set_config('app.user_id', ?, true)", [String(user.id)])
-      await trx.rawQuery("SELECT set_config('app.tenant_id', ?, true)", [String(verifiedTenantId)])
+    await runRequestTransaction(ctx, async (trx) => {
+      // ALWAYS verify membership on backend - never trust the hint alone
+      // Use SECURITY DEFINER function to bypass RLS (tenant context not set yet)
+      const membershipResult = await trx.rawQuery<{
+        rows: Array<{ id: number; tenant_id: number; user_id: number; role: string }>
+      }>('SELECT * FROM app_check_user_membership(?, ?)', [tenantIdHint, user.id])
+
+      const membership = membershipResult.rows[0]
+
+      if (!membership) {
+        return ctx.response.forbidden({
+          error: 'Forbidden',
+          message: 'Not a member of this tenant',
+        })
+      }
+
+      // Membership verified - now safe to set RLS context
+      const verifiedTenantId = membership.tenant_id
+      await setRlsContext(trx, verifiedTenantId, user.id)
 
       // Attach tenant context to request
       ctx.tenant = {
@@ -109,6 +108,6 @@ declare module '@adonisjs/core/http' {
         role: string
       }
     }
-    tenantDb?: ReturnType<typeof db.transaction> extends Promise<infer T> ? T : never
+    tenantDb?: TransactionClientContract
   }
 }
