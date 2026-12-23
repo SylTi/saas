@@ -33,15 +33,15 @@ export default class extends BaseSeeder {
 
     const defaultUsers: SeedUser[] = [
       {
-        email: 'admin@sylti.eu',
+        email: env.get('SEED_ADMIN_EMAIL', 'admin@example.com'),
         password: adminPassword,
         fullName: 'Admin',
         role: 'admin',
       },
       {
-        email: 'syl@sylti.eu',
+        email: env.get('SEED_USER_EMAIL', 'user@example.com'),
         password: userPassword,
-        fullName: 'Syl',
+        fullName: 'User',
         role: 'user',
       },
     ]

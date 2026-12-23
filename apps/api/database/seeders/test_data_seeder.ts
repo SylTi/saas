@@ -1,7 +1,7 @@
 import { BaseSeeder } from '@adonisjs/lucid/seeders'
 import { DateTime } from 'luxon'
 import app from '@adonisjs/core/services/app'
-import db from '@adonisjs/lucid/services/db'
+import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
 import User from '#models/user'
 import Tenant from '#models/tenant'
 import TenantMembership from '#models/tenant_membership'
@@ -19,6 +19,8 @@ import {
   resolvePluginTestSeedersSync,
 } from '@saas/config/plugins/migrations'
 import { runPluginTestSeeders } from '#services/plugins/plugin_test_seed_service'
+import { systemOps } from '#services/system_operation_service'
+import { importOptional } from '#utils/optional_import'
 
 export default class extends BaseSeeder {
   async run(): Promise<void> {
@@ -28,46 +30,45 @@ export default class extends BaseSeeder {
       return
     }
 
-    // Set system RLS context to bypass RLS (user_id=0 is the system bypass)
-    // This is necessary because seeders are admin operations that need to create
-    // data across multiple tenants without RLS restrictions
-    await db.rawQuery("SELECT set_config('app.user_id', '0', false)")
-    await db.rawQuery("SELECT set_config('app.tenant_id', '0', false)")
-
     console.log('Seeding test data...')
 
-    // Create subscription tiers
-    await this.seedSubscriptionTiers()
+    // System RLS context, local to the transaction. Models without a tenant-scoped policy
+    // are written directly; the others need the context of their tenant.
+    const users = await systemOps.withSystemContext(async (trx) => {
+      // Create subscription tiers
+      await this.seedSubscriptionTiers()
 
-    // Create products and prices
-    await this.seedProductsAndPrices()
+      // Create products and prices
+      await this.seedProductsAndPrices()
 
-    // Create test users with personal tenants
-    const users = await this.seedUsers()
+      // Create test users with personal tenants
+      const seededUsers = await this.seedUsers()
 
-    // Create team tenants
-    await this.seedTenants(users)
+      // Create team tenants
+      await this.seedTenants(seededUsers)
 
-    // Prices and a completed purchase for the notes demo credit pack
-    await this.seedPluginPurchases(users)
+      // Prices and a completed purchase for the notes demo credit pack
+      await this.seedPluginPurchases(seededUsers, trx)
 
-    // Create coupons
-    await this.seedCoupons()
+      // Create coupons
+      await this.seedCoupons()
 
-    // Create discount codes
-    await this.seedDiscountCodes()
+      // Create discount codes
+      await this.seedDiscountCodes()
 
-    // Seed enterprise-only test data (vaults, audit, DLP, etc.)
-    try {
-      // @ts-ignore - Enterprise feature: module may not exist on public repo
-      const { seedEnterpriseData } = await import('./test_data_seeder_enterprise.js')
-      await seedEnterpriseData(users)
-    } catch {
-      // Enterprise seeder not available
-    }
+      return seededUsers
+    })
+
+    // Seed the test data of an optional module, when it is installed
+    const extension = await importOptional(
+      // @ts-ignore - Optional module: may not exist in this repository
+      () => import('./test_data_seeder_enterprise.js'),
+      'database/seeders/test_data_seeder_enterprise'
+    )
+    await extension?.seedEnterpriseData(users)
 
     // Enable plugins for tenants
-    await this.seedPluginStates()
+    await systemOps.withSystemContext((trx) => this.seedPluginStates(trx))
 
     // Seed optional plugin-specific mock data
     await this.seedPluginTestData()
@@ -405,7 +406,10 @@ export default class extends BaseSeeder {
    * one price per payment provider, and one completed Stripe purchase on the
    * test-team tenant (the notes plugin test seeder credits its balance).
    */
-  private async seedPluginPurchases(users: Record<string, User>): Promise<void> {
+  private async seedPluginPurchases(
+    users: Record<string, User>,
+    trx: TransactionClientContract
+  ): Promise<void> {
     console.log('Seeding plugin purchasable prices...')
 
     const pluginId = 'notes'
@@ -421,7 +425,8 @@ export default class extends BaseSeeder {
     for (const [provider, providerPriceId] of Object.entries(providerPriceIds)) {
       prices[provider] = await PluginPurchasablePrice.updateOrCreate(
         { pluginId, sku, provider },
-        { providerPriceId, currency: 'usd', unitAmount: 500, isActive: true }
+        { providerPriceId, currency: 'usd', unitAmount: 500, isActive: true },
+        { client: trx }
       )
     }
     console.log(`  Seeded ${sku} prices for: ${Object.keys(providerPriceIds).join(', ')}`)
@@ -431,21 +436,24 @@ export default class extends BaseSeeder {
       return
     }
 
-    await PluginPurchase.updateOrCreate(
-      { provider: 'stripe', providerPaymentId: 'cs_test_seed_notes_credits' },
-      {
-        tenantId: tenant.id,
-        pluginId,
-        sku,
-        purchasablePriceId: prices.stripe.id,
-        providerPaymentReference: 'pi_test_seed_notes_credits',
-        amount: 500,
-        currency: 'usd',
-        purchasedByUserId: users['tenantOwner']?.id ?? null,
-        completedAt: DateTime.now(),
-        refundedAmount: 0,
-        refundedAt: null,
-      }
+    await systemOps.withTenantContext(tenant.id, (tenantTrx) =>
+      PluginPurchase.updateOrCreate(
+        { provider: 'stripe', providerPaymentId: 'cs_test_seed_notes_credits' },
+        {
+          tenantId: tenant.id,
+          pluginId,
+          sku,
+          purchasablePriceId: prices.stripe.id,
+          providerPaymentReference: 'pi_test_seed_notes_credits',
+          amount: 500,
+          currency: 'usd',
+          purchasedByUserId: users['tenantOwner']?.id ?? null,
+          completedAt: DateTime.now(),
+          refundedAmount: 0,
+          refundedAt: null,
+        },
+        { client: tenantTrx }
+      )
     )
     console.log('  Seeded a completed notes credit pack purchase for tenant: test-team')
   }
@@ -544,7 +552,7 @@ export default class extends BaseSeeder {
     }
   }
 
-  private async seedPluginStates(): Promise<void> {
+  private async seedPluginStates(trx: TransactionClientContract): Promise<void> {
     console.log('Seeding plugin states...')
 
     // Get all tenants to enable plugins for
@@ -562,19 +570,21 @@ export default class extends BaseSeeder {
     ]
 
     for (const tenant of tenants) {
-      for (const pluginId of pluginsToEnable) {
-        // Use raw upsert to avoid any model issues
-        await db.rawQuery(
-          `
+      await systemOps.withTenantContext(tenant.id, async (tenantTrx) => {
+        for (const pluginId of pluginsToEnable) {
+          // Use raw upsert to avoid any model issues
+          await tenantTrx.rawQuery(
+            `
           INSERT INTO plugin_states (tenant_id, plugin_id, version, enabled, config, installed_at, updated_at)
           VALUES (?, ?, '1.0.0', true, '{}', NOW(), NOW())
           ON CONFLICT (tenant_id, plugin_id)
           DO UPDATE SET enabled = true, updated_at = NOW()
           `,
-          [tenant.id, pluginId]
-        )
-        console.log(`  Enabled plugin ${pluginId} for tenant: ${tenant.slug}`)
-      }
+            [tenant.id, pluginId]
+          )
+          console.log(`  Enabled plugin ${pluginId} for tenant: ${tenant.slug}`)
+        }
+      })
     }
 
     // Seed plugin_db_state for plugins with migrations so boot-time
@@ -586,7 +596,7 @@ export default class extends BaseSeeder {
     }))
 
     for (const { pluginId, schemaVersion } of pluginSchemaVersions) {
-      await db.rawQuery(
+      await trx.rawQuery(
         `
         INSERT INTO plugin_db_state (plugin_id, schema_version, updated_at)
         VALUES (?, ?, NOW())

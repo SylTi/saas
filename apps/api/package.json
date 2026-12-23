@@ -17,7 +17,7 @@
     "format": "prettier --write .",
     "typecheck": "tsc --noEmit",
     "db:migration": "node ace migration:run",
-    "db:reset": "node ace migration:fresh",
+    "db:reset": "node ace db:assert-local && node ace migration:fresh",
     "db:seed": "node ace db:seed --files=database/seeders/database_seeder.ts"
   },
   "imports": {

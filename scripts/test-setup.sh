@@ -61,6 +61,8 @@ done
 echo ""
 echo "🔄 Exécution des migrations de test..."
 cd apps/api
+# migration:fresh supprime toutes les tables : refuser toute autre cible que la base de test locale
+NODE_ENV=test node ace db:assert-local --database=saas_test
 NODE_ENV=test node ace migration:fresh
 NODE_ENV=test node ace db:seed
 
