@@ -100,9 +100,10 @@ export interface TenantInvitationDTO {
   status: InvitationStatus;
   expiresAt: string;
   isExpired: boolean;
+  /** Null fields: the account of the inviter was deleted */
   invitedBy: {
-    id: number;
-    email: string;
+    id: number | null;
+    email: string | null;
     fullName: string | null;
   };
   createdAt: string;
@@ -123,9 +124,10 @@ export interface InvitationDetailsDTO {
     slug: string;
     type: TenantType;
   };
+  /** Null fields: the account of the inviter was deleted */
   invitedBy: {
-    id: number;
-    email: string;
+    id: number | null;
+    email: string | null;
     fullName: string | null;
   };
   expiresAt: string;

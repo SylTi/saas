@@ -66,7 +66,8 @@ export default class Tenant extends BaseModel {
   })
   declare quotaOverrides: TenantQuotaOverrides | null
 
-  @column()
+  // PostgreSQL returns numeric columns as strings
+  @column({ consume: (value: string | number) => Number(value) })
   declare balance: number
 
   @column()
@@ -100,6 +101,18 @@ export default class Tenant extends BaseModel {
    */
   async getSubscriptions(trx?: TransactionClientContract): Promise<Subscription[]> {
     return Subscription.getAllForTenant(this.id, trx)
+  }
+
+  /**
+   * Get the subscriptions a payment provider is still billing for this tenant
+   *
+   * @param trx - Transaction client with RLS context set
+   */
+  async getProviderSubscriptions(trx: TransactionClientContract): Promise<Subscription[]> {
+    return Subscription.query({ client: trx })
+      .where('tenantId', this.id)
+      .where('status', 'active')
+      .whereNotNull('providerSubscriptionId')
   }
 
   /**

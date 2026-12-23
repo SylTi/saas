@@ -4,26 +4,21 @@ import { DateTime } from 'luxon'
 import Tenant from '#models/tenant'
 import TenantMembership from '#models/tenant_membership'
 import TenantInvitation from '#models/tenant_invitation'
+import AuthToken from '#models/auth_token'
 import User from '#models/user'
 import string from '@adonisjs/core/helpers/string'
 import env from '#start/env'
 import MailService from '#services/mail_service'
+import PaymentService from '#services/payment_service'
 import db from '@adonisjs/lucid/services/db'
+import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
 import {
   createTenantValidator,
   updateTenantValidator,
-  addMemberValidator,
   updateMemberRoleValidator,
   sendInvitationValidator,
-  updateTenantQuotasValidator,
 } from '#validators/tenant'
 import { TENANT_ROLES } from '#constants/roles'
-import {
-  AlreadyMemberError,
-  MemberLimitReachedError,
-  isAlreadyMemberError,
-  isMemberLimitReachedError,
-} from '#exceptions/tenant_errors'
 import { RbacGuard } from '#services/rbac_guard'
 import { ACTIONS } from '#constants/permissions'
 import type { TenantRole } from '#constants/roles'
@@ -32,6 +27,8 @@ import { AUDIT_EVENT_TYPES } from '#constants/audit_events'
 import { systemOps } from '#services/system_operation_service'
 import { hookRegistry } from '@saas/plugins-core'
 import { tenantQuotaService } from '#services/tenant_quota_service'
+import { buildInvitationUrl } from '#utils/invitation_url'
+import { canonicalizeEmail, getEmailLookupCandidates, isSameEmail } from '#utils/email'
 
 export default class TenantsController {
   private mailService = new MailService()
@@ -65,6 +62,51 @@ export default class TenantsController {
 
     return { membership, guard }
   }
+
+  /**
+   * Delete the integration tokens a user issued for a tenant they no longer belong to,
+   * so they stop using up the tenant quota and do not come back if the user rejoins.
+   */
+  private async deleteMemberTokens(
+    tenantId: number,
+    userId: number,
+    trx: TransactionClientContract
+  ): Promise<void> {
+    await AuthToken.query({ client: trx })
+      .where('tenantId', tenantId)
+      .where('userId', userId)
+      .delete()
+  }
+
+  /**
+   * Cancel every subscription the payment provider still bills for this tenant.
+   * Returns false when one could not be cancelled.
+   */
+  private async cancelProviderSubscriptions(tenant: Tenant, userId: number): Promise<boolean> {
+    const subscriptions = await systemOps.withTenantContext(
+      tenant.id,
+      (trx) => tenant.getProviderSubscriptions(trx),
+      userId
+    )
+    if (subscriptions.length === 0) {
+      return true
+    }
+
+    try {
+      const paymentService = await PaymentService.create()
+      for (const subscription of subscriptions) {
+        await paymentService.cancelSubscription(subscription)
+      }
+      return true
+    } catch (error) {
+      logger.error(
+        { err: error, tenantId: tenant.id },
+        'Failed to cancel the provider subscription of a tenant being deleted'
+      )
+      return false
+    }
+  }
+
   /**
    * List all tenants for the current user
    */
@@ -325,55 +367,13 @@ export default class TenantsController {
   }
 
   /**
-   * Update tenant quota overrides
+   * Quota limits come from the plan or a platform admin, never from the tenant itself.
+   * Platform admins change them through PUT /admin/tenants/:id/quotas.
    */
-  async updateQuotas(ctx: HttpContext): Promise<void> {
-    const { auth, params, request, response } = ctx
-    const audit = new AuditContext(ctx)
-    const user = auth.user!
-    const tenantId = Number(params.id)
-
-    const result = await this.getMembershipWithGuard(user.id, tenantId)
-    if (!result) {
-      return response.forbidden({
-        error: 'Forbidden',
-        message: 'You are not a member of this tenant',
-      })
-    }
-
-    if (!result.guard.can(ACTIONS.TENANT_UPDATE)) {
-      return response.forbidden({
-        error: 'RbacDenied',
-        message: 'You do not have permission to update tenant quotas',
-        deniedActions: [ACTIONS.TENANT_UPDATE],
-      })
-    }
-
-    const payload = await request.validateUsing(updateTenantQuotasValidator)
-    const tenant = await Tenant.findOrFail(tenantId)
-
-    tenantQuotaService.applyQuotaUpdates(tenant, payload)
-    await tenant.save()
-
-    const quotas = await tenantQuotaService.getSnapshot(tenant, user.id)
-
-    audit.emitForTenant(
-      AUDIT_EVENT_TYPES.TENANT_UPDATE,
-      tenant.id,
-      { type: 'tenant', id: tenant.id },
-      {
-        updatedFields: Object.keys(payload),
-      }
-    )
-
-    response.json({
-      data: {
-        tenantId: tenant.id,
-        maxMembers: tenant.maxMembers,
-        quotaOverrides: tenant.quotaOverrides ?? {},
-        quotas,
-      },
-      message: 'Tenant quotas updated successfully',
+  async updateQuotas({ response }: HttpContext): Promise<void> {
+    response.forbidden({
+      error: 'Forbidden',
+      message: 'Workspace limits are set by your plan and cannot be changed here',
     })
   }
 
@@ -384,7 +384,7 @@ export default class TenantsController {
     const { auth, params, response } = ctx
     const audit = new AuditContext(ctx)
     const user = auth.user!
-    const tenantId = params.id
+    const tenantId = Number(params.id)
     const previousTenantId = user.currentTenantId
 
     // Check if user is a member
@@ -432,12 +432,10 @@ export default class TenantsController {
   }
 
   /**
-   * Add member to tenant
-   * Uses transaction with row locking to prevent race conditions
+   * Adding a member directly is no longer possible: an account joins a tenant only by
+   * accepting an invitation. The answer never depends on whether the email is registered.
    */
-  async addMember(ctx: HttpContext): Promise<void> {
-    const { auth, params, request, response } = ctx
-    const audit = new AuditContext(ctx)
+  async addMember({ auth, params, response }: HttpContext): Promise<void> {
     const user = auth.user!
     const tenantId = params.id
 
@@ -459,104 +457,10 @@ export default class TenantsController {
       })
     }
 
-    const { email, role = TENANT_ROLES.MEMBER } = await request.validateUsing(addMemberValidator)
-
-    const newMember = await User.findBy('email', email)
-    if (!newMember) {
-      return response.notFound({
-        error: 'NotFound',
-        message: 'User not found with this email',
-      })
-    }
-
-    // Use system context with row locking to prevent race condition
-    // when multiple requests try to add members simultaneously.
-    // System context needed because we're modifying another user's currentTenantId.
-    try {
-      await systemOps.withTenantContext(
-        Number(tenantId),
-        async (trx) => {
-          // Lock the tenant row to prevent concurrent modifications
-          const tenant = await Tenant.query({ client: trx })
-            .where('id', tenantId)
-            .forUpdate()
-            .preload('memberships')
-            .firstOrFail()
-
-          // Double-check membership inside transaction
-          const existingMembership = await TenantMembership.query({ client: trx })
-            .where('userId', newMember.id)
-            .where('tenantId', tenantId)
-            .first()
-
-          if (existingMembership) {
-            throw new AlreadyMemberError()
-          }
-
-          const limits = await tenantQuotaService.getEffectiveLimits(tenant, trx)
-          if (tenantQuotaService.willExceed(limits.members, tenant.memberships.length, 1)) {
-            throw new MemberLimitReachedError(limits.members ?? 0)
-          }
-
-          // Create member inside transaction
-          await TenantMembership.create(
-            {
-              userId: newMember.id,
-              tenantId: Number(tenantId),
-              role: role ?? TENANT_ROLES.MEMBER,
-            },
-            { client: trx }
-          )
-
-          // Set as current tenant (users table has no RLS)
-          newMember.currentTenantId = Number(tenantId)
-          newMember.useTransaction(trx)
-          await newMember.save()
-        },
-        user.id
-      )
-
-      // Emit audit event for member addition
-      audit.emitForTenant(
-        AUDIT_EVENT_TYPES.MEMBER_ADD,
-        Number(tenantId),
-        { type: 'user', id: newMember.id },
-        { role: role ?? TENANT_ROLES.MEMBER }
-      )
-
-      // Emit plugin hook
-      hookRegistry
-        .doAction('team:member_added', {
-          tenantId: Number(tenantId),
-          userId: newMember.id,
-          role: role ?? TENANT_ROLES.MEMBER,
-        })
-        .catch(() => {})
-
-      response.created({
-        data: {
-          userId: newMember.id,
-          email: newMember.email,
-          fullName: newMember.fullName,
-          role: role ?? TENANT_ROLES.MEMBER,
-        },
-        message: 'Member added successfully',
-      })
-    } catch (error) {
-      if (isAlreadyMemberError(error)) {
-        return response.badRequest({
-          error: 'ValidationError',
-          message: error.message,
-        })
-      }
-      if (isMemberLimitReachedError(error)) {
-        return response.badRequest({
-          error: 'LimitReached',
-          message: `${error.message}. Upgrade your subscription to add more.`,
-        })
-      }
-      throw error
-    }
+    response.gone({
+      error: 'InvitationRequired',
+      message: 'Members can no longer be added directly. Send them an invitation instead.',
+    })
   }
 
   /**
@@ -718,6 +622,7 @@ export default class TenantsController {
 
         const role = memberToRemove.role
         await memberToRemove.delete()
+        await this.deleteMemberTokens(Number(tenantId), Number(memberUserId), trx)
 
         // Clear the user's current tenant if it was this tenant
         // Note: users table has no RLS, but we're within transaction
@@ -776,7 +681,7 @@ export default class TenantsController {
     const { auth, params, response } = ctx
     const audit = new AuditContext(ctx)
     const user = auth.user!
-    const tenantId = params.id
+    const tenantId = Number(params.id)
 
     const membership = await TenantMembership.query()
       .where('userId', user.id)
@@ -794,30 +699,39 @@ export default class TenantsController {
     if (membership.role === TENANT_ROLES.OWNER) {
       return response.badRequest({
         error: 'ValidationError',
-        message: 'Tenant owner cannot leave. Transfer ownership first or delete the tenant.',
+        message: 'Tenant owner cannot leave. Delete the tenant instead.',
       })
     }
 
-    await membership.delete()
+    await systemOps.withTenantContext(
+      tenantId,
+      async (trx) => {
+        membership.useTransaction(trx)
+        await membership.delete()
+        await this.deleteMemberTokens(tenantId, user.id, trx)
 
-    // Clear current tenant
-    if (user.currentTenantId === Number(tenantId)) {
-      user.currentTenantId = null
-      await user.save()
-    }
+        // Clear current tenant
+        if (user.currentTenantId === tenantId) {
+          user.currentTenantId = null
+          user.useTransaction(trx)
+          await user.save()
+        }
+      },
+      user.id
+    )
 
     // Emit audit event for member leaving
     audit.emitForTenant(
       AUDIT_EVENT_TYPES.MEMBER_LEAVE,
-      Number(tenantId),
-      { type: 'tenant', id: Number(tenantId) },
+      tenantId,
+      { type: 'tenant', id: tenantId },
       { previousRole: membership.role }
     )
 
     // Emit plugin hook
     hookRegistry
       .doAction('team:member_left', {
-        tenantId: Number(tenantId),
+        tenantId,
         userId: user.id,
         role: membership.role,
       })
@@ -863,23 +777,35 @@ export default class TenantsController {
       })
     }
 
-    // Clear currentTenantId for all members using centralized system operation service.
-    // RBAC has already verified the user is the tenant owner with TENANT_DELETE permission.
-    await systemOps.clearMembersCurrentTenant(tenantId, user.id)
+    // The rows that link to the provider go away with the tenant, so billing must stop first
+    if (!(await this.cancelProviderSubscriptions(tenant, user.id))) {
+      return response.conflict({
+        error: 'SubscriptionCancellationFailed',
+        message:
+          'The active subscription could not be cancelled, so the tenant was not deleted. Try again or cancel the subscription from the billing page first.',
+      })
+    }
 
-    // Emit audit event before deletion (tenant will no longer exist after)
+    // Foreign keys remove the tenant data and clear current_tenant_id of its members,
+    // so everything is applied or nothing is.
+    await systemOps.withTenantContext(
+      tenant.id,
+      async (trx) => {
+        tenant.useTransaction(trx)
+        await tenant.delete()
+      },
+      user.id
+    )
+
     audit.emit(
       AUDIT_EVENT_TYPES.TENANT_DELETE,
-      { type: 'tenant', id: Number(tenantId) },
+      { type: 'tenant', id: tenant.id },
       { tenantName: tenant.name }
     )
 
-    // Emit plugin hook before deletion
     hookRegistry
       .doAction('team:deleted', { tenantId: tenant.id, tenantName: tenant.name })
       .catch(() => {})
-
-    await tenant.delete()
 
     response.json({
       message: 'Tenant deleted successfully',
@@ -918,8 +844,10 @@ export default class TenantsController {
       })
     }
 
-    const { email, role = TENANT_ROLES.MEMBER } =
+    const { email: submittedEmail, role = TENANT_ROLES.MEMBER } =
       await request.validateUsing(sendInvitationValidator)
+    const email = await canonicalizeEmail(submittedEmail)
+    const accountEmails = await getEmailLookupCandidates(submittedEmail)
 
     const inviteRole = role ?? TENANT_ROLES.MEMBER
 
@@ -942,9 +870,10 @@ export default class TenantsController {
           }
 
           // Check quota limits (with lock held)
-          const pendingInvitations = await TenantInvitation.query({ client: trx })
-            .where('tenantId', tenantId)
-            .where('status', 'pending')
+          const pendingInvitations = await tenantQuotaService.pendingInvitationsQuery(
+            tenant.id,
+            trx
+          )
 
           const limits = await tenantQuotaService.getEffectiveLimits(tenant, trx)
 
@@ -964,23 +893,16 @@ export default class TenantsController {
           }
 
           // Check if already a member
-          const existingUser = await User.findBy('email', email, { client: trx })
-          if (existingUser) {
-            const existingMembership = await TenantMembership.query({ client: trx })
-              .where('userId', existingUser.id)
-              .where('tenantId', tenantId)
-              .first()
-
-            if (existingMembership) {
-              return { error: 'ALREADY_MEMBER' as const }
-            }
+          const accounts = await User.query({ client: trx }).whereIn('email', accountEmails)
+          const accountIds = new Set(accounts.map((account) => account.id))
+          if (tenant.memberships.some((membership) => accountIds.has(membership.userId))) {
+            return { error: 'ALREADY_MEMBER' as const }
           }
 
           // Check for existing pending invitation
-          const existingInvitation = await TenantInvitation.query({ client: trx })
+          const existingInvitation = await tenantQuotaService
+            .pendingInvitationsQuery(tenant.id, trx)
             .where('email', email)
-            .where('tenantId', tenantId)
-            .where('status', 'pending')
             .first()
 
           if (existingInvitation) {
@@ -1041,7 +963,7 @@ export default class TenantsController {
 
       // Generate invitation link using FRONTEND_URL
       const frontendUrl = env.get('FRONTEND_URL', 'http://localhost:3000')
-      const invitationLink = `${frontendUrl}/invitations/${invitation.token}`
+      const invitationLink = buildInvitationUrl(frontendUrl, invitation.token)
 
       // Send invitation email (non-blocking, after transaction commits)
       this.mailService
@@ -1129,9 +1051,10 @@ export default class TenantsController {
         expiresAt: inv.expiresAt.toISO(),
         isExpired: inv.isExpired(),
         invitedBy: {
-          id: inv.invitedBy.id,
-          email: inv.invitedBy.email,
-          fullName: inv.invitedBy.fullName,
+          // The inviter's account may have been deleted since
+          id: inv.invitedBy?.id ?? null,
+          email: inv.invitedBy?.email ?? null,
+          fullName: inv.invitedBy?.fullName ?? null,
         },
         createdAt: inv.createdAt.toISO(),
       })),
@@ -1224,11 +1147,11 @@ export default class TenantsController {
         role: string
         status: string
         expires_at: Date
-        invited_by_id: number
+        invited_by_id: number | null
         tenant_name: string
         tenant_slug: string
         inviter_full_name: string | null
-        inviter_email: string
+        inviter_email: string | null
       }>
     }>('SELECT * FROM app_get_invitation_by_token(?)', [token])
 
@@ -1313,7 +1236,7 @@ export default class TenantsController {
     }
 
     // Check if invitation email matches user email
-    if (invitation.email.toLowerCase() !== user.email.toLowerCase()) {
+    if (!(await isSameEmail(invitation.email, user.email))) {
       return response.forbidden({
         error: 'Forbidden',
         message: 'This invitation was sent to a different email address',
@@ -1323,7 +1246,7 @@ export default class TenantsController {
     // Use tenant context with row locking to prevent race condition.
     // We use tenant context because this is a user joining a specific tenant.
     try {
-      await systemOps.withTenantContext(
+      const outcome = await systemOps.withTenantContext(
         invitation.tenantId,
         async (trx) => {
           // Lock the tenant row to prevent concurrent modifications
@@ -1343,7 +1266,8 @@ export default class TenantsController {
             invitation.status = 'accepted'
             invitation.useTransaction(trx)
             await invitation.save()
-            throw new Error('ALREADY_MEMBER')
+            // Returned, not thrown: a throw would roll the status change back
+            return 'ALREADY_MEMBER' as const
           }
 
           // Check tenant member quota (inside transaction with lock)
@@ -1371,9 +1295,17 @@ export default class TenantsController {
           invitation.status = 'accepted'
           invitation.useTransaction(trx)
           await invitation.save()
+          return 'JOINED' as const
         },
         user.id
       )
+
+      if (outcome === 'ALREADY_MEMBER') {
+        return response.badRequest({
+          error: 'AlreadyMember',
+          message: 'You are already a member of this tenant',
+        })
+      }
 
       // Emit audit event for invitation acceptance
       audit.emitForTenant(
@@ -1382,6 +1314,15 @@ export default class TenantsController {
         { type: 'invitation', id: invitation.id },
         { role: invitation.role }
       )
+
+      // Emit plugin hook
+      hookRegistry
+        .doAction('team:member_added', {
+          tenantId: invitation.tenantId,
+          userId: user.id,
+          role: invitation.role,
+        })
+        .catch(() => {})
 
       response.json({
         data: {
@@ -1393,12 +1334,6 @@ export default class TenantsController {
       })
     } catch (error) {
       if (error instanceof Error) {
-        if (error.message === 'ALREADY_MEMBER') {
-          return response.badRequest({
-            error: 'AlreadyMember',
-            message: 'You are already a member of this tenant',
-          })
-        }
         if (error.message === 'LIMIT_REACHED') {
           return response.badRequest({
             error: 'LimitReached',
@@ -1429,7 +1364,7 @@ export default class TenantsController {
     }
 
     // Check if invitation email matches user email
-    if (invitation.email.toLowerCase() !== user.email.toLowerCase()) {
+    if (!(await isSameEmail(invitation.email, user.email))) {
       return response.forbidden({
         error: 'Forbidden',
         message: 'This invitation was sent to a different email address',

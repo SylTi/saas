@@ -15,6 +15,26 @@ import type { InvitationDetailsDTO } from '@saas/shared'
 
 type InviteState = 'loading' | 'loaded' | 'accepting' | 'accepted' | 'declined' | 'error' | 'no-token' | 'login-required'
 
+/** Renders nothing when the account of the inviter was deleted */
+function InviterDetails({
+  invitedBy,
+}: {
+  invitedBy: InvitationDetailsDTO['invitedBy'] | undefined
+}): React.ReactElement | null {
+  const { t } = useI18n('skeleton')
+  const name = invitedBy?.fullName || invitedBy?.email
+
+  if (!name) {
+    return null
+  }
+  return (
+    <>
+      <p className="text-sm text-gray-600">{t('tenantInvite.invitedBy')}</p>
+      <p className="font-medium">{name}</p>
+    </>
+  )
+}
+
 function InviteContent(): React.ReactElement {
   const { t } = useI18n('skeleton')
   const router = useRouter()
@@ -168,8 +188,7 @@ function InviteContent(): React.ReactElement {
           </CardHeader>
           <CardContent className="space-y-4">
             <div className="rounded-lg bg-gray-50 p-4 text-center">
-              <p className="text-sm text-gray-600">{t('tenantInvite.invitedBy')}</p>
-              <p className="font-medium">{invitation.invitedBy.fullName || invitation.invitedBy.email}</p>
+              <InviterDetails invitedBy={invitation.invitedBy} />
               <p className="mt-2 text-sm text-gray-600">{t('tenantInvite.role')}</p>
               <p className="font-medium capitalize">{invitation.role}</p>
             </div>
@@ -248,8 +267,7 @@ function InviteContent(): React.ReactElement {
         </CardHeader>
         <CardContent className="space-y-4">
           <div className="rounded-lg bg-gray-50 p-4 text-center">
-            <p className="text-sm text-gray-600">{t('tenantInvite.invitedBy')}</p>
-            <p className="font-medium">{invitation?.invitedBy.fullName || invitation?.invitedBy.email}</p>
+            <InviterDetails invitedBy={invitation?.invitedBy} />
             <p className="mt-2 text-sm text-gray-600">{t('tenantInvite.role')}</p>
             <p className="font-medium capitalize">{invitation?.role}</p>
           </div>

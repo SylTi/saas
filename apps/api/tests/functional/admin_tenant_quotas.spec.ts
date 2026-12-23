@@ -104,6 +104,29 @@ test.group('Admin Tenant Quotas API', (group) => {
     })
   })
 
+  test('quota limits must be whole numbers', async ({ assert }) => {
+    const id = uniqueId()
+    const admin = await createUser(`admin-${id}@example.com`, 'admin')
+    const owner = await createUser(`owner-${id}@example.com`, 'user')
+    const tenant = await createTenantForOwner(owner)
+    const cookies = await loginAndGetCookie(admin.email, 'password123')
+
+    for (const field of [
+      'maxMembers',
+      'maxPendingInvitations',
+      'maxAuthTokensPerTenant',
+      'maxAuthTokensPerUser',
+    ]) {
+      const response = await request(BASE_URL)
+        .put(`/api/v1/admin/tenants/${tenant.id}/quotas`)
+        .set('Cookie', cookies)
+        .set('Accept', 'application/json')
+        .send({ [field]: 1.5 })
+        .expect(422)
+      assert.equal(response.body.errors[0].field, field)
+    }
+  })
+
   test('non-admin cannot get or update tenant quotas', async () => {
     const id = uniqueId()
     const user = await createUser(`user-${id}@example.com`, 'user')

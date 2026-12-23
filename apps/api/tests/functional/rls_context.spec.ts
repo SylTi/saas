@@ -987,9 +987,9 @@ test.group('Invitation RLS', (group) => {
       .send({ email: inviteeEmail, role: 'member' })
       .expect(201)
 
-    // Extract token from invitationLink (format: {frontendUrl}/invitations/{token})
+    // Extract token from invitationLink (format: {frontendUrl}/tenant/invite?token={token})
     const invitationLink = inviteResponse.body.data.invitationLink
-    const invitationToken = invitationLink.split('/invitations/')[1]
+    const invitationToken = new URL(invitationLink).searchParams.get('token')
 
     // Invitee should be able to accept (uses authContext, no tenant context)
     const acceptResponse = await request(BASE_URL)
@@ -1022,9 +1022,9 @@ test.group('Invitation RLS', (group) => {
       .send({ email: inviteeEmail, role: 'member' })
       .expect(201)
 
-    // Extract token from invitationLink (format: {frontendUrl}/invitations/{token})
+    // Extract token from invitationLink (format: {frontendUrl}/tenant/invite?token={token})
     const invitationLink = inviteResponse.body.data.invitationLink
-    const invitationToken = invitationLink.split('/invitations/')[1]
+    const invitationToken = new URL(invitationLink).searchParams.get('token')
 
     // Invitee should be able to decline
     const declineResponse = await request(BASE_URL)
@@ -1061,9 +1061,9 @@ test.group('Invitation RLS', (group) => {
       .send({ email: userAEmail, role: 'member' })
       .expect(201)
 
-    // Extract token from invitationLink (format: {frontendUrl}/invitations/{token})
+    // Extract token from invitationLink (format: {frontendUrl}/tenant/invite?token={token})
     const invitationLink = inviteResponse.body.data.invitationLink
-    const invitationToken = invitationLink.split('/invitations/')[1]
+    const invitationToken = new URL(invitationLink).searchParams.get('token')
 
     // User B tries to accept - should get forbidden (email mismatch)
     const acceptResponse = await request(BASE_URL)

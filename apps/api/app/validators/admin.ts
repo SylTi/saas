@@ -37,10 +37,10 @@ export const updateTenantTierValidator = vine.compile(
  */
 export const updateTenantQuotasValidator = vine.compile(
   vine.object({
-    maxMembers: vine.number().min(1).nullable().optional(),
-    maxPendingInvitations: vine.number().min(1).nullable().optional(),
-    maxAuthTokensPerTenant: vine.number().min(1).nullable().optional(),
-    maxAuthTokensPerUser: vine.number().min(1).nullable().optional(),
+    maxMembers: vine.number().withoutDecimals().min(1).nullable().optional(),
+    maxPendingInvitations: vine.number().withoutDecimals().min(1).nullable().optional(),
+    maxAuthTokensPerTenant: vine.number().withoutDecimals().min(1).nullable().optional(),
+    maxAuthTokensPerUser: vine.number().withoutDecimals().min(1).nullable().optional(),
   })
 )
 

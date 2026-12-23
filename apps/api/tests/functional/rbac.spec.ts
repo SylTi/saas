@@ -163,6 +163,26 @@ test.group('RBAC - Role Permission Verification', (group) => {
     assert.exists(existingTenant)
   })
 
+  test('owner cannot change the limits of their own tenant', async ({ assert }) => {
+    const { tenant } = await createTenantWithMembers({ ownerEmail: 'owner@example.com' })
+    tenant.maxMembers = 3
+    await tenant.save()
+
+    const cookies = await loginAndGetCookie('owner@example.com', 'password123')
+
+    for (const maxMembers of [100000, null]) {
+      await request(BASE_URL)
+        .put(`/api/v1/tenants/${tenant.id}/quotas`)
+        .set('Cookie', cookies)
+        .send({ maxMembers, maxAuthTokensPerTenant: 100000 })
+        .expect(403)
+    }
+
+    const unchanged = await Tenant.findOrFail(tenant.id)
+    assert.equal(unchanged.maxMembers, 3)
+    assert.deepEqual(unchanged.quotaOverrides, {})
+  })
+
   test('member cannot update tenant - returns RbacDenied', async ({ assert }) => {
     const { tenant } = await createTenantWithMembers({
       ownerEmail: 'owner@example.com',
@@ -201,13 +221,12 @@ test.group('RBAC - Member Management Permissions', (group) => {
     await truncateAllTables()
   })
 
-  test('owner can add members', async ({ assert }) => {
+  test('owner cannot add a member without an invitation', async ({ assert }) => {
     const { tenant } = await createTenantWithMembers({
       ownerEmail: 'owner@example.com',
     })
 
-    // Create a user to be added
-    await User.create({
+    const target = await User.create({
       email: 'newmember@example.com',
       password: 'password123',
       role: 'user',
@@ -221,19 +240,29 @@ test.group('RBAC - Member Management Permissions', (group) => {
       .post(`/api/v1/tenants/${tenant.id}/members`)
       .set('Cookie', cookies)
       .send({ email: 'newmember@example.com', role: 'member' })
-      .expect(201)
+      .expect(410)
 
-    assert.equal(response.body.data.email, 'newmember@example.com')
+    assert.equal(response.body.error, 'InvitationRequired')
+    await target.refresh()
+    assert.isNull(target.currentTenantId)
+    assert.isNull(await TenantMembership.findBy('userId', target.id))
+
+    // An unregistered address gets the same answer
+    const unknown = await request(BASE_URL)
+      .post(`/api/v1/tenants/${tenant.id}/members`)
+      .set('Cookie', cookies)
+      .send({ email: 'nobody@example.com', role: 'member' })
+      .expect(410)
+    assert.deepEqual(unknown.body, response.body)
   })
 
-  test('admin can add members', async ({ assert }) => {
+  test('admin cannot add a member without an invitation', async ({ assert }) => {
     const { tenant } = await createTenantWithMembers({
       ownerEmail: 'owner@example.com',
       members: [{ email: 'admin@example.com', role: 'admin' }],
     })
 
-    // Create a user to be added
-    await User.create({
+    const target = await User.create({
       email: 'newmember@example.com',
       password: 'password123',
       role: 'user',
@@ -247,9 +276,20 @@ test.group('RBAC - Member Management Permissions', (group) => {
       .post(`/api/v1/tenants/${tenant.id}/members`)
       .set('Cookie', cookies)
       .send({ email: 'newmember@example.com', role: 'member' })
-      .expect(201)
+      .expect(410)
 
-    assert.equal(response.body.data.email, 'newmember@example.com')
+    assert.equal(response.body.error, 'InvitationRequired')
+    await target.refresh()
+    assert.isNull(target.currentTenantId)
+    assert.isNull(await TenantMembership.findBy('userId', target.id))
+
+    // An unregistered address gets the same answer
+    const unknown = await request(BASE_URL)
+      .post(`/api/v1/tenants/${tenant.id}/members`)
+      .set('Cookie', cookies)
+      .send({ email: 'nobody@example.com', role: 'member' })
+      .expect(410)
+    assert.deepEqual(unknown.body, response.body)
   })
 
   test('member cannot add members - returns RbacDenied', async ({ assert }) => {
@@ -473,14 +513,6 @@ test.group('RBAC - Role Hierarchy', (group) => {
       ownerEmail: 'owner@example.com',
     })
 
-    await User.create({
-      email: 'newmember@example.com',
-      password: 'password123',
-      role: 'user',
-      emailVerified: true,
-      mfaEnabled: false,
-    })
-
     const cookies = await loginAndGetCookie('owner@example.com', 'password123')
 
     // Owner can do everything admin can
@@ -491,10 +523,9 @@ test.group('RBAC - Role Hierarchy', (group) => {
       .expect(200)
 
     await request(BASE_URL)
-      .post(`/api/v1/tenants/${tenant.id}/members`)
+      .get(`/api/v1/tenants/${tenant.id}/invitations`)
       .set('Cookie', cookies)
-      .send({ email: 'newmember@example.com', role: 'member' })
-      .expect(201)
+      .expect(200)
   })
 
   test('admin has all permissions member has', async ({ assert }) => {

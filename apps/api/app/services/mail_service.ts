@@ -1,6 +1,7 @@
 import { Resend } from 'resend'
 import logger from '@adonisjs/core/services/logger'
 import env from '#start/env'
+import { buildInvitationUrl } from '#utils/invitation_url'
 
 /**
  * Escape HTML special characters to prevent HTML injection in emails.
@@ -216,7 +217,7 @@ If you didn't request a password reset, you can safely ignore this email - your 
     role: string,
     expiresAt: Date
   ): Promise<SendResult> {
-    const inviteUrl = `${this.frontendUrl}/tenant/invite?token=${token}`
+    const inviteUrl = buildInvitationUrl(this.frontendUrl, token)
     const expiryDate = expiresAt.toLocaleDateString('en-US', {
       weekday: 'long',
       year: 'numeric',
