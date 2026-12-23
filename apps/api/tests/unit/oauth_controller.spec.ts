@@ -1,16 +1,26 @@
 import { test } from '@japa/runner'
 import sinon from 'sinon'
 import OAuthController from '#controllers/oauth_controller'
+import User from '#models/user'
+import OAuthAccount from '#models/oauth_account'
+import { auditEventEmitter } from '#services/audit_event_emitter'
+import { signInPolicy, SignInPolicyUnavailableError } from '#services/sign_in_policy'
 
 function createRedirectContext(options?: { provider?: string; callbackUrl?: string }) {
-  const redirectUrlStub = sinon
-    .stub()
-    .resolves('https://accounts.google.com/o/oauth2/auth?state=test-state')
+  const providerUrl = 'https://accounts.google.com/o/oauth2/auth?state=test-state'
+  const response = {
+    redirect: sinon.stub().returnsThis(),
+    badRequest: sinon.stub().returnsThis(),
+    getHeader: sinon.stub().withArgs('location').returns(providerUrl),
+  }
 
   return {
     ally: {
       use: sinon.stub().returns({
-        redirectUrl: redirectUrlStub,
+        // The driver sends the redirect itself, after adding the state
+        redirect: async () => {
+          response.redirect(providerUrl)
+        },
       }),
     },
     params: {
@@ -28,11 +38,69 @@ function createRedirectContext(options?: { provider?: string; callbackUrl?: stri
       get: sinon.stub().returns({}),
       put: sinon.stub(),
     },
-    response: {
-      redirect: sinon.stub().returnsThis(),
-      badRequest: sinon.stub().returnsThis(),
-    },
+    response,
   }
+}
+
+const providerUser = {
+  id: 'provider-id',
+  email: 'user@example.com',
+  emailVerificationState: 'verified',
+  name: 'User',
+  avatarUrl: null,
+  token: { token: 'access-token' },
+}
+
+function createCallbackContext(options?: {
+  session?: Record<string, unknown>
+  signedInUser?: User
+  oauthUser?: Record<string, unknown>
+}) {
+  const sessionData: Record<string, unknown> = { ...options?.session }
+  const guard = {
+    user: options?.signedInUser,
+    check: sinon.stub().resolves(options?.signedInUser !== undefined),
+    login: sinon.stub().resolves(),
+    logout: sinon.stub().resolves(),
+  }
+
+  return {
+    ally: {
+      use: sinon.stub().returns({
+        stateMisMatch: () => false,
+        accessDenied: () => false,
+        hasError: () => false,
+        user: async () => ({ ...providerUser, ...options?.oauthUser }),
+      }),
+    },
+    auth: { use: () => guard },
+    guard,
+    params: { provider: 'google' },
+    request: {
+      input: (key: string) => (key === 'state' ? 'test-state' : undefined),
+      ip: () => '127.0.0.1',
+      header: () => undefined,
+    },
+    sessionData,
+    session: {
+      get: (key: string) => sessionData[key],
+      put: (key: string, value: unknown) => {
+        sessionData[key] = value
+      },
+      forget: (key: string) => {
+        delete sessionData[key]
+      },
+    },
+    response: { redirect: sinon.stub(), clearCookie: sinon.stub() },
+  }
+}
+
+function createUser(mfaEnabled: boolean): User {
+  const user = new User()
+  user.id = 7
+  user.mfaEnabled = mfaEnabled
+  user.sessionVersion = 2
+  return user
 }
 
 test.group('OAuthController', () => {
@@ -95,5 +163,133 @@ test.group('OAuthController', () => {
     const [, callbacks] = ctx.session.put.firstCall.args as [string, Record<string, string>]
     assert.isAtMost(Object.keys(callbacks).length, 3)
     assert.equal(callbacks['test-state'], '/apps/notes')
+  })
+})
+
+test.group('OAuthController callback', (group) => {
+  const sandbox = sinon.createSandbox()
+  let controller: OAuthController
+  let complete: sinon.SinonStub
+
+  group.each.setup(() => {
+    controller = new OAuthController()
+    complete = sandbox.stub(controller['signIn'], 'complete').resolves()
+  })
+  group.each.teardown(() => sandbox.restore())
+
+  function stubSignedInUser(user: User): sinon.SinonStub {
+    const stub: sinon.SinonStub = sandbox.stub(controller, 'findOrCreateUser' as never)
+    return stub.resolves({ user, isNewUser: false })
+  }
+
+  function redirectedTo(ctx: ReturnType<typeof createCallbackContext>): URL {
+    return new URL(ctx.response.redirect.firstCall.args[0] as string)
+  }
+
+  test('signs in a user without a second factor', async ({ assert }) => {
+    const user = createUser(false)
+    stubSignedInUser(user)
+    const ctx = createCallbackContext()
+
+    await controller.callback(ctx as never)
+
+    assert.isTrue(complete.calledOnceWithExactly(ctx, user, 'google', false))
+    assert.equal(redirectedTo(ctx).searchParams.get('success'), 'true')
+  })
+
+  test('opens no session before the second factor is verified', async ({ assert }) => {
+    stubSignedInUser(createUser(true))
+    const ctx = createCallbackContext({
+      session: { oauth_callbacks: { 'test-state': '/apps/notes' } },
+    })
+
+    await controller.callback(ctx as never)
+
+    assert.isFalse(complete.called)
+    assert.isFalse(ctx.guard.login.called)
+    assert.isTrue(ctx.guard.logout.calledOnce)
+    assert.deepInclude(ctx.sessionData.pending_mfa as object, {
+      userId: 7,
+      sessionVersion: 2,
+      method: 'google',
+    })
+    const url = redirectedTo(ctx)
+    assert.equal(url.pathname, '/login')
+    assert.equal(url.searchParams.get('mfaRequired'), 'true')
+    assert.equal(url.searchParams.get('callbackUrl'), '/apps/notes')
+  })
+
+  test('does not sign in when the policy denies it', async ({ assert }) => {
+    stubSignedInUser(createUser(false))
+    sandbox.stub(signInPolicy, 'check').resolves({ error: 'Denied', message: 'No' })
+    const ctx = createCallbackContext()
+
+    await controller.callback(ctx as never)
+
+    assert.isFalse(complete.called)
+    assert.equal(redirectedTo(ctx).searchParams.get('error'), 'sign_in_denied')
+  })
+
+  test('refuses with a server error when the policy cannot answer', async ({ assert }) => {
+    stubSignedInUser(createUser(false))
+    sandbox.stub(signInPolicy, 'check').rejects(new SignInPolicyUnavailableError())
+    const ctx = createCallbackContext()
+
+    const error = await controller.callback(ctx as never).catch((reason: unknown) => reason)
+
+    assert.instanceOf(error, SignInPolicyUnavailableError)
+    assert.isFalse(complete.called)
+  })
+
+  test('link stores the state for the signed-in user', async ({ assert }) => {
+    sandbox.stub(OAuthAccount, 'query').returns({
+      where: () => ({ where: () => ({ first: async () => null }) }),
+    } as never)
+    const ctx = { ...createRedirectContext(), auth: { user: createUser(false) } }
+
+    await controller.link(ctx as never)
+
+    assert.isTrue(ctx.session.put.calledOnceWithExactly('oauth_links', { 'test-state': 7 }))
+  })
+
+  test('links the provider account to the current user instead of signing in', async ({
+    assert,
+  }) => {
+    const findOrCreateUser = stubSignedInUser(createUser(false))
+    sandbox.stub(OAuthAccount, 'query').returns({
+      where: () => ({ where: () => ({ first: async () => null }) }),
+    } as never)
+    const create = sandbox.stub(OAuthAccount, 'create').resolves(new OAuthAccount())
+    const audit = sandbox.stub(auditEventEmitter, 'emit')
+    const ctx = createCallbackContext({
+      session: { oauth_links: { 'test-state': 7 } },
+      signedInUser: createUser(false),
+    })
+
+    await controller.callback(ctx as never)
+
+    assert.deepInclude(create.firstCall.args[0], { userId: 7, providerUserId: 'provider-id' })
+    assert.isTrue(
+      audit.calledOnceWith(
+        sinon.match({ type: 'auth.provider.link', actor: { type: 'user', id: 7 } })
+      )
+    )
+    assert.isFalse(findOrCreateUser.called)
+    assert.isFalse(complete.called)
+    assert.deepEqual(ctx.sessionData.oauth_links, {})
+    assert.equal(redirectedTo(ctx).pathname, '/profile/settings')
+  })
+
+  test('a link flow never signs in when its user is signed out', async ({ assert }) => {
+    const findOrCreateUser = stubSignedInUser(createUser(false))
+    const create = sandbox.stub(OAuthAccount, 'create')
+    const ctx = createCallbackContext({ session: { oauth_links: { 'test-state': 7 } } })
+
+    await controller.callback(ctx as never)
+
+    assert.isFalse(create.called)
+    assert.isFalse(findOrCreateUser.called)
+    assert.isFalse(complete.called)
+    assert.equal(redirectedTo(ctx).searchParams.get('error'), 'session_expired')
   })
 })

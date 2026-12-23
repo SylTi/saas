@@ -1,11 +1,18 @@
 import { DateTime } from 'luxon'
+import { errors } from '@adonisjs/auth'
 import hash from '@adonisjs/core/services/hash'
+import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
 import User from '#models/user'
 import PasswordResetToken from '#models/password_reset_token'
 import EmailVerificationToken from '#models/email_verification_token'
 import LoginHistory from '#models/login_history'
 import type { LoginMethod } from '#models/login_history'
+import AuthToken from '#models/auth_token'
+import OAuthAccount from '#models/oauth_account'
+import TenantMembership from '#models/tenant_membership'
 import { systemOps } from '#services/system_operation_service'
+import { canonicalizeEmail, getEmailLookupCandidates } from '#utils/email'
+import { setRlsContext, setSystemRlsContext } from '#utils/rls_context'
 
 interface RegisterData {
   email: string
@@ -26,33 +33,90 @@ interface RegisterResult {
 export default class AuthService {
   /**
    * Register a new user
+   *
+   * Runs in the caller's transaction so that a failure in the rest of the sign-up
+   * does not leave an account without a workspace.
    */
-  async register(data: RegisterData): Promise<RegisterResult> {
-    const user = await User.create({
-      email: data.email,
-      password: data.password,
-      fullName: data.fullName || null,
-      role: 'user',
-      emailVerified: false,
-      mfaEnabled: false,
-    })
+  async register(data: RegisterData, trx: TransactionClientContract): Promise<RegisterResult> {
+    const user = await User.create(
+      {
+        email: await canonicalizeEmail(data.email),
+        password: data.password,
+        fullName: data.fullName || null,
+        role: 'user',
+        emailVerified: false,
+        mfaEnabled: false,
+      },
+      { client: trx }
+    )
 
     // Create email verification token
-    const verificationToken = await this.createEmailVerificationToken(user)
+    const verificationToken = await this.createEmailVerificationToken(user, trx)
 
     return { user, verificationToken }
   }
 
   /**
    * Attempt to login a user with email and password
+   *
+   * An unknown email and an account without a password both cost one hash, like a
+   * wrong password, so the response time does not reveal which one it was.
    */
   async login(email: string, password: string): Promise<LoginResult> {
-    const user = await User.verifyCredentials(email, password)
+    const user = await this.findByEmail(email)
+
+    if (!user?.password) {
+      await this.hashDecoyPassword(password)
+      throw new errors.E_INVALID_CREDENTIALS('Invalid user credentials')
+    }
+    if (!(await user.verifyPassword(password))) {
+      throw new errors.E_INVALID_CREDENTIALS('Invalid user credentials')
+    }
 
     return {
       user,
       requiresMfa: user.mfaEnabled,
     }
+  }
+
+  /**
+   * Spend the time of a password hash without using the result
+   */
+  async hashDecoyPassword(password: string): Promise<void> {
+    await hash.use('scrypt').make(password)
+  }
+
+  /**
+   * Hand an account whose email was never verified over to the person who just
+   * proved to own that email.
+   *
+   * Anyone could have created the account, so nothing its creator set up may keep
+   * working: password, second factor, sessions, linked providers and tokens.
+   *
+   * @param trx - Transaction with system RLS context
+   */
+  async claimUnverifiedAccount(user: User, trx: TransactionClientContract): Promise<void> {
+    user.password = null
+    user.clearMfa()
+    user.emailVerified = true
+    user.emailVerifiedAt = DateTime.now()
+    user.revokeSessions()
+    await user.useTransaction(trx).save()
+
+    await OAuthAccount.query({ client: trx }).where('user_id', user.id).delete()
+    await PasswordResetToken.query({ client: trx }).where('user_id', user.id).delete()
+    await EmailVerificationToken.query({ client: trx }).where('user_id', user.id).delete()
+
+    // auth_tokens rows are only visible within their own tenant
+    const memberships = await TenantMembership.query({ client: trx }).where('user_id', user.id)
+    for (const { tenantId } of memberships) {
+      await setRlsContext(trx, tenantId, user.id)
+      await AuthToken.query({ client: trx })
+        .where('tenant_id', tenantId)
+        .where('user_id', user.id)
+        .delete()
+    }
+    await setSystemRlsContext(trx)
   }
 
   /**
@@ -122,12 +186,13 @@ export default class AuthService {
 
   /**
    * Reset user password using token
+   * Returns the user, or null when the token is invalid
    */
-  async resetPassword(token: string, newPassword: string): Promise<boolean> {
+  async resetPassword(token: string, newPassword: string): Promise<User | null> {
     const user = await this.verifyPasswordResetToken(token)
 
     if (!user) {
-      return false
+      return null
     }
 
     user.password = newPassword
@@ -136,25 +201,28 @@ export default class AuthService {
     // Delete the used token (hash it for lookup)
     await PasswordResetToken.deleteByPlainToken(token)
 
-    return true
+    return user
   }
 
   /**
    * Create an email verification token
    * Returns the plaintext token to send via email (hash is stored in DB)
    */
-  async createEmailVerificationToken(user: User): Promise<string> {
+  async createEmailVerificationToken(user: User, trx?: TransactionClientContract): Promise<string> {
     // Delete any existing tokens for this user
-    await EmailVerificationToken.query().where('user_id', user.id).delete()
+    await EmailVerificationToken.query({ client: trx }).where('user_id', user.id).delete()
 
     const { plainToken, hashedToken } = EmailVerificationToken.generateToken()
     const expiresAt = DateTime.now().plus({ hours: 24 })
 
-    await EmailVerificationToken.create({
-      userId: user.id,
-      token: hashedToken,
-      expiresAt,
-    })
+    await EmailVerificationToken.create(
+      {
+        userId: user.id,
+        token: hashedToken,
+        expiresAt,
+      },
+      { client: trx }
+    )
 
     return plainToken
   }
@@ -162,12 +230,13 @@ export default class AuthService {
   /**
    * Verify email using token
    * Accepts the plaintext token, hashes it internally for lookup
+   * Returns the user, or null when the token is invalid
    */
-  async verifyEmail(token: string): Promise<boolean> {
+  async verifyEmail(token: string): Promise<User | null> {
     const verificationToken = await EmailVerificationToken.findByPlainToken(token)
 
     if (!verificationToken || verificationToken.isExpired()) {
-      return false
+      return null
     }
 
     const user = verificationToken.user
@@ -178,7 +247,7 @@ export default class AuthService {
     // Delete the used token (hash it for lookup)
     await EmailVerificationToken.deleteByPlainToken(token)
 
-    return true
+    return user
   }
 
   /**
@@ -200,10 +269,15 @@ export default class AuthService {
   }
 
   /**
-   * Find user by email
+   * Find user by email, whatever form the address was stored in
    */
   async findByEmail(email: string): Promise<User | null> {
-    return User.findBy('email', email)
+    const candidates = await getEmailLookupCandidates(email)
+    const users = await User.query().whereIn('email', candidates)
+    const [bestMatch] = users.sort(
+      (a, b) => candidates.indexOf(a.email) - candidates.indexOf(b.email)
+    )
+    return bestMatch ?? null
   }
 
   /**

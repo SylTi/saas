@@ -1,22 +1,42 @@
 import type { HttpContext } from '@adonisjs/core/http'
 import logger from '@adonisjs/core/services/logger'
 import { DateTime } from 'luxon'
+import type { ModelAttributes } from '@adonisjs/lucid/types/model'
 import env from '#start/env'
 import User from '#models/user'
 import OAuthAccount from '#models/oauth_account'
 import Tenant from '#models/tenant'
 import TenantMembership from '#models/tenant_membership'
 import AuthService from '#services/auth_service'
-import CookieSigningService from '#services/cookie_signing_service'
+import SignInService from '#services/sign_in_service'
+import { signInPolicy, SignInPolicyUnavailableError } from '#services/sign_in_policy'
+import { AuditContext } from '#services/audit_context'
+import { AUDIT_EVENT_TYPES, type AuditEventType } from '#constants/audit_events'
 import { USER_ROLES, TENANT_ROLES } from '#constants/roles'
 import { systemOps } from '#services/system_operation_service'
+import { canonicalizeEmail } from '#utils/email'
 import { hookRegistry } from '@saas/plugins-core'
 
 // Supported providers (must match ally config)
 type SupportedProvider = 'google' | 'github'
 
+type OAuthDriver = ReturnType<HttpContext['ally']['use']>
+
+interface ProviderUser {
+  id: string
+  email: string | null
+  emailVerificationState: 'verified' | 'unverified' | 'unsupported'
+  name: string | null
+  avatarUrl: string | null
+  token: { token: string; refreshToken?: string | null; expiresAt?: Date | null }
+}
+
 // Session key for storing callback URLs keyed by OAuth state
 const OAUTH_CALLBACKS_KEY = 'oauth_callbacks'
+
+// Session key for the flows started by link(), keyed by OAuth state.
+// Providers only know one callback URL, so sign-in and link flows both return to it.
+const OAUTH_LINKS_KEY = 'oauth_links'
 
 // Maximum number of pending OAuth flows to prevent session bloat
 // (session store is cookie-based, so total size must stay small).
@@ -31,7 +51,7 @@ function hasControlCharacter(value: string): boolean {
 
 export default class OAuthController {
   private authService = new AuthService()
-  private cookieSigning = new CookieSigningService()
+  private signIn = new SignInService()
   private frontendUrl = env.get('FRONTEND_URL')
 
   /**
@@ -42,15 +62,16 @@ export default class OAuthController {
    * Uses OAuth state parameter as key to support concurrent flows (multiple tabs/windows).
    *
    * Flow:
-   * 1. Generate OAuth redirect URL (includes unique state parameter)
-   * 2. Extract state from redirect URL
+   * 1. Redirect to the provider with a unique state parameter
+   * 2. Extract state from the redirect URL
    * 3. Store callbackUrl in session keyed by state
    * 4. On callback, state from query params looks up the correct callbackUrl
    *
    * This works because OAuth state is unique per flow and survives the redirect
    * through the OAuth provider - no cookies needed for flow identification.
    */
-  async redirect({ ally, params, response, request, session }: HttpContext): Promise<void> {
+  async redirect(ctx: HttpContext): Promise<void> {
+    const { params, response, request, session } = ctx
     const provider = params.provider
 
     if (!this.isValidProvider(provider)) {
@@ -61,11 +82,7 @@ export default class OAuthController {
       return
     }
 
-    // Generate OAuth redirect URL - this creates a unique state parameter
-    const oauthRedirectUrl = await ally.use(provider).redirectUrl()
-
-    // Extract state from the redirect URL - this is our unique flow identifier
-    const state = this.extractStateFromUrl(oauthRedirectUrl)
+    const state = await this.redirectToProvider(ctx, provider)
 
     if (state) {
       const callbackUrl = request.input('callbackUrl')
@@ -85,7 +102,7 @@ export default class OAuthController {
           const callbacks = (session.get(OAUTH_CALLBACKS_KEY) as Record<string, string>) || {}
 
           // Limit entries to prevent session bloat from abandoned flows
-          this.limitCallbackEntries(callbacks)
+          this.limitPendingFlows(callbacks)
 
           // Store callback URL keyed by OAuth state
           callbacks[state] = callbackUrl
@@ -93,8 +110,20 @@ export default class OAuthController {
         }
       }
     }
+  }
 
-    response.redirect(oauthRedirectUrl)
+  /**
+   * Redirect to the provider and return the state identifying this flow.
+   *
+   * Uses the driver's `redirect` because `redirectUrl` only builds a URL: it neither
+   * adds the state parameter nor sets the cookie the callback checks it against.
+   */
+  private async redirectToProvider(
+    { ally, response }: HttpContext,
+    provider: SupportedProvider
+  ): Promise<string | null> {
+    await ally.use(provider).redirect()
+    return this.extractStateFromUrl(String(response.getHeader('location')))
   }
 
   /**
@@ -110,16 +139,16 @@ export default class OAuthController {
   }
 
   /**
-   * Limit callback entries to prevent session bloat from abandoned OAuth flows.
+   * Limit pending entries to prevent session bloat from abandoned OAuth flows.
    * Removes oldest entries (FIFO) when limit is exceeded.
    */
-  private limitCallbackEntries(callbacks: Record<string, string>): void {
-    const keys = Object.keys(callbacks)
+  private limitPendingFlows(flows: Record<string, unknown>): void {
+    const keys = Object.keys(flows)
     if (keys.length >= MAX_PENDING_OAUTH_FLOWS) {
       // Remove oldest entries (first in object iteration order)
       const toRemove = keys.slice(0, keys.length - MAX_PENDING_OAUTH_FLOWS + 1)
       for (const key of toRemove) {
-        delete callbacks[key]
+        delete flows[key]
       }
     }
   }
@@ -177,36 +206,38 @@ export default class OAuthController {
    * The callbackUrl mapping by state ensures that when a flow succeeds, it gets
    * the correct callback URL for that specific flow.
    */
-  async callback({ ally, params, auth, response, request, session }: HttpContext): Promise<void> {
+  async callback(ctx: HttpContext): Promise<void> {
+    const { ally, params, response, request, session } = ctx
     const provider = params.provider
 
     // Get OAuth state from query params
     const state = request.input('state') as string | null
 
     if (!this.isValidProvider(provider)) {
-      return this.redirectWithError(response, 'Invalid OAuth provider')
+      return this.redirectToLoginWithError(response, 'invalid_provider')
     }
 
     const oauth = ally.use(provider)
 
     // Check for errors - don't consume callbackUrl yet so retry can preserve it
-    if (oauth.accessDenied()) {
-      return this.redirectWithError(response, 'Access was denied')
-    }
-
     if (oauth.stateMisMatch()) {
       // This happens when: (1) session expired, (2) user started OAuth in another tab
       // for the same provider (overwrites state cookie), or (3) potential CSRF attack.
-      // Guide user to retry from a single tab.
       // Note: callbackUrl is preserved in session for retry attempts
-      return this.redirectWithError(
-        response,
-        'Session expired or interrupted. Please close other login tabs and try again.'
-      )
+      return this.redirectToLoginWithError(response, 'session_expired')
+    }
+
+    const linkUserId = this.consumeLinkFlow(state, session)
+    if (linkUserId !== undefined) {
+      return this.finishLinkFlow(ctx, provider, oauth, linkUserId)
+    }
+
+    if (oauth.accessDenied()) {
+      return this.redirectToLoginWithError(response, 'access_denied')
     }
 
     if (oauth.hasError()) {
-      return this.redirectWithError(response, oauth.getError() || 'Authentication failed')
+      return this.redirectToLoginWithError(response, 'authentication_failed')
     }
 
     // Retrieve callbackUrl (but don't consume yet - wait for oauth.user() to succeed)
@@ -219,70 +250,109 @@ export default class OAuthController {
       // OAuth flow fully succeeded - now safe to consume the callbackUrl
       this.consumeCallbackUrl(state, session)
 
-      // Record login attempt
-      await this.authService.recordLoginAttempt(
-        user.id,
-        provider,
-        true,
-        request.ip(),
-        request.header('user-agent')
-      )
-
-      // Login the user
-      await auth.use('web').login(user)
-
-      // Set signed user info cookie for frontend middleware optimization
-      // This avoids API calls on every admin route request
-      // Uses JWT (jose) - only contains role, no PII
-      const signedUserInfo = await this.cookieSigning.sign({ role: user.role })
-      response.cookie('user-info', signedUserInfo, {
-        httpOnly: false, // Must be readable by Next.js middleware (server-side)
-        secure: process.env.NODE_ENV === 'production',
-        sameSite: 'lax', // Match session cookie setting for OAuth compatibility
-        maxAge: 2 * 60 * 60, // 2 hours, matches session age
-        path: '/',
-        // In dev, set domain to localhost for cross-port cookie sharing (Next.js on 3000, API on 3333)
-        ...(process.env.NODE_ENV === 'production' ? {} : { domain: 'localhost' }),
-      })
-
-      // Emit plugin hooks
-      hookRegistry
-        .doAction('auth:logged_in', {
-          userId: user.id,
-          method: provider,
-          tenantId: user.currentTenantId,
-        })
-        .catch(() => {})
-
       if (isNewUser) {
-        hookRegistry
-          .doAction('auth:registered', {
-            userId: user.id,
-            email: user.email,
-            tenantId: user.currentTenantId,
-          })
-          .catch(() => {})
+        this.reportRegistration(ctx, user)
       }
+
+      if (await signInPolicy.check({ user, method: provider })) {
+        return this.redirectToLoginWithError(response, 'sign_in_denied')
+      }
+
+      if (user.mfaEnabled) {
+        await this.signIn.startMfaChallenge(ctx, user, provider)
+        return this.redirectToFrontend(response, '/login', { mfaRequired: 'true', callbackUrl })
+      }
+
+      await this.signIn.complete(ctx, user, provider, false)
 
       // Redirect to frontend with success (callbackUrl already retrieved at start of method)
-      const redirectUrl = new URL('/auth/callback', this.frontendUrl)
-      redirectUrl.searchParams.set('success', 'true')
-      redirectUrl.searchParams.set('isNewUser', isNewUser.toString())
-      if (callbackUrl) {
-        redirectUrl.searchParams.set('callbackUrl', callbackUrl)
-      }
-      response.redirect(redirectUrl.toString())
+      this.redirectToFrontend(response, '/auth/callback', {
+        success: 'true',
+        isNewUser: isNewUser.toString(),
+        callbackUrl,
+      })
     } catch (error) {
+      if (error instanceof SignInPolicyUnavailableError) {
+        throw error
+      }
       logger.error({ err: error }, 'OAuth callback error')
-      return this.redirectWithError(response, 'Authentication failed')
+      return this.redirectToLoginWithError(response, 'authentication_failed')
     }
+  }
+
+  /**
+   * Emit the audit event and plugin hook of a first sign-in
+   */
+  private reportRegistration(ctx: HttpContext, user: User): void {
+    const audit = new AuditContext(ctx)
+    audit.emitWithActor(AUDIT_EVENT_TYPES.AUTH_REGISTER, audit.createUserActor(user.id), {
+      type: 'user',
+      id: user.id,
+    })
+    hookRegistry
+      .doAction('auth:registered', {
+        userId: user.id,
+        email: user.email,
+        tenantId: user.currentTenantId,
+      })
+      .catch(() => {})
+  }
+
+  /**
+   * Remember that a flow was started by link() for this user
+   */
+  private storeLinkFlow(state: string, userId: number, session: HttpContext['session']): void {
+    const links = (session.get(OAUTH_LINKS_KEY) as Record<string, number>) || {}
+    this.limitPendingFlows(links)
+    links[state] = userId
+    session.put(OAUTH_LINKS_KEY, links)
+  }
+
+  /**
+   * Get and remove the user who started a link flow.
+   *
+   * @returns undefined when the state belongs to a sign-in flow
+   */
+  private consumeLinkFlow(
+    state: string | null,
+    session: HttpContext['session']
+  ): number | undefined {
+    const links = (session.get(OAUTH_LINKS_KEY) as Record<string, number>) || {}
+    if (!state || !Object.hasOwn(links, state)) {
+      return undefined
+    }
+
+    const { [state]: userId, ...remaining } = links
+    session.put(OAUTH_LINKS_KEY, remaining)
+    return userId
+  }
+
+  /**
+   * Finish a flow started by link(). Never signs anyone in: when the user who
+   * started it is no longer signed in, the flow fails.
+   */
+  private async finishLinkFlow(
+    ctx: HttpContext,
+    provider: SupportedProvider,
+    oauth: OAuthDriver,
+    linkUserId: number
+  ): Promise<void> {
+    const { auth, response } = ctx
+    const isAuthenticated = await auth.use('web').check()
+    const user = auth.use('web').user
+    if (!isAuthenticated || user?.id !== linkUserId) {
+      return this.redirectToLoginWithError(response, 'session_expired')
+    }
+
+    return this.linkProviderAccount(ctx, provider, oauth, user)
   }
 
   /**
    * Link OAuth account to existing user
    * GET /api/v1/auth/oauth/:provider/link
    */
-  async link({ ally, params, auth, response }: HttpContext): Promise<void> {
+  async link(ctx: HttpContext): Promise<void> {
+    const { params, auth, response, session } = ctx
     const provider = params.provider
     const user = auth.user!
 
@@ -308,15 +378,18 @@ export default class OAuthController {
       return
     }
 
-    const redirectUrl = await ally.use(provider).redirectUrl()
-    response.redirect(redirectUrl)
+    const state = await this.redirectToProvider(ctx, provider)
+    if (state) {
+      this.storeLinkFlow(state, user.id, session)
+    }
   }
 
   /**
    * Handle OAuth link callback
    * GET /api/v1/auth/oauth/:provider/link/callback
    */
-  async linkCallback({ ally, params, auth, response }: HttpContext): Promise<void> {
+  async linkCallback(ctx: HttpContext): Promise<void> {
+    const { ally, params, auth, response } = ctx
     const provider = params.provider
     const user = auth.user!
 
@@ -324,8 +397,19 @@ export default class OAuthController {
       return this.redirectWithError(response, 'Invalid OAuth provider')
     }
 
-    const oauth = ally.use(provider)
+    return this.linkProviderAccount(ctx, provider, ally.use(provider), user)
+  }
 
+  /**
+   * Link the provider account returned by the callback to a signed-in user
+   */
+  private async linkProviderAccount(
+    ctx: HttpContext,
+    provider: SupportedProvider,
+    oauth: OAuthDriver,
+    user: User
+  ): Promise<void> {
+    const { response } = ctx
     if (oauth.accessDenied() || oauth.stateMisMatch() || oauth.hasError()) {
       return this.redirectWithError(response, 'Failed to link account')
     }
@@ -361,22 +445,37 @@ export default class OAuthController {
         tokenExpiresAt: expiresAt,
       })
 
+      this.auditProviderChange(ctx, AUDIT_EVENT_TYPES.AUTH_PROVIDER_LINK, user, provider)
+
       // Redirect to frontend with success
-      const redirectUrl = new URL('/profile/settings', this.frontendUrl)
-      redirectUrl.searchParams.set('success', 'true')
-      redirectUrl.searchParams.set('provider', provider)
-      response.redirect(redirectUrl.toString())
+      this.redirectToFrontend(response, '/profile/settings', { success: 'true', provider })
     } catch (error) {
       logger.error({ err: error }, 'OAuth link callback error')
       return this.redirectWithError(response, 'Failed to link account')
     }
   }
 
+  private auditProviderChange(
+    ctx: HttpContext,
+    type: AuditEventType,
+    user: User,
+    provider: SupportedProvider
+  ): void {
+    const audit = new AuditContext(ctx)
+    audit.emitWithActor(
+      type,
+      audit.createUserActor(user.id),
+      { type: 'user', id: user.id },
+      { provider }
+    )
+  }
+
   /**
    * Unlink OAuth account
    * DELETE /api/v1/auth/oauth/:provider/unlink
    */
-  async unlink({ params, auth, response }: HttpContext): Promise<void> {
+  async unlink(ctx: HttpContext): Promise<void> {
+    const { params, auth, response } = ctx
     const provider = params.provider
     const user = auth.user!
 
@@ -408,6 +507,7 @@ export default class OAuthController {
 
     if (accountToUnlink) {
       await accountToUnlink.delete()
+      this.auditProviderChange(ctx, AUDIT_EVENT_TYPES.AUTH_PROVIDER_UNLINK, user, provider)
     }
 
     response.ok({
@@ -436,20 +536,14 @@ export default class OAuthController {
 
   /**
    * Find or create user from OAuth data
-   * Security: Only links accounts when email is verified by the OAuth provider
+   * Security: Only a verified provider email can match an account. Without one the
+   * account is identified by the provider account alone.
    *
    * Uses system RLS context for tenant/membership creation since this is a
    * public OAuth callback without authenticated user context.
    */
   private async findOrCreateUser(
-    oauthUser: {
-      id: string
-      email: string | null
-      emailVerificationState: 'verified' | 'unverified' | 'unsupported'
-      name: string | null
-      avatarUrl: string | null
-      token: { token: string; refreshToken?: string | null; expiresAt?: Date | null }
-    },
+    oauthUser: ProviderUser,
     provider: SupportedProvider
   ): Promise<{ user: User; isNewUser: boolean }> {
     // First, check if we have an existing OAuth account (oauth_accounts has no RLS)
@@ -471,54 +565,29 @@ export default class OAuthController {
       return { user: existingOAuth.user, isNewUser: false }
     }
 
-    // Check if a user exists with this email (users table has no RLS)
-    // SECURITY: Only link to existing accounts if the OAuth provider verified the email
-    // This prevents account takeover via unverified OAuth emails (e.g., GitHub allows unverified emails)
-    const email = oauthUser.email
+    // SECURITY: an email the provider did not verify proves nothing. It must neither
+    // match an existing account nor reserve the address on a new one.
     const isEmailVerified = oauthUser.emailVerificationState === 'verified'
+    const email = isEmailVerified && oauthUser.email ? oauthUser.email : null
 
-    if (email && isEmailVerified) {
-      const existingUser = await User.findBy('email', email)
-
-      if (existingUser) {
-        // Link OAuth account to existing user (safe: email is verified by provider)
-        // oauth_accounts has no RLS
-        await OAuthAccount.create({
-          userId: existingUser.id,
-          provider,
-          providerUserId: oauthUser.id,
-          email: oauthUser.email,
-          name: oauthUser.name,
-          avatarUrl: oauthUser.avatarUrl,
-          accessToken: oauthUser.token.token,
-          refreshToken: oauthUser.token.refreshToken || null,
-          tokenExpiresAt: oauthUser.token.expiresAt
-            ? DateTime.fromJSDate(oauthUser.token.expiresAt)
-            : null,
-        })
-
-        // Update avatar if not set
-        if (!existingUser.avatarUrl && oauthUser.avatarUrl) {
-          existingUser.avatarUrl = oauthUser.avatarUrl
-          await existingUser.save()
-        }
-
-        return { user: existingUser, isNewUser: false }
-      }
+    const existingUser = email ? await this.authService.findByEmail(email) : null
+    if (existingUser) {
+      const user = await this.linkToExistingUser(existingUser.id, oauthUser, provider)
+      return { user, isNewUser: false }
     }
 
     // Create new user with personal tenant using system context
-    // SECURITY: Only mark email as verified if the OAuth provider verified it
     // Uses system context because tenants and tenant_memberships have RLS
     const newUser = await systemOps.withSystemContext(async (trx) => {
       // Create user (users table has no RLS)
       const user = await User.create(
         {
-          email: email || `${provider}_${oauthUser.id}@oauth.local`,
+          email: email ? await canonicalizeEmail(email) : `${provider}_${oauthUser.id}@oauth.local`,
           fullName: oauthUser.name,
           avatarUrl: oauthUser.avatarUrl,
           role: USER_ROLES.USER,
-          emailVerified: isEmailVerified,
+          emailVerified: email !== null,
+          emailVerifiedAt: email ? DateTime.now() : null,
           password: null, // No password for OAuth-only users
           mfaEnabled: false,
         },
@@ -553,22 +622,9 @@ export default class OAuthController {
       await user.useTransaction(trx).save()
 
       // Create OAuth account link (oauth_accounts has no RLS)
-      await OAuthAccount.create(
-        {
-          userId: user.id,
-          provider,
-          providerUserId: oauthUser.id,
-          email: oauthUser.email,
-          name: oauthUser.name,
-          avatarUrl: oauthUser.avatarUrl,
-          accessToken: oauthUser.token.token,
-          refreshToken: oauthUser.token.refreshToken || null,
-          tokenExpiresAt: oauthUser.token.expiresAt
-            ? DateTime.fromJSDate(oauthUser.token.expiresAt)
-            : null,
-        },
-        { client: trx }
-      )
+      await OAuthAccount.create(this.providerAccountRow(user.id, oauthUser, provider), {
+        client: trx,
+      })
 
       // Emit plugin hook for personal tenant creation (inside transaction closure for access to personalTenant)
       hookRegistry
@@ -585,6 +641,57 @@ export default class OAuthController {
     return { user: newUser, isNewUser: true }
   }
 
+  private providerAccountRow(
+    userId: number,
+    oauthUser: ProviderUser,
+    provider: SupportedProvider
+  ): Partial<ModelAttributes<OAuthAccount>> {
+    const { token, refreshToken, expiresAt } = oauthUser.token
+    return {
+      userId,
+      provider,
+      providerUserId: oauthUser.id,
+      email: oauthUser.email,
+      name: oauthUser.name,
+      avatarUrl: oauthUser.avatarUrl,
+      accessToken: token,
+      refreshToken: refreshToken || null,
+      tokenExpiresAt: expiresAt ? DateTime.fromJSDate(expiresAt) : null,
+    }
+  }
+
+  /**
+   * Link a provider account to the user owning its verified email
+   *
+   * When the user never verified that email, the account may have been created by
+   * someone else: it is handed over to the owner of the email first.
+   */
+  private async linkToExistingUser(
+    userId: number,
+    oauthUser: ProviderUser,
+    provider: SupportedProvider
+  ): Promise<User> {
+    return systemOps.withSystemContext(async (trx) => {
+      const user = await User.query({ client: trx }).where('id', userId).forUpdate().firstOrFail()
+
+      if (!user.emailVerified) {
+        await this.authService.claimUnverifiedAccount(user, trx)
+      }
+
+      await OAuthAccount.create(this.providerAccountRow(user.id, oauthUser, provider), {
+        client: trx,
+      })
+
+      // Update avatar if not set
+      if (!user.avatarUrl && oauthUser.avatarUrl) {
+        user.avatarUrl = oauthUser.avatarUrl
+        await user.save()
+      }
+
+      return user
+    })
+  }
+
   /**
    * Check if provider is valid
    */
@@ -592,12 +699,32 @@ export default class OAuthController {
     return ['google', 'github'].includes(provider)
   }
 
+  private redirectToFrontend(
+    response: HttpContext['response'],
+    path: string,
+    params: Record<string, string | undefined>
+  ): void {
+    const redirectUrl = new URL(path, this.frontendUrl)
+    for (const [name, value] of Object.entries(params)) {
+      if (value !== undefined) {
+        redirectUrl.searchParams.set(name, value)
+      }
+    }
+    response.redirect(redirectUrl.toString())
+  }
+
   /**
-   * Redirect to frontend with error
+   * Report a failed sign-in. The login page is reachable without a session, unlike
+   * /auth/callback, and shows one generic message whatever the code is.
+   */
+  private redirectToLoginWithError(response: HttpContext['response'], code: string): void {
+    this.redirectToFrontend(response, '/login', { error: code })
+  }
+
+  /**
+   * Report a failed link to a signed-in user
    */
   private redirectWithError(response: HttpContext['response'], message: string): void {
-    const redirectUrl = new URL('/auth/callback', this.frontendUrl)
-    redirectUrl.searchParams.set('error', message)
-    response.redirect(redirectUrl.toString())
+    this.redirectToFrontend(response, '/auth/callback', { error: message })
   }
 }

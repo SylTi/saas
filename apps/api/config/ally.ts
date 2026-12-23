@@ -1,5 +1,7 @@
 import env from '#start/env'
 import { defineConfig, services } from '@adonisjs/ally'
+import type { HttpContext } from '@adonisjs/core/http'
+import { VerifiedEmailGithubDriver } from '#services/verified_email_github_driver'
 
 const allyConfig = defineConfig({
   google: services.google({
@@ -11,15 +13,16 @@ const allyConfig = defineConfig({
     ),
     scopes: ['email', 'profile'],
   }),
-  github: services.github({
-    clientId: env.get('GITHUB_CLIENT_ID', ''),
-    clientSecret: env.get('GITHUB_CLIENT_SECRET', ''),
-    callbackUrl: env.get(
-      'GITHUB_CALLBACK_URL',
-      'http://localhost:3333/api/v1/auth/oauth/github/callback'
-    ),
-    scopes: ['user:email'],
-  }),
+  github: (ctx: HttpContext) =>
+    new VerifiedEmailGithubDriver(ctx, {
+      clientId: env.get('GITHUB_CLIENT_ID', ''),
+      clientSecret: env.get('GITHUB_CLIENT_SECRET', ''),
+      callbackUrl: env.get(
+        'GITHUB_CALLBACK_URL',
+        'http://localhost:3333/api/v1/auth/oauth/github/callback'
+      ),
+      scopes: ['user:email'],
+    }),
 })
 
 export default allyConfig
