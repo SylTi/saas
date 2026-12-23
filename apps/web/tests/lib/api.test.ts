@@ -1,5 +1,14 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { api, ApiError, billingApi, invitationsApi, setTenantId } from '@/lib/api'
+import {
+  adminTenantsApi,
+  adminUsersApi,
+  api,
+  ApiError,
+  billingApi,
+  invitationsApi,
+  logoutEverywhere,
+  setTenantId,
+} from '@/lib/api'
 
 const mockFetch = vi.fn()
 const originalFetch = globalThis.fetch
@@ -144,5 +153,38 @@ describe('api client essentials', () => {
 
     const base = 'http://localhost:3333/api/v1/invitations/..%2Fx%3Fy'
     expect(mockFetch.mock.calls.map(([url]) => url)).toEqual([base, `${base}/accept`, `${base}/decline`])
+  })
+
+  it.each([
+    ['users', adminUsersApi],
+    ['tenants', adminTenantsApi],
+  ])('lists one page of %s with its position in the list', async (path, client) => {
+    const page = { data: [{ id: 1 }], meta: { total: 21, perPage: 20, currentPage: 2, lastPage: 2 } }
+    mockFetch.mockResolvedValue({ ok: true, json: async () => page })
+
+    await expect(client.listPage(2)).resolves.toEqual(page)
+    expect(mockFetch.mock.calls[0][0]).toBe(`http://localhost:3333/api/v1/admin/${path}?page=2`)
+  })
+
+  it('names the tenant when it validates a discount code', async () => {
+    mockFetch.mockResolvedValue({ ok: true, json: async () => ({ data: { valid: true } }) })
+
+    await billingApi.validateDiscountCode('SAVE10', 31, 7)
+
+    expect(mockFetch).toHaveBeenCalledWith(
+      'http://localhost:3333/api/v1/billing/validate-discount-code',
+      expect.objectContaining({ body: JSON.stringify({ code: 'SAVE10', priceId: 31, tenantId: 7 }) })
+    )
+  })
+
+  it('signs out everywhere', async () => {
+    mockFetch.mockResolvedValue({ ok: true, json: async () => ({ message: 'done' }) })
+
+    await logoutEverywhere()
+
+    expect(mockFetch).toHaveBeenCalledWith(
+      'http://localhost:3333/api/v1/auth/logout-all',
+      expect.objectContaining({ method: 'POST' })
+    )
   })
 })

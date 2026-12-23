@@ -88,8 +88,12 @@ async function ensureXsrfToken(): Promise<string | null> {
   return getXsrfToken()
 }
 
+export type PageMeta = PaginatedResponse<unknown>["meta"];
+
 export interface ApiResponse<T> {
   data?: T;
+  /** Only on endpoints that paginate */
+  meta?: PageMeta;
   message?: string;
   error?: string;
   errors?: Array<{ field: string; message: string; rule: string }>;
@@ -234,7 +238,27 @@ import type {
   TenantQuotaOverridesDTO,
   AdminTenantDTO,
   AdminTenantQuotasDTO,
+  AdminUserDTO,
+  PaginatedResponse,
 } from "@saas/shared"
+
+/**
+ * GET one page of a paginated list
+ */
+async function getPage<T>(endpoint: string, page: number): Promise<PaginatedResponse<T>> {
+  const response = await api.get<T[]>(`${endpoint}?page=${page}`)
+  if (!response.data || !response.meta) {
+    throw new Error("Failed to get page")
+  }
+  return { data: response.data, meta: response.meta }
+}
+
+/**
+ * Sign out on every device, this one included
+ */
+export async function logoutEverywhere(): Promise<void> {
+  await api.post("/api/v1/auth/logout-all")
+}
 
 /**
  * Tenants API client
@@ -438,6 +462,8 @@ export const billingApi = {
     successUrl: string;
     cancelUrl: string;
     discountCode?: string;
+    /** The API refuses a checkout without it */
+    tenantId?: number;
   }): Promise<CheckoutSessionDTO> {
     const response = await api.post<CheckoutSessionDTO>(
       "/api/v1/billing/checkout",
@@ -489,10 +515,12 @@ export const billingApi = {
   async validateDiscountCode(
     code: string,
     priceId: number,
+    /** The API refuses the request without it */
+    tenantId?: number,
   ): Promise<ValidateDiscountCodeResponse> {
     const response = await api.post<ValidateDiscountCodeResponse>(
       "/api/v1/billing/validate-discount-code",
-      { code, priceId },
+      { code, priceId, tenantId },
     )
     if (!response.data) {
       throw new Error("Failed to validate discount code")
@@ -743,15 +771,31 @@ export interface StripePriceDTO {
 }
 
 /**
+ * Admin API for listing users
+ */
+export const adminUsersApi = {
+  async listPage(page: number): Promise<PaginatedResponse<AdminUserDTO>> {
+    return getPage<AdminUserDTO>("/api/v1/admin/users", page)
+  },
+}
+
+/**
  * Admin API for managing tenants
  */
 export const adminTenantsApi = {
   /**
-   * List all tenants with admin details
+   * List the first page of tenants with admin details
    */
   async list(): Promise<AdminTenantDTO[]> {
     const response = await api.get<AdminTenantDTO[]>("/api/v1/admin/tenants")
     return response.data || []
+  },
+
+  /**
+   * List one page of tenants with admin details
+   */
+  async listPage(page: number): Promise<PaginatedResponse<AdminTenantDTO>> {
+    return getPage<AdminTenantDTO>("/api/v1/admin/tenants", page)
   },
 
   /**
@@ -830,7 +874,7 @@ export const adminDiscountCodesApi = {
     currency?: string;
     minAmount?: number;
     maxUses?: number;
-    maxUsesPerUser?: number;
+    maxUsesPerTenant?: number;
     expiresAt?: string;
     isActive?: boolean;
   }): Promise<DiscountCodeDTO> {
@@ -852,7 +896,7 @@ export const adminDiscountCodesApi = {
       currency: string | null;
       minAmount: number | null;
       maxUses: number | null;
-      maxUsesPerUser: number | null;
+      maxUsesPerTenant: number | null;
       expiresAt: string | null;
       isActive: boolean;
     }>,

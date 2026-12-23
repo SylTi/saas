@@ -14,7 +14,7 @@ import { Alert, AlertDescription } from '@saas/ui/alert'
 import { useAuth } from '@/contexts/auth-context'
 import { useI18n } from '@/contexts/i18n-context'
 import { authApi } from '@/lib/auth'
-import { ApiError } from '@/lib/api'
+import { getErrorMessage } from '@/lib/api-error'
 import { profileSchema, type ProfileFormData } from '@/lib/validations'
 
 export default function ProfilePage(): React.ReactElement {
@@ -38,18 +38,18 @@ export default function ProfilePage(): React.ReactElement {
   const onSubmit = async (data: ProfileFormData): Promise<void> => {
     try {
       setError(null)
-      await authApi.updateProfile({
-        fullName: data.fullName || undefined,
+      const updated = await authApi.updateProfile({
+        fullName: data.fullName ?? '',
         avatarUrl: data.avatarUrl || null,
       })
       await refreshUser()
+      if (!data.fullName && updated.fullName) {
+        setError(t('profile.nameNotCleared'))
+        return
+      }
       toast.success(t('profile.updateSuccess'))
     } catch (err) {
-      if (err instanceof ApiError) {
-        setError(err.message)
-      } else {
-        setError(t('common.unexpectedError'))
-      }
+      setError(getErrorMessage(err, t('common.unexpectedError')))
     }
   }
 

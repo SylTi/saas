@@ -37,7 +37,8 @@ export interface CreateUserDTO {
 }
 
 export interface UpdateUserDTO {
-  fullName?: string;
+  /** null or an empty string removes the name */
+  fullName?: string | null;
   avatarUrl?: string | null;
 }
 

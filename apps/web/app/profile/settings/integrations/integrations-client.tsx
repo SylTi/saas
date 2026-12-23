@@ -4,7 +4,10 @@ import { useCallback, useEffect, useMemo, useState } from "react"
 import { AlertTriangle, Check, Copy, Loader2, Trash2 } from "lucide-react"
 import { toast } from "sonner"
 import type { PluginAuthTokenKind } from "@saas/plugins-core"
-import { authTokensApi, ApiError, type AuthTokenDTO } from "@/lib/api"
+import { authTokensApi, type AuthTokenDTO } from "@/lib/api"
+import { getErrorMessage } from "@/lib/api-error"
+import { formatDate } from "@/lib/format"
+import { LoadError } from "@/components/load-error"
 import { useI18n } from "@/contexts/i18n-context"
 import { Button } from "@saas/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@saas/ui/card"
@@ -37,19 +40,6 @@ interface IntegrationsClientProps {
   appName: string;
 }
 
-function formatDate(
-  value: string | null,
-  locale: string,
-  t: (key: string, values?: Record<string, string | number>) => string,
-): string {
-  if (!value) return t("integrations.never")
-  return new Date(value).toLocaleDateString(locale, {
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-  })
-}
-
 function formatLastUsed(
   value: string | null,
   locale: string,
@@ -61,7 +51,7 @@ function formatLastUsed(
   if (diffDays <= 0) return t("integrations.today")
   if (diffDays === 1) return t("integrations.yesterday")
   if (diffDays < 7) return t("integrations.daysAgo", { count: diffDays })
-  return formatDate(value, locale, t)
+  return formatDate(value, locale)
 }
 
 function buildInitialRecord<T>(
@@ -93,7 +83,8 @@ export default function IntegrationsClient({
   const [loading, setLoading] = useState<Record<string, boolean>>(() =>
     buildInitialRecord<boolean>(tokenKinds, () => true),
   )
-  const [error, setError] = useState<string | null>(null)
+  const [loadErrors, setLoadErrors] = useState<Record<string, unknown>>({})
+  const [dialogError, setDialogError] = useState<string | null>(null)
 
   const [isCreateOpen, setIsCreateOpen] = useState(false)
   const [isRevokeOpen, setIsRevokeOpen] = useState(false)
@@ -172,16 +163,13 @@ export default function IntegrationsClient({
         kind,
       })
       setTokensByKind((prev) => ({ ...prev, [kind]: tokens }))
+      setLoadErrors((prev) => ({ ...prev, [kind]: undefined }))
     } catch (err) {
-      if (err instanceof ApiError) {
-        setError(err.message)
-      } else {
-        setError(t("integrations.loadTokensError"))
-      }
+      setLoadErrors((prev) => ({ ...prev, [kind]: err }))
     } finally {
       setLoading((prev) => ({ ...prev, [kind]: false }))
     }
-  }, [pluginId, t])
+  }, [pluginId])
 
   useEffect(() => {
     if (kindIds.length === 0) return
@@ -209,7 +197,7 @@ export default function IntegrationsClient({
     }
 
     setCreating(true)
-    setError(null)
+    setDialogError(null)
 
     try {
       const payload: {
@@ -239,11 +227,7 @@ export default function IntegrationsClient({
       }))
       toast.success(t("integrations.tokenCreated"))
     } catch (err) {
-      if (err instanceof ApiError) {
-        setError(err.message)
-      } else {
-        setError(t("integrations.createTokenError"))
-      }
+      setDialogError(getErrorMessage(err, t("integrations.createTokenError")))
     } finally {
       setCreating(false)
     }
@@ -252,21 +236,26 @@ export default function IntegrationsClient({
   const handleOpenCreate = (): void => {
     if (!activeKind) return
     resetCreateForm(activeKind)
-    setError(null)
+    setDialogError(null)
     setIsCreateOpen(true)
   }
 
   const handleCopyToken = async (): Promise<void> => {
     if (!createdTokenValue) return
-    await navigator.clipboard.writeText(createdTokenValue)
-    setCopied(true)
-    setTimeout(() => setCopied(false), 2000)
+    try {
+      await navigator.clipboard.writeText(createdTokenValue)
+      setCopied(true)
+      setTimeout(() => setCopied(false), 2000)
+    } catch {
+      toast.error(t("integrations.copyFailed"))
+    }
   }
 
   const handleRevoke = async (): Promise<void> => {
     if (!revokeTarget || !revokeConfig) return
 
     setRevoking(true)
+    setDialogError(null)
     try {
       await authTokensApi.revoke(revokeTarget.id, {
         pluginId,
@@ -282,15 +271,17 @@ export default function IntegrationsClient({
       setIsRevokeOpen(false)
       setRevokeTarget(null)
     } catch (err) {
-      if (err instanceof ApiError) {
-        setError(err.message)
-      } else {
-        setError(t("integrations.revokeTokenError"))
-      }
+      setDialogError(getErrorMessage(err, t("integrations.revokeTokenError")))
     } finally {
       setRevoking(false)
     }
   }
+
+  const dialogErrorNode = dialogError && (
+    <p role="alert" className="text-sm text-destructive">
+      {dialogError}
+    </p>
+  )
 
   return (
     <div>
@@ -298,12 +289,6 @@ export default function IntegrationsClient({
       <p className="text-muted-foreground mt-1">
         {t("integrations.subtitle", { appName })}
       </p>
-
-      {error && (
-        <div className="mt-4 rounded-md border border-destructive/20 bg-destructive/5 px-4 py-3 text-sm text-destructive">
-          {error}
-        </div>
-      )}
 
       {tokenKinds.length === 0 ? (
         <Card className="mt-6">
@@ -340,6 +325,14 @@ export default function IntegrationsClient({
                     <div className="flex items-center justify-center py-8">
                       <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
                     </div>
+                  ) : loadErrors[kind.id] !== undefined ? (
+                    <LoadError
+                      message={getErrorMessage(
+                        loadErrors[kind.id],
+                        t("integrations.loadTokensError"),
+                      )}
+                      onRetry={() => loadTokens(kind.id)}
+                    />
                   ) : (tokensByKind[kind.id] ?? []).length === 0 ? (
                     <div className="rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground">
                       {kind.emptyMessage ?? t("integrations.noTokensYet")}
@@ -364,10 +357,13 @@ export default function IntegrationsClient({
                                   {formatLastUsed(token.lastUsedAt, locale, t)}
                                 </span>
                                 <span>
-                                  {t("integrations.created")} {formatDate(token.createdAt, locale, t)}
+                                  {t("integrations.created")} {formatDate(token.createdAt, locale)}
                                 </span>
                                 <span>
-                                  {t("integrations.expires")} {formatDate(token.expiresAt, locale, t)}
+                                  {t("integrations.expires")}{" "}
+                                  {token.expiresAt
+                                    ? formatDate(token.expiresAt, locale)
+                                    : t("integrations.never")}
                                 </span>
                               </div>
                             </div>
@@ -377,6 +373,7 @@ export default function IntegrationsClient({
                               className="text-destructive hover:text-destructive hover:bg-destructive/10"
                               onClick={() => {
                                 setRevokeTarget(token)
+                                setDialogError(null)
                                 setIsRevokeOpen(true)
                               }}
                             >
@@ -398,6 +395,8 @@ export default function IntegrationsClient({
       <Dialog
         open={isCreateOpen}
         onOpenChange={(open) => {
+          // The token is shown once: only the Done button closes the dialog from its creation on
+          if (!open && (creating || createdTokenValue)) return
           setIsCreateOpen(open)
           if (!open && activeKind) {
             resetCreateForm(activeKind)
@@ -508,9 +507,10 @@ export default function IntegrationsClient({
                     ))}
                   </select>
                 </div>
+                {dialogErrorNode}
               </div>
               <DialogFooter>
-                <Button variant="ghost" onClick={() => setIsCreateOpen(false)}>
+                <Button variant="ghost" onClick={() => setIsCreateOpen(false)} disabled={creating}>
                   {t("integrations.cancel")}
                 </Button>
                 <Button
@@ -542,9 +542,17 @@ export default function IntegrationsClient({
               {revokeConfig?.revokeMessage ? ` ${t("integrations.revokeDefaultMessage")}` : ""}
             </AlertDialogDescription>
           </AlertDialogHeader>
+          {dialogErrorNode}
           <AlertDialogFooter>
             <AlertDialogCancel disabled={revoking}>{t("integrations.cancel")}</AlertDialogCancel>
-            <AlertDialogAction onClick={() => void handleRevoke()} disabled={revoking}>
+            <AlertDialogAction
+              onClick={(event) => {
+                // Stay open until the API has answered, so that a refusal can be read here
+                event.preventDefault()
+                void handleRevoke()
+              }}
+              disabled={revoking}
+            >
               {revoking ? t("integrations.revoking") : t("integrations.revokeToken")}
             </AlertDialogAction>
           </AlertDialogFooter>
