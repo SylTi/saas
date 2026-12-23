@@ -4,27 +4,23 @@ import { useEffect, useState } from 'react'
 import Link from 'next/link'
 import { useAuth } from '@/contexts/auth-context'
 import { useI18n } from '@/contexts/i18n-context'
-import { billingApi, ApiError } from '@/lib/api'
+import { ApiError, billingApi } from '@/lib/api'
+import { getErrorMessage, toastApiError } from '@/lib/api-error'
+import { formatMoney } from '@/lib/format'
+import { useLoad } from '@/lib/use-load'
+import { LoadError } from '@/components/load-error'
 import { PricingCard } from '@/components/billing/pricing-card'
 import { SubscriptionStatus, type SubscriptionAction } from '@/components/billing/subscription-status'
 import { BalanceCard } from '@/components/billing/balance-card'
 import { CouponRedemption } from '@/components/billing/coupon-redemption'
 import { Tabs, TabsList, TabsTrigger } from '@saas/ui/tabs'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@saas/ui/select'
+import { Button } from '@saas/ui/button'
 import { Input } from '@saas/ui/input'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@saas/ui/card'
-import type { BillingTierDTO, BillingSubscriptionDTO, UserDTO, ValidateDiscountCodeResponse } from '@saas/shared'
+import type { UserDTO, ValidateDiscountCodeResponse } from '@saas/shared'
 import { Tag, X, CheckCircle } from 'lucide-react'
 import { toast } from 'sonner'
-
-function formatAmount(amount: number, currency: string): string {
-  return new Intl.NumberFormat('en-US', {
-    style: 'currency',
-    currency: currency.toUpperCase(),
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  }).format(amount / 100)
-}
 
 type SubscriptionRequest =
   | { status: 'pending'; action: SubscriptionAction }
@@ -46,15 +42,18 @@ function BillingContent({ user, authLoading }: {
   user: UserDTO | null
   authLoading: boolean
 }): React.ReactElement {
-  const { t } = useI18n('skeleton')
+  const { locale, t } = useI18n('skeleton')
   const tenantId = user?.currentTenantId
-  const [revision, setRevision] = useState(0)
+  const tiersLoad = useLoad(authLoading ? null : 'tiers', () => billingApi.getTiers())
+  // Each refresh of the account checks again what it may do here, without hiding the page
+  const subscriptionLoad = useLoad(authLoading || !tenantId ? null : user, () =>
+    billingApi.getSubscription(tenantId!)
+  )
+  const tiers = tiersLoad.data ?? []
+  const subscription = subscriptionLoad.data
   const [request, setRequest] = useState<SubscriptionRequest | null>(null)
-  const [tiers, setTiers] = useState<BillingTierDTO[]>([])
-  const [subscription, setSubscription] = useState<BillingSubscriptionDTO | null>(null)
-  const [isLoading, setIsLoading] = useState(true)
   const [checkoutLoading, setCheckoutLoading] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [checkoutError, setCheckoutError] = useState<{ message: string; hasSubscription: boolean } | null>(null)
   const [selectedInterval, setSelectedInterval] = useState<'month' | 'year'>('month')
   const [selectedCurrency, setSelectedCurrency] = useState<string>('usd')
   const [balanceKey, setBalanceKey] = useState(0)
@@ -64,31 +63,6 @@ function BillingContent({ user, authLoading }: {
   const [discountValidation, setDiscountValidation] = useState<ValidateDiscountCodeResponse | null>(null)
   const [validatingDiscount, setValidatingDiscount] = useState(false)
   const [selectedPriceId, setSelectedPriceId] = useState<number | null>(null)
-
-  useEffect(() => {
-    if (authLoading) return
-    let active = true
-    const loadData = async (): Promise<void> => {
-      setIsLoading(true)
-      setError(null)
-      setSubscription(null)
-      try {
-        const tiersData = await billingApi.getTiers()
-        if (!active) return
-        setTiers(tiersData)
-        if (user?.currentTenantId) {
-          const current = await billingApi.getSubscription(user.currentTenantId)
-          if (active) setSubscription(current)
-        }
-      } catch (err) {
-        if (active) setError(err instanceof Error ? err.message : t('billing.loadError'))
-      } finally {
-        if (active) setIsLoading(false)
-      }
-    }
-    void loadData()
-    return () => { active = false }
-  }, [authLoading, user, revision, t])
 
   // Only the account and tenant that requested the portal can open it.
   useEffect(() => {
@@ -105,7 +79,8 @@ function BillingContent({ user, authLoading }: {
       } else {
         await billingApi.cancelSubscription(tenantId)
         setRequest(null)
-        setRevision((value) => value + 1)
+        toast.success(t('billing.cancellationConfirmed'))
+        void subscriptionLoad.reload()
       }
     } catch (err) {
       const fallback = action === 'portal' ? 'billing.portalOpenError' : 'billing.cancelSubscriptionError'
@@ -122,16 +97,14 @@ function BillingContent({ user, authLoading }: {
     try {
       setValidatingDiscount(true)
       setSelectedPriceId(priceId)
-      const result = await billingApi.validateDiscountCode(discountCode.trim().toUpperCase(), priceId)
+      const result = await billingApi.validateDiscountCode(discountCode.trim().toUpperCase(), priceId, tenantId ?? undefined)
       setDiscountValidation(result)
       if (!result.valid) {
         toast.error(result.message ?? t('billing.invalidDiscountCode'))
       }
     } catch (err) {
-      if (err instanceof ApiError) {
-        toast.error(err.message)
-        setDiscountValidation(null)
-      }
+      toastApiError(err, t('billing.discountValidationError'))
+      setDiscountValidation(null)
     } finally {
       setValidatingDiscount(false)
     }
@@ -145,15 +118,11 @@ function BillingContent({ user, authLoading }: {
 
   const handleSubscribe = async (priceId: string): Promise<void> => {
     setCheckoutLoading(true)
-    setError(null)
+    setCheckoutError(null)
     try {
-      const payload: {
-        priceId: string
-        successUrl: string
-        cancelUrl: string
-        discountCode?: string
-      } = {
+      const payload: Parameters<typeof billingApi.createCheckout>[0] = {
         priceId,
+        tenantId: tenantId ?? undefined,
         successUrl: `${window.location.origin}/billing/success`,
         cancelUrl: `${window.location.origin}/billing`,
       }
@@ -166,7 +135,10 @@ function BillingContent({ user, authLoading }: {
       const { url } = await billingApi.createCheckout(payload)
       window.location.assign(url)
     } catch (err) {
-      setError(err instanceof Error ? err.message : t('billing.checkoutError'))
+      setCheckoutError({
+        message: getErrorMessage(err, t('billing.checkoutError')),
+        hasSubscription: err instanceof ApiError && err.error === 'SubscriptionConflict',
+      })
       setCheckoutLoading(false)
     }
   }
@@ -175,14 +147,21 @@ function BillingContent({ user, authLoading }: {
     setBalanceKey((prev) => prev + 1)
   }
 
-  // Get available currencies from prices
-  const availableCurrencies = Array.from(
-    new Set(
-      tiers.flatMap((t) => t.prices.map((p) => p.currency))
-    )
+  const activePrices = tiers.flatMap((tier) => tier.prices.filter((price) => price.isActive))
+  const availableCurrencies = Array.from(new Set(activePrices.map((price) => price.currency)))
+  const currency = availableCurrencies.includes(selectedCurrency)
+    ? selectedCurrency
+    : (availableCurrencies[0] ?? selectedCurrency)
+  const discountCurrency =
+    activePrices.find((price) => price.id === selectedPriceId)?.currency ?? currency
+  const yearlySaving = Math.max(
+    0,
+    ...tiers
+      .filter((tier) => tier.prices.some((price) => price.isActive && price.interval === 'year'))
+      .map((tier) => tier.tier.yearlyDiscountPercent ?? 0)
   )
 
-  if (authLoading || isLoading) {
+  if (authLoading || tiersLoad.isLoading || subscriptionLoad.isLoading) {
     return (
       <div className="container mx-auto py-8">
         <div className="animate-pulse space-y-4">
@@ -207,17 +186,36 @@ function BillingContent({ user, authLoading }: {
         </p>
       </div>
 
-      {error && (
-        <div className="mb-6 p-4 bg-destructive/10 text-destructive rounded">
-          {error}
+      {checkoutError && (
+        <div role="alert" className="mb-6 p-4 bg-destructive/10 text-destructive rounded">
+          <p>{checkoutError.message}</p>
+          {checkoutError.hasSubscription && subscription?.canManage && (
+            <Button
+              variant="outline"
+              className="mt-3"
+              onClick={() => void handleSubscriptionAction('portal')}
+              disabled={request?.status === 'pending'}
+            >
+              {t('billing.openPortal')}
+            </Button>
+          )}
         </div>
       )}
 
       {tenantId && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-8">
           <BalanceCard key={balanceKey} tenantId={tenantId} />
-          <CouponRedemption onRedeemed={handleBalanceRefresh} />
+          <CouponRedemption teamId={tenantId} onRedeemed={handleBalanceRefresh} />
         </div>
+      )}
+
+      {subscriptionLoad.error !== null && (
+        <Card className="mb-8">
+          <LoadError
+            message={getErrorMessage(subscriptionLoad.error, t('billing.subscriptionLoadError'))}
+            onRetry={subscriptionLoad.reload}
+          />
+        </Card>
       )}
 
       {tenantId && subscription && (
@@ -243,20 +241,24 @@ function BillingContent({ user, authLoading }: {
               <TabsTrigger value="month">{t('billing.monthly')}</TabsTrigger>
               <TabsTrigger value="year">
                 {t('billing.yearly')}
-                <span className="ml-1 text-xs text-green-600">{t('billing.save20')}</span>
+                {yearlySaving > 0 && (
+                  <span className="ml-1 text-xs text-green-600">
+                    {t('billing.saveUpTo', { percent: yearlySaving })}
+                  </span>
+                )}
               </TabsTrigger>
             </TabsList>
           </Tabs>
 
           {availableCurrencies.length > 1 && (
-            <Select value={selectedCurrency} onValueChange={setSelectedCurrency}>
-              <SelectTrigger className="w-[100px]">
+            <Select value={currency} onValueChange={setSelectedCurrency}>
+              <SelectTrigger className="w-[100px]" aria-label={t('billing.currency')}>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                {availableCurrencies.map((currency) => (
-                  <SelectItem key={currency} value={currency}>
-                    {currency.toUpperCase()}
+                {availableCurrencies.map((option) => (
+                  <SelectItem key={option} value={option}>
+                    {option.toUpperCase()}
                   </SelectItem>
                 ))}
               </SelectContent>
@@ -280,6 +282,7 @@ function BillingContent({ user, authLoading }: {
               <div className="flex gap-2">
                 <div className="relative flex-1">
                   <Input
+                    aria-label={t('billing.discountCode')}
                     placeholder={t('billing.enterDiscountCode')}
                     value={discountCode}
                     onChange={(e) => {
@@ -293,6 +296,8 @@ function BillingContent({ user, authLoading }: {
                   />
                   {discountCode && (
                     <button
+                      type="button"
+                      aria-label={t('billing.clearDiscountCode')}
                       onClick={clearDiscountCode}
                       className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
                     >
@@ -309,10 +314,10 @@ function BillingContent({ user, authLoading }: {
                     <span className="font-medium">{t('billing.discountApplied')}</span>
                   </div>
                   <div className="mt-1 text-sm text-green-600">
-                    <p>{t('billing.original')}: {formatAmount(discountValidation.originalAmount, selectedCurrency)}</p>
-                    <p>{t('billing.discount')}: -{formatAmount(discountValidation.discountApplied, selectedCurrency)}</p>
+                    <p>{t('billing.original')}: {formatMoney(discountValidation.originalAmount, discountCurrency, locale)}</p>
+                    <p>{t('billing.discount')}: -{formatMoney(discountValidation.discountApplied, discountCurrency, locale)}</p>
                     <p className="font-semibold">
-                      {t('billing.newPrice')}: {formatAmount(discountValidation.discountedAmount, selectedCurrency)}
+                      {t('billing.newPrice')}: {formatMoney(discountValidation.discountedAmount, discountCurrency, locale)}
                     </p>
                   </div>
                 </div>
@@ -328,42 +333,47 @@ function BillingContent({ user, authLoading }: {
         )}
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-        {tiers
-          .sort((a, b) => a.tier.level - b.tier.level)
-          .map((billingTier) => {
-            const matchingPrice = billingTier.prices.find(
-              (p) => p.interval === selectedInterval && p.currency === selectedCurrency && p.isActive
-            )
-            const priceId = matchingPrice?.id
+      {tiersLoad.error !== null ? (
+        <LoadError
+          message={getErrorMessage(tiersLoad.error, t('billing.loadError'))}
+          onRetry={tiersLoad.reload}
+        />
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+          {[...tiers]
+            .sort((a, b) => a.tier.level - b.tier.level)
+            .map((billingTier) => {
+              const matchingPrice = billingTier.prices.find(
+                (p) => p.interval === selectedInterval && p.currency === currency && p.isActive
+              )
+              const priceId = matchingPrice?.id
+              const priceDiscount =
+                discountValidation?.valid && selectedPriceId === priceId
+                  ? discountValidation
+                  : undefined
 
-            return (
-              <PricingCard
-                key={billingTier.tier.id}
-                billingTier={billingTier}
-                currentTierSlug={subscription?.subscription?.tier?.slug}
-                selectedInterval={selectedInterval}
-                selectedCurrency={selectedCurrency}
-                onSubscribe={(id) => {
-                  // Validate discount code before subscribing if one is entered
-                  if (discountCode.trim() && priceId && (!discountValidation || selectedPriceId !== priceId)) {
-                    handleValidateDiscountCode(priceId).then(() => {
-                      // After validation, let user click again to proceed
-                    })
-                  } else {
-                    handleSubscribe(id)
-                  }
-                }}
-                isLoading={checkoutLoading || (validatingDiscount && selectedPriceId === priceId)}
-                discountValidation={
-                  discountValidation?.valid && selectedPriceId === priceId
-                    ? discountValidation
-                    : undefined
-                }
-              />
-            )
-          })}
-      </div>
+              return (
+                <PricingCard
+                  key={billingTier.tier.id}
+                  billingTier={billingTier}
+                  currentTierSlug={subscription?.subscription?.tier?.slug}
+                  selectedInterval={selectedInterval}
+                  selectedCurrency={currency}
+                  onSubscribe={(id) => {
+                    // An entered code must be valid for this price; the next click then subscribes
+                    if (discountCode.trim() && priceId && !priceDiscount) {
+                      void handleValidateDiscountCode(priceId)
+                    } else {
+                      void handleSubscribe(id)
+                    }
+                  }}
+                  isLoading={checkoutLoading || (validatingDiscount && selectedPriceId === priceId)}
+                  discountValidation={priceDiscount}
+                />
+              )
+            })}
+        </div>
+      )}
 
       {!user && (
         <div className="mt-8 p-4 bg-muted rounded text-center">

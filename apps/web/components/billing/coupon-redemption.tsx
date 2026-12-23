@@ -5,7 +5,9 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@saas
 import { Input } from '@saas/ui/input'
 import { Button } from '@saas/ui/button'
 import { useI18n } from '@/contexts/i18n-context'
-import { billingApi, ApiError } from '@/lib/api'
+import { billingApi } from '@/lib/api'
+import { toastApiError } from '@/lib/api-error'
+import { formatMoney } from '@/lib/format'
 import { Loader2, Gift, CheckCircle } from 'lucide-react'
 import { toast } from 'sonner'
 
@@ -14,17 +16,8 @@ interface CouponRedemptionProps {
   onRedeemed?: () => void
 }
 
-function formatAmount(amount: number, currency: string): string {
-  return new Intl.NumberFormat('en-US', {
-    style: 'currency',
-    currency: currency.toUpperCase(),
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  }).format(amount / 100)
-}
-
 export function CouponRedemption({ teamId, onRedeemed }: CouponRedemptionProps): React.ReactElement {
-  const { t } = useI18n('skeleton')
+  const { locale, t } = useI18n('skeleton')
   const [code, setCode] = useState('')
   const [isLoading, setIsLoading] = useState(false)
   const [success, setSuccess] = useState<{ amount: string; newBalance: string } | null>(null)
@@ -41,8 +34,8 @@ export function CouponRedemption({ teamId, onRedeemed }: CouponRedemptionProps):
       const result = await billingApi.redeemCoupon(code.trim().toUpperCase(), teamId)
 
       setSuccess({
-        amount: formatAmount(result.creditAmount, result.currency),
-        newBalance: formatAmount(result.newBalance, result.currency),
+        amount: formatMoney(result.creditAmount, result.currency, locale),
+        newBalance: formatMoney(result.newBalance, result.currency, locale),
       })
       setCode('')
       toast.success(result.message ?? t('billing.couponRedeemedSuccess'))
@@ -51,11 +44,7 @@ export function CouponRedemption({ teamId, onRedeemed }: CouponRedemptionProps):
         onRedeemed()
       }
     } catch (err) {
-      if (err instanceof ApiError) {
-        toast.error(err.message)
-      } else {
-        toast.error(t('billing.redeemCouponError'))
-      }
+      toastApiError(err, t('billing.redeemCouponError'))
     } finally {
       setIsLoading(false)
     }
@@ -102,6 +91,7 @@ export function CouponRedemption({ teamId, onRedeemed }: CouponRedemptionProps):
         ) : (
           <div className="flex gap-2">
             <Input
+              aria-label={t('billing.redeemCoupon')}
               placeholder={t('billing.enterCouponCode')}
               value={code}
               onChange={(e) => setCode(e.target.value.toUpperCase())}

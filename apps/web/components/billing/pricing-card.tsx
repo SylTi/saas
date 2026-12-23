@@ -4,6 +4,7 @@ import { Button } from '@saas/ui/button'
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@saas/ui/card'
 import { Badge } from '@saas/ui/badge'
 import { useI18n } from '@/contexts/i18n-context'
+import { formatMoney } from '@/lib/format'
 import type { BillingTierDTO, PriceDTO, ValidateDiscountCodeResponse } from '@saas/shared'
 import { Check, Tag } from 'lucide-react'
 
@@ -17,15 +18,6 @@ interface PricingCardProps {
   discountValidation?: ValidateDiscountCodeResponse
 }
 
-function formatPrice(amount: number, currency: string): string {
-  return new Intl.NumberFormat('en-US', {
-    style: 'currency',
-    currency: currency.toUpperCase(),
-    minimumFractionDigits: 0,
-    maximumFractionDigits: 2,
-  }).format(amount / 100)
-}
-
 export function PricingCard({
   billingTier,
   currentTierSlug,
@@ -35,7 +27,9 @@ export function PricingCard({
   isLoading,
   discountValidation,
 }: PricingCardProps): React.ReactElement {
-  const { t } = useI18n('skeleton')
+  const { locale, t } = useI18n('skeleton')
+  const formatPrice = (amount: number, currency: string): string =>
+    formatMoney(amount, currency, locale, { hideZeroDecimals: true })
   const { tier, prices } = billingTier
   const isCurrentTier = tier.slug === currentTierSlug
   const isFree = tier.slug === 'free'
@@ -96,7 +90,7 @@ export function PricingCard({
                     <Badge variant="secondary" className="text-xs">
                       <Tag className="h-3 w-3 mr-1" />
                       {discountValidation.discountCode?.discountType === 'percent'
-                        ? `${discountValidation.discountCode.discountValue}% OFF`
+                        ? `${discountValidation.discountCode.discountValue}% ${t('billing.off')}`
                         : `${formatPrice(discountValidation.discountApplied, matchingPrice.currency)} ${t('billing.off')}`}
                     </Badge>
                   </div>
@@ -107,7 +101,9 @@ export function PricingCard({
               ) : (
                 <span className="text-3xl font-bold">{formatPrice(matchingPrice.unitAmount, matchingPrice.currency)}</span>
               )}
-              <span className="text-muted-foreground">/{selectedInterval}</span>
+              <span className="text-muted-foreground">
+                {t(selectedInterval === 'month' ? 'billing.perMonth' : 'billing.perYear')}
+              </span>
               {matchingPrice.taxBehavior === 'exclusive' && (
                 <span className="text-sm text-muted-foreground block">{t('billing.applicableTaxes')}</span>
               )}
