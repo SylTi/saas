@@ -78,7 +78,7 @@ test.group('NotificationService', (group) => {
     )
 
     const row = await db
-      .connection('postgres')
+      .connection('postgres_admin')
       .from('notifications')
       .where('tenant_id', tenant.id)
       .first()
@@ -133,7 +133,10 @@ test.group('NotificationService', (group) => {
       user.id
     )
 
-    const rows = await db.connection('postgres').from('notifications').where('tenant_id', tenant.id)
+    const rows = await db
+      .connection('postgres_admin')
+      .from('notifications')
+      .where('tenant_id', tenant.id)
     assert.lengthOf(rows, 2)
   })
 

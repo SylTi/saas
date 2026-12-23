@@ -132,26 +132,17 @@ export default class NotificationService {
     scope: NotificationLookupScope,
     client?: TransactionClientContract
   ): Promise<number> {
-    const query = client ? Notification.query({ client }) : Notification.query()
-    const unreadNotifications = await query
+    // Query builder updates bypass the model hooks that bind the request transaction
+    const now = DateTime.utc().toJSDate()
+    const [updatedCount] = await Notification.query({
+      client: client ?? Notification.getRlsTransaction(),
+    })
       .where('tenantId', scope.tenantId)
       .where('recipientId', scope.recipientId)
       .whereNull('readAt')
+      .update({ readAt: now, updatedAt: now })
 
-    if (unreadNotifications.length === 0) {
-      return 0
-    }
-
-    const now = DateTime.utc()
-    for (const notification of unreadNotifications) {
-      notification.readAt = now
-      if (client) {
-        notification.useTransaction(client)
-      }
-      await notification.save()
-    }
-
-    return unreadNotifications.length
+    return Number(updatedCount ?? 0)
   }
 }
 
