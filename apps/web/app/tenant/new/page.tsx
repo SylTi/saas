@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   Card,
@@ -21,9 +21,15 @@ import { Building2, Loader2 } from "lucide-react";
 export default function NewTenantPage(): React.ReactElement {
   const { t } = useI18n("skeleton");
   const router = useRouter();
-  const { user, refreshUser } = useAuth();
+  const { user, isLoading: authLoading, refreshUser } = useAuth();
   const [name, setName] = useState("");
   const [isLoading, setIsLoading] = useState(false);
+
+  useEffect(() => {
+    if (!authLoading && !user) {
+      router.push("/login");
+    }
+  }, [authLoading, user, router]);
 
   const handleSubmit = async (e: React.FormEvent): Promise<void> => {
     e.preventDefault();
@@ -53,7 +59,6 @@ export default function NewTenantPage(): React.ReactElement {
   };
 
   if (!user) {
-    router.push("/login");
     return <></>;
   }
 
