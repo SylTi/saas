@@ -1,0 +1,43 @@
+import { render, waitFor } from '@testing-library/react'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import OAuthCallbackPage from '@/app/auth/callback/page'
+
+const { refreshUser, router, navigation } = vi.hoisted(() => ({
+  refreshUser: vi.fn(),
+  router: { push: vi.fn() },
+  navigation: { query: new URLSearchParams() },
+}))
+
+vi.mock('next/navigation', () => ({
+  useRouter: () => router,
+  useSearchParams: () => navigation.query,
+}))
+
+vi.mock('@/contexts/auth-context', () => ({
+  useAuth: () => ({ refreshUser }),
+}))
+
+vi.mock('@/contexts/i18n-context', () => {
+  const t = (key: string): string => key
+  return { useI18n: () => ({ t }) }
+})
+
+describe('OAuth callback redirect', () => {
+  beforeEach(() => {
+    refreshUser.mockReset().mockResolvedValue({ id: 1 })
+    router.push.mockReset()
+  })
+
+  it.each([
+    ['success=true&callbackUrl=/%09/evil.com', '/dashboard'],
+    ['success=true&isNewUser=true&callbackUrl=/%09/evil.com', '/profile'],
+    ['success=true&callbackUrl=%2Fapps%2Fnotes%3Fid%3D1', '/apps/notes?id=1'],
+  ])('%s redirects to %s', async (search, destination) => {
+    navigation.query = new URLSearchParams(search)
+
+    render(<OAuthCallbackPage />)
+
+    await waitFor(() => expect(router.push).toHaveBeenCalledWith(destination))
+    expect(router.push).toHaveBeenCalledTimes(1)
+  })
+})

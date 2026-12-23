@@ -7,46 +7,7 @@ import { Alert, AlertDescription } from '@saas/ui/alert'
 import { Button } from '@saas/ui/button'
 import { useAuth } from '@/contexts/auth-context'
 import { useI18n } from '@/contexts/i18n-context'
-
-/**
- * Get safe callback URL from search params.
- * Only allows relative paths to prevent open redirect.
- * Blocks auth routes to prevent redirect loops.
- */
-function getSafeCallbackUrl(callbackUrl: string | null, isNewUser: boolean): string {
-  const defaultUrl = isNewUser ? '/profile' : '/dashboard'
-
-  if (!callbackUrl) {
-    return defaultUrl
-  }
-
-  // Must be a relative path starting with /
-  if (!callbackUrl.startsWith('/')) {
-    return defaultUrl
-  }
-
-  // Reject protocol-relative URLs (//evil.com)
-  if (callbackUrl.startsWith('//')) {
-    return defaultUrl
-  }
-
-  // Reject backslash (path traversal)
-  if (callbackUrl.includes('\\')) {
-    return defaultUrl
-  }
-
-  // Reject auth routes to prevent redirect loops
-  // These routes would just redirect back here or to login
-  if (
-    callbackUrl === '/login' ||
-    callbackUrl.startsWith('/login/') ||
-    callbackUrl.startsWith('/auth/')
-  ) {
-    return defaultUrl
-  }
-
-  return callbackUrl
-}
+import { getSafeRedirectPath } from '@/lib/safe-redirect'
 
 function OAuthCallbackContent(): React.ReactElement {
   const { t } = useI18n('skeleton')
@@ -61,7 +22,7 @@ function OAuthCallbackContent(): React.ReactElement {
   const callbackUrl = searchParams.get('callbackUrl')
 
   // Determine redirect URL - use callbackUrl if provided, otherwise default
-  const redirectUrl = getSafeCallbackUrl(callbackUrl, isNewUser)
+  const redirectUrl = getSafeRedirectPath(callbackUrl, isNewUser ? '/profile' : '/dashboard')
 
   useEffect(() => {
     if (success === 'true') {

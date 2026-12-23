@@ -63,6 +63,20 @@ test.group('OAuthController', () => {
     assert.isFalse(ctx.session.put.called)
   })
 
+  for (const callbackUrl of ['/\t/evil.com', '/\n/evil.com', '/\r/evil.com', '/\u007f/evil.com']) {
+    test(`does not store callbackUrl with a control character: ${JSON.stringify(callbackUrl)}`, async ({
+      assert,
+    }) => {
+      const controller = new OAuthController()
+      const ctx = createRedirectContext({ callbackUrl })
+
+      await controller.redirect(ctx as never)
+
+      assert.isTrue(ctx.response.redirect.calledOnce)
+      assert.isFalse(ctx.session.put.called)
+    })
+  }
+
   test('limits pending callbackUrl entries to avoid oversized session payloads', async ({
     assert,
   }) => {

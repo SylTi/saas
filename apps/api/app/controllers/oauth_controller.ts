@@ -25,6 +25,10 @@ const MAX_PENDING_OAUTH_FLOWS = 3
 // Maximum callback URL length to prevent session cookie bloat attacks.
 const MAX_CALLBACK_URL_LENGTH = 512
 
+function hasControlCharacter(value: string): boolean {
+  return [...value].some((char) => char.charCodeAt(0) < 0x20 || char.charCodeAt(0) === 0x7f)
+}
+
 export default class OAuthController {
   private authService = new AuthService()
   private cookieSigning = new CookieSigningService()
@@ -73,7 +77,9 @@ export default class OAuthController {
           callbackUrl.length <= MAX_CALLBACK_URL_LENGTH &&
           callbackUrl.startsWith('/') &&
           !callbackUrl.startsWith('//') &&
-          !callbackUrl.includes('\\')
+          !callbackUrl.includes('\\') &&
+          // Browsers strip tab/newline from URLs, so "/\t/evil.com" would become "//evil.com"
+          !hasControlCharacter(callbackUrl)
         ) {
           // Get or initialize the callbacks map in session
           const callbacks = (session.get(OAUTH_CALLBACKS_KEY) as Record<string, string>) || {}
