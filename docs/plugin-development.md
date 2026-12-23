@@ -70,6 +70,12 @@ This is the most important file - it declares your plugin's metadata and capabil
 }
 ```
 
+Rules checked when the manifest is loaded:
+
+- `pluginId` uses lowercase letters and digits, with single `-` or `_` separators.
+- `pluginId` and `packageName` match the entry in `packages/config`. Otherwise the plugin is skipped and its migrations do not run.
+- `authzNamespace` of a Tier B plugin is exactly `{pluginId}.`.
+
 ### Auth Tokens (Integrations)
 
 If your plugin needs user-generated integration tokens (e.g., MCP, browser extensions),
@@ -101,12 +107,12 @@ these allowlists for `kind` and `scopes`.
 **Consuming tokens in your plugin (server-side):**
 
 ```typescript
-import type { PluginContext } from '@saas/plugins-core'
+import type { ServerPluginContext } from '@saas/plugins-core'
 
-export function register({ routes, authTokens }: PluginContext): void {
+export function register({ routes, authTokens }: ServerPluginContext): void {
   routes.post('/mcp/search', async (ctx) => {
     const token = ctx.request.header('authorization')?.replace('Bearer ', '')
-    if (!token || !authTokens) {
+    if (!token) {
       return ctx.response.status(401).send({ error: 'Unauthorized', message: 'Missing token' })
     }
 
@@ -127,6 +133,17 @@ export function register({ routes, authTokens }: PluginContext): void {
 ```
 
 ## Plugin Capabilities
+
+Plugins are trusted code: they run in the API process and can reach anything it can. Capabilities are guard rails that catch mistakes, not a sandbox. Review the code of a plugin before you install it.
+
+The host refuses these uses when the capability is not declared:
+
+- Listening to a navigation or dashboard UI hook without its `ui:filter:*` capability.
+- Registering a job without `app:jobs`.
+- Using the request database client (`ctx.tenantDb`) without `app:db:read` or `app:db:write`. The two are not told apart.
+- Listening to a server action hook from a Tier A plugin.
+
+A refusal during boot quarantines the plugin (see [Quarantine](#quarantine)).
 
 ### Tier A Capabilities (UI Only)
 
@@ -230,14 +247,9 @@ export default class extends BaseSchema {
 Create `src/server.ts` with a `register` function:
 
 ```typescript
-import type { RoutesRegistrar } from '@saas/plugins-core'
+import type { ServerPluginContext } from '@saas/plugins-core'
 
-interface PluginContext {
-  routes: RoutesRegistrar
-  pluginId: string
-}
-
-export function register(context: PluginContext): void {
+export function register(context: ServerPluginContext): void {
   const { routes } = context
 
   routes.get('/items', async (ctx) => {
@@ -251,6 +263,26 @@ export function register(context: PluginContext): void {
   })
 }
 ```
+
+Register every route during `register()`. Routes are mounted once it succeeds, and a later registration is refused.
+
+### Route Options
+
+The third argument of `routes.get()` and the other methods accepts:
+
+| Option | Effect |
+|--------|--------|
+| `requiredFeatures: string[]` | The route answers `403` when one of these plugin features is disabled for the tenant |
+| `public: true` | Reachable without signing in. The request must name a tenant that has the plugin enabled, or it gets `400` `TenantRequired`. The checked tenant is `ctx.plugin.tenantId` |
+| `public: true, tenantless: true` | Public route that serves no tenant. The handler gets neither a tenant nor a `tenantDb`, and must check by itself any tenant it looks up |
+
+Private routes accept 300 requests per minute per user, and public routes 20 per minute per IP address. Above that the caller gets `429`.
+
+### Quarantine
+
+A plugin that fails to boot (invalid manifest, error thrown by `register()`, refused capability, navigation or resource type collision) is quarantined. The API starts without it, removes what it had registered, and answers `503` `PluginQuarantined` when its public or private routes are called. The reason is in the startup logs.
+
+Navigation is checked for collisions in a limited number of plan, role and plugin combinations. `PLUGIN_NAV_VALIDATION_MAX_CONTEXTS` raises that limit; when it is reached, the API logs a warning and starts.
 
 ## Billing (Subscription Tier and One-off Purchases)
 
@@ -453,7 +485,12 @@ export const translations: PluginTranslations = {
 export function navItemsFilter(items: NavItem[]): NavItem[] {
   return [
     ...items,
-    { id: 'my-plugin', label: text('nav_label', 'My Plugin'), href: '/my-plugin' },
+    {
+      id: 'my-plugin',
+      label: text('nav_label', 'My Plugin'),
+      labelKey: { namespace: 'my-plugin', key: 'nav_label' },
+      href: '/my-plugin',
+    },
   ]
 }
 
@@ -461,6 +498,8 @@ export function register(context: { config?: unknown }): void {
   console.log('[my-plugin] Client registered')
 }
 ```
+
+`labelKey` lets the web app translate the label to the language of the user. `label` is the fallback. The filter needs the `ui:filter:nav` capability.
 
 ## Internationalization (Required)
 
@@ -478,26 +517,29 @@ Optional language packs can be delivered as separate Tier A plugins that add or 
 
 Action hooks let plugins react to core events (fire-and-forget, side effects only).
 
+Handlers of core events run after the transaction of the request commits, on their own database connection. They do not run when the request is rolled back. An error in a handler is logged and does not affect the request.
+
 ### Subscribing to hooks
 
 **Programmatic (in `register()`):**
 
 ```typescript
-import type { PluginContext } from '@saas/plugins-core'
-import { hookRegistry } from '@saas/plugins-core'
+import type { ServerPluginContext } from '@saas/plugins-core'
 
-export function register(context: PluginContext): void {
-  hookRegistry.addAction('auth:logged_in', context.pluginId, async (data) => {
+export function register({ hooks }: ServerPluginContext): void {
+  hooks.registerAction('auth:logged_in', async (data) => {
     // Track DAU/MAU
     await recordActiveUser(data.userId, data.tenantId)
   })
 
-  hookRegistry.addAction('billing:subscription_created', context.pluginId, async (data) => {
+  hooks.registerAction('billing:subscription_created', async (data) => {
     // Track MRR
     await recordMrr(data.tenantId, data.amount, data.currency, data.interval)
   })
 }
 ```
+
+Register through the `hooks` argument: the shared `hookRegistry` skips the capability checks and the isolation described above.
 
 **Declarative (in `plugin.meta.json`):**
 
@@ -536,7 +578,7 @@ export function register(context: PluginContext): void {
 |------|---------|-------|
 | `team:created` | `{ tenantId, ownerId, type }` | `type`: `'personal'` \| `'team'`. |
 | `team:updated` | `{ tenantId, updatedFields }` | `updatedFields`: array of changed field names. |
-| `team:deleted` | `{ tenantId, tenantName }` | Fired before deletion. |
+| `team:deleted` | `{ tenantId, tenantName }` | Fired after deletion. |
 | `team:member_added` | `{ tenantId, userId, role }` | Member added to team. |
 | `team:member_removed` | `{ tenantId, userId, role }` | Member removed by admin. |
 | `team:member_left` | `{ tenantId, userId, role }` | Member voluntarily left. |
@@ -548,7 +590,7 @@ export function register(context: PluginContext): void {
 |------|---------|-------|
 | `billing:customer_created` | `{ tenantId, customerId }` | Stripe customer created for tenant. |
 | `billing:subscription_created` | `{ tenantId, subscriptionId, tierId, providerSubscriptionId, amount, currency, interval }` | `amount` in cents, `interval`: `'month'` \| `'year'`. |
-| `billing:subscription_updated` | `{ tenantId, subscriptionId, status, previousStatus, tierId, amount, currency, interval }` | Status or plan changed. |
+| `billing:subscription_updated` | `{ tenantId, subscriptionId, status, previousStatus, tierId, amount, currency, interval }` | Status or plan changed. `status` and `previousStatus`: `'active'` \| `'expired'` \| `'cancelled'`. |
 | `billing:subscription_cancelled` | `{ tenantId, subscriptionId, tierId }` | Subscription cancelled. |
 | `billing:invoice_paid` | `{ tenantId, subscriptionId, amountPaid, currency, invoiceId }` | Invoice payment succeeded. |
 | `billing:payment_failed` | `{ tenantId, subscriptionId, invoiceId }` | Invoice payment failed. |
@@ -564,16 +606,16 @@ export function register(context: PluginContext): void {
 ### Example: Analytics plugin
 
 ```typescript
-import { hookRegistry } from '@saas/plugins-core'
+import type { ServerPluginContext } from '@saas/plugins-core'
 
-export function register({ pluginId }: { pluginId: string }): void {
+export function register({ hooks }: ServerPluginContext): void {
   // DAU/MAU tracking
-  hookRegistry.addAction('auth:logged_in', pluginId, async ({ userId, tenantId }) => {
+  hooks.registerAction('auth:logged_in', async ({ userId, tenantId }) => {
     await db.query('INSERT INTO plugin_analytics_active_users ...')
   })
 
   // MRR tracking
-  hookRegistry.addAction('billing:subscription_created', pluginId, async (data) => {
+  hooks.registerAction('billing:subscription_created', async (data) => {
     const mrr = data.interval === 'year'
       ? (data.amount ?? 0) / 12
       : (data.amount ?? 0)
@@ -581,12 +623,12 @@ export function register({ pluginId }: { pluginId: string }): void {
   })
 
   // Churn tracking
-  hookRegistry.addAction('billing:subscription_cancelled', pluginId, async ({ tenantId }) => {
+  hooks.registerAction('billing:subscription_cancelled', async ({ tenantId }) => {
     await db.query('UPDATE plugin_analytics_mrr SET churned_at = NOW() ...')
   })
 
   // LTV tracking
-  hookRegistry.addAction('billing:invoice_paid', pluginId, async ({ tenantId, amountPaid }) => {
+  hooks.registerAction('billing:invoice_paid', async ({ tenantId, amountPaid }) => {
     await db.query('UPDATE plugin_analytics_ltv SET total = total + $1 ...')
   })
 }

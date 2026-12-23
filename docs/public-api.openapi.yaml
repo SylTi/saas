@@ -230,15 +230,24 @@ paths:
       description: Requires the enabled Notes plugin and its note-read ability.
       parameters:
         - $ref: '#/components/parameters/TenantHeader'
+        - name: page
+          in: query
+          schema: { type: integer, minimum: 1, default: 1 }
+        - name: limit
+          in: query
+          description: Values above 100 are lowered to 100.
+          schema: { type: integer, minimum: 1, default: 50 }
       responses:
         '200':
-          description: Workspace notes under data.
+          description: Page of workspace notes under data, newest first, with the first 300 characters of their content. Page totals are under meta.
         '400':
           description: Missing workspace context.
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
           description: Workspace, plugin, or Notes access denied.
+        '422':
+          description: Invalid page or limit.
 components:
   securitySchemes:
     session:

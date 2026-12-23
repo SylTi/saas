@@ -10,6 +10,60 @@ Base URL: `/api/v1`
 
 Most endpoints require authentication via session cookies. Protected endpoints return `401 Unauthorized` if not authenticated.
 
+A session lasts 24 hours from sign-in. Resetting or changing the password, enabling or disabling MFA, and `POST /auth/logout-all` end the other sessions of the user.
+
+### Log In
+
+```
+POST /api/v1/auth/login
+```
+
+**Request Body:** `{ "email": "...", "password": "...", "mfaCode"?: "123456" }`
+
+When the account uses MFA and `mfaCode` is missing, the response is `200` with `{ "data": { "requiresMfa": true } }` and no session: send the request again with `mfaCode`. An authenticator code is accepted once.
+
+**Errors:** `401` `InvalidCredentials`, `401` `InvalidMfaCode`. An installed sign-in policy can refuse the method with `403`; when that policy cannot be checked, the response is `503`.
+
+### Complete an OAuth Sign-In with MFA
+
+After an OAuth sign-in to an account that uses MFA, the callback redirects to `/login?mfaRequired=true` and the session holds the pending sign-in. Send the code to finish it.
+
+```
+POST /api/v1/auth/mfa/challenge
+```
+
+**Request Body:** `{ "code": "123456" }` (authenticator or backup code)
+
+**Response:** same as a successful login.
+
+**Errors:** `401` `MfaChallengeExpired` (start the sign-in again), `401` `InvalidMfaCode`
+
+### Enable MFA
+
+```
+POST /api/v1/auth/mfa/enable
+```
+
+**Authentication:** Required
+
+**Request Body:** `{ "code": "123456" }`. The secret stays on the server between `POST /auth/mfa/setup` and this call.
+
+**Errors:** `400` `MfaSetupExpired` (call setup again), `400` `MfaAlreadyEnabled`, `400` `InvalidCode`
+
+### Log Out Everywhere
+
+Ends every session of the user, including the current one.
+
+```
+POST /api/v1/auth/logout-all
+```
+
+**Authentication:** Required
+
+### OAuth Callback Errors
+
+`GET /auth/oauth/:provider/callback` always answers with a redirect. A failed sign-in goes to `/login?error=<code>` on the frontend: `invalid_provider`, `session_expired`, `access_denied`, `sign_in_denied` or `authentication_failed`.
+
 ## Response Format
 
 All responses follow this format:
@@ -25,6 +79,36 @@ All responses follow this format:
   "errors"?: [{ "field": "email", "message": "...", "rule": "..." }]
 }
 ```
+
+Unexpected server errors never describe their cause in production. The body carries an id that also appears in the server logs:
+
+```json
+{
+  "error": "InternalServerError",
+  "message": "An unexpected error occurred",
+  "requestId": "..."
+}
+```
+
+A request that fails with an unhandled error leaves no partial change in the database.
+
+## Rate Limits
+
+A request over the limit gets `429`. "Address" is the client IP address (an IPv6 client counts as its /64 network).
+
+| Endpoints | Limit |
+|-----------|-------|
+| `POST /auth/login` | 5 per 15 minutes per address, and 20 per 15 minutes per account |
+| `POST /auth/mfa/challenge` | 5 per 15 minutes per address (shared with login), and 20 per 15 minutes per account |
+| `POST /auth/register` | 3 per hour per address |
+| `POST /auth/forgot-password` | 3 per hour per address |
+| `POST /auth/reset-password` | 10 per hour per address |
+| `POST /auth/resend-verification` | 3 per hour per user |
+| `PUT /auth/password`, `POST /auth/mfa/disable`, `POST /auth/mfa/regenerate-backup-codes` | 5 per 15 minutes per user, shared |
+| Redeem coupon, validate discount code, checkout with a discount code | 10 per 15 minutes per user, shared |
+| Plugin routes (`/apps/*`) | 300 per minute per user; public routes 20 per minute per address |
+| Admin endpoints | 100 per minute per user |
+| Other API endpoints | 100 per minute per user, or 20 per minute per address when signed out |
 
 ---
 
@@ -454,6 +538,8 @@ POST /api/v1/billing/cancel
 }
 ```
 
+The subscription stays active until the end of the paid period. Cancelling a subscription that is already cancelled at the provider succeeds.
+
 ### Validate Discount Code
 
 Validate a discount code before checkout.
@@ -876,6 +962,8 @@ PUT /api/v1/admin/tenants/:id/quotas
 }
 ```
 
+Each limit is a whole number of at least 1, or `null` to use the default. Anything else returns `422`.
+
 ---
 
 ## Admin - Users (Additional Actions)
@@ -922,6 +1010,12 @@ DELETE /api/v1/admin/users/:id
 ```
 
 **Authentication:** Required (Admin)
+
+Deletes the user and their personal workspace.
+
+**Errors:**
+- `400` `ValidationError` - Admins cannot delete their own account here
+- `409` `ConflictError` - The user owns a team workspace, their personal workspace has other members or an active paid subscription, or other records still depend on the user
 
 ---
 
@@ -1216,10 +1310,12 @@ POST /api/v1/webhooks/stripe
 **Headers:**
 - `stripe-signature`: Stripe webhook signature
 
+Set the endpoint to API version `2025-03-31.basil` or later.
+
 **Supported Events:**
 - `checkout.session.completed` - Creates/updates subscription after successful checkout
-- `customer.subscription.updated` - Handles subscription changes (plan upgrades/downgrades)
-- `customer.subscription.deleted` - Handles subscription cancellation
+- `customer.subscription.updated` - Handles subscription changes (plan changes, cancellation at the end of the period)
+- `customer.subscription.deleted` - Ends the subscription
 - `invoice.payment_failed` - Logs payment failures, optionally marks subscription as past_due
 - `invoice.payment_succeeded` - Updates subscription expiration, sends confirmation
 - `checkout.session.async_payment_succeeded` - Fulfils plugin purchases paid with async payment methods
@@ -1276,9 +1372,11 @@ POST /api/v1/webhooks/lemonsqueezy
 - `x-signature`: HMAC-SHA256 hex digest of the raw body
 
 **Supported Events:**
-- `order_created` - Creates subscription after successful checkout
+- `subscription_created` - Creates subscription after successful checkout
+- `order_created` - Fulfils plugin purchases (subscription orders are ignored)
 - `subscription_updated` - Handles subscription changes
-- `subscription_cancelled` - Handles subscription cancellation
+- `subscription_cancelled` - Schedules the end of the subscription
+- `subscription_expired` - Ends the subscription
 - `subscription_payment_failed` - Logs payment failures
 - `subscription_payment_success` - Updates subscription expiration
 - `order_refunded` - Claws back plugin purchase refunds (other refunded orders are ignored)
@@ -1299,11 +1397,12 @@ POST /api/v1/webhooks/polar
 - `webhook-signature`: Standard Webhooks signature (`v1,BASE64_HMAC`)
 
 **Supported Events:**
-- `checkout.created` (status: succeeded) - Creates subscription after successful checkout
-- `subscription.updated` - Handles subscription changes
-- `subscription.revoked` / `subscription.canceled` - Handles subscription cancellation
-- `order.created` - Updates subscription expiration on payment success; fulfils paid plugin purchases
-- `order.paid` - Fulfils plugin purchases
+- `checkout.updated` (status: succeeded) - Creates subscription after successful checkout
+- `subscription.updated` / `subscription.active` - Handles subscription changes
+- `subscription.canceled` - Schedules the end of the subscription
+- `subscription.revoked` - Ends the subscription
+- `order.created` - Fulfils plugin purchases that are already paid
+- `order.paid` - Updates subscription expiration on payment success; fulfils plugin purchases
 - `order.refunded` - Claws back plugin purchase refunds
 
 **Response:** Same format as Stripe webhook.
@@ -1312,7 +1411,7 @@ POST /api/v1/webhooks/polar
 
 ## Tenants
 
-User-facing endpoints for managing tenants.
+User-facing endpoints for managing tenants. Tenant, member and invitation ids are numeric; any other value returns `404`.
 
 ### List User's Tenants
 
@@ -1359,8 +1458,7 @@ POST /api/v1/tenants
 **Request Body:**
 ```json
 {
-  "name": "My Team",
-  "slug": "my-team"
+  "name": "My Team"
 }
 ```
 
@@ -1396,8 +1494,7 @@ PUT /api/v1/tenants/:id
 **Request Body:**
 ```json
 {
-  "name": "New Name",
-  "slug": "new-slug"
+  "name": "New Name"
 }
 ```
 
@@ -1414,12 +1511,15 @@ POST /api/v1/tenants/:id/switch
 **Response:**
 ```json
 {
-  "data": null,
+  "data": {
+    "currentTenantId": 2,
+    "tenant": { "id": 2, "name": "Acme Corp", "slug": "acme-corp" }
+  },
   "message": "Switched to tenant successfully"
 }
 ```
 
-### Add Member
+### Add Member (Removed)
 
 ```
 POST /api/v1/tenants/:id/members
@@ -1427,13 +1527,7 @@ POST /api/v1/tenants/:id/members
 
 **Authentication:** Required (must be admin)
 
-**Request Body:**
-```json
-{
-  "email": "member@example.com",
-  "role": "member"
-}
-```
+Always returns `410` `InvitationRequired`: people join through [an invitation](#send-invitation) that they accept. Callers without the permission get `403`.
 
 ### Update Member Role
 
@@ -1472,17 +1566,9 @@ GET /api/v1/tenants/:id/quotas
 PUT /api/v1/tenants/:id/quotas
 ```
 
-**Authentication:** Required (must be owner or admin)
+**Authentication:** Required
 
-**Request Body:**
-```json
-{
-  "maxMembers": 25,
-  "maxPendingInvitations": 25,
-  "maxAuthTokensPerTenant": 500,
-  "maxAuthTokensPerUser": 100
-}
-```
+Always returns `403` `Forbidden`: the limits come from the plan. A platform admin can change them with `PUT /api/v1/admin/tenants/:id/quotas`.
 
 ### Leave Tenant
 
@@ -1500,6 +1586,11 @@ DELETE /api/v1/tenants/:id
 
 **Authentication:** Required (must be owner)
 
+Cancels the active subscription at the payment provider first.
+
+**Errors:**
+- `409` `SubscriptionCancellationFailed` - The provider refused the cancellation; the tenant was not deleted
+
 ### Send Invitation
 
 ```
@@ -1515,6 +1606,23 @@ POST /api/v1/tenants/:id/invitations
   "role": "viewer"
 }
 ```
+
+**Response (201):**
+```json
+{
+  "data": {
+    "id": 7,
+    "email": "invitee@example.com",
+    "role": "viewer",
+    "status": "pending",
+    "expiresAt": "2025-01-08T00:00:00.000Z",
+    "invitationLink": "https://app.example.com/tenant/invite?token=..."
+  },
+  "message": "Invitation sent successfully"
+}
+```
+
+The email is stored in its canonical form, so it can differ from the submitted spelling.
 
 ### List Invitations
 
@@ -1539,6 +1647,8 @@ GET /api/v1/invitations/:token
 ```
 
 **Authentication:** Not required
+
+The inviter is `null` when their account no longer exists.
 
 ### Accept Invitation
 
@@ -1650,19 +1760,22 @@ GET /api/v1/dashboard/stats
 ```json
 {
   "data": {
-    "totalTenants": 2,
-    "ownedTenants": 1,
-    "memberTenants": 1,
-    "currentTenant": {
-      "id": 1,
-      "name": "Personal Workspace",
-      "type": "personal"
-    },
-    "currentSubscription": {
-      "tier": "pro",
-      "status": "active",
-      "expiresAt": "2025-01-01T00:00:00.000Z"
-    }
+    "accountAgeDays": 120,
+    "totalLogins": 42,
+    "lastLoginAt": "2025-01-01T00:00:00.000Z",
+    "emailVerified": true,
+    "mfaEnabled": false,
+    "subscriptionTier": "pro",
+    "subscriptionExpiresAt": "2025-02-01T00:00:00.000Z",
+    "connectedOAuthAccounts": 1,
+    "recentActivity": [
+      {
+        "method": "password",
+        "success": true,
+        "ipAddress": "203.0.113.10",
+        "createdAt": "2025-01-01T00:00:00.000Z"
+      }
+    ]
   }
 }
 ```
@@ -1835,6 +1948,8 @@ PUT /api/v1/plugins/:pluginId/config
 }
 ```
 
+Secret values are returned as `[REDACTED]`. Sending `[REDACTED]` back keeps the stored value; it returns `422` when no value is stored for that key.
+
 ---
 
 ## Plugin: Notes (Example)
@@ -1845,6 +1960,8 @@ The Notes plugin demonstrates a Tier B plugin with CRUD operations and a one-off
 
 **Note:** This plugin requires the tenant to have it enabled first via `POST /api/v1/plugins/notes/enable`.
 
+**Errors:** `404` for a note id that is not a positive integer, `422` `ValidationError` for invalid input.
+
 ### List Notes
 
 ```
@@ -1854,6 +1971,18 @@ GET /api/v1/apps/notes/notes
 **Authentication:** Required
 **Headers:**
 - `X-Tenant-ID`: Required tenant ID
+
+**Query Parameters:**
+- `page`: Page number (default: 1)
+- `limit`: Notes per page (default: 50; values above 100 are lowered to 100)
+
+**Response:** newest first. `content` is limited to the first 300 characters: get the note to read it in full.
+```json
+{
+  "data": [{ "id": 1, "title": "My Note", "content": "Note content here" }],
+  "meta": { "total": 1, "perPage": 50, "currentPage": 1, "lastPage": 1 }
+}
+```
 
 ### Get Note
 
@@ -1883,6 +2012,8 @@ POST /api/v1/apps/notes/notes
 }
 ```
 
+`title` is required (1 to 255 characters). `content` is optional (up to 50,000 characters).
+
 ### Update Note
 
 ```
@@ -1900,6 +2031,8 @@ PUT /api/v1/apps/notes/notes/:id
   "content": "Updated content"
 }
 ```
+
+Same limits as creation. `"content": null` clears the content.
 
 ### Delete Note
 

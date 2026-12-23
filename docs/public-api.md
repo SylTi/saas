@@ -12,6 +12,8 @@ Use the [OpenAPI document](public-api.openapi.yaml) for the routes covered by th
 1. Send `POST /api/v1/auth/login` with `email` and `password` as JSON.
    Keep the session cookies for subsequent requests. If the response contains
    `data.requiresMfa: true`, repeat login with `mfaCode` before using the session.
+   A session lasts 24 hours and ends earlier when the user changes their password
+   or MFA settings, or calls `POST /api/v1/auth/logout-all`.
 2. Use `GET /api/v1/auth/me` to read the signed-in user and current workspace.
    Use `GET /api/v1/tenants` to list the user's workspaces.
 3. Call `POST /api/v1/tenants/{id}/switch` to update the user's selected
@@ -60,8 +62,8 @@ membership with the appropriate Notes ability.
 
 | Method and path | Behavior |
 | --- | --- |
-| `GET /api/v1/apps/notes/notes` | List workspace notes. |
-| `POST /api/v1/apps/notes/notes` | Create a note with `title` and optional `content`. |
+| `GET /api/v1/apps/notes/notes` | List workspace notes, newest first. Takes `page` and `limit` (50 by default, 100 at most) and returns page totals in `meta`. `content` holds the first 300 characters. |
+| `POST /api/v1/apps/notes/notes` | Create a note with `title` (255 characters at most) and optional `content` (50,000 at most). |
 | `GET /api/v1/apps/notes/notes/{id}` | Read a note. |
 | `PUT /api/v1/apps/notes/notes/{id}` | Update a note's `title` or `content`. |
 | `DELETE /api/v1/apps/notes/notes/{id}` | Delete a note. |
@@ -72,6 +74,7 @@ JSON responses usually put records under `data` and may include a `message`.
 Check the HTTP status first. Requests can return `401` when a session is missing
 or invalid, `403` when membership or permissions are insufficient, `422` when
 input validation fails, and `429` on rate-limited routes. Check any `error` and
-`errors` fields for endpoint-specific details.
+`errors` fields for endpoint-specific details. A `500` response includes a
+`requestId` to quote to the operator.
 
 See the [endpoint reference](API.md) for plugin and deployment-specific APIs.

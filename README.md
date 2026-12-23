@@ -89,8 +89,11 @@ Le frontend est configuré par défaut pour se connecter à `http://localhost:33
 Si nécessaire, créer `apps/web/.env.local` :
 ```env
 NEXT_PUBLIC_API_URL=http://localhost:3333
-USER_COOKIE_SECRET=your-app-key-from-apps/api/.env
+USER_COOKIE_SECRET=même-valeur-que-dans-apps/api/.env
 ```
+
+En développement, l'API écrit elle-même ces valeurs dans `apps/web/.env.development.local`.
+Pour la production, voir [Mise en production](#mise-en-production).
 
 ## Démarrage
 
@@ -113,12 +116,11 @@ pnpm run dev
 
 - **Frontend**: http://localhost:3000
 - **Backend API**: http://localhost:3333
-- **API Health Check**: http://localhost:3333/api/v1/users
+- **API Health Check**: http://localhost:3333/
 
 ## Routes API Disponibles
 
-- `GET /api/v1/users` - Liste des utilisateurs
-- `GET /api/v1/users/:id` - Détail d'un utilisateur
+Voir [docs/API.md](./docs/API.md).
 
 ## Tests
 
@@ -215,7 +217,7 @@ pnpm --filter web run typecheck
 First shell:
 ```bash
 cd apps/api
-NODE_ENV=test node ace migration:fresh --seed
+NODE_ENV=test node ace db:assert-local --database=saas_test && NODE_ENV=test node ace migration:fresh --seed
 NODE_ENV=test node ace serve
 ```
 Second shell:
@@ -226,7 +228,7 @@ pnpm --filter web run e2e
 ### Running tests
 ```bash
 cd apps/api
-NODE_ENV=test node ace migration:fresh
+NODE_ENV=test node ace db:assert-local --database=saas_test && NODE_ENV=test node ace migration:fresh
 NODE_ENV=test node ace db:seed
 node ace test functional
 ```
@@ -289,6 +291,56 @@ pnpm run build
 # - apps/web/.next/
 # - apps/api/build/
 ```
+
+## Mise en production
+
+Exécuter les migrations **avant** de déployer le nouveau code : l'API lit des colonnes qu'elles créent.
+
+### API
+
+Toutes les variables sont décrites dans `apps/api/.env.example`. Aucune de celles-ci n'est obligatoire,
+mais leur valeur par défaut ne convient pas à tous les déploiements :
+
+| Variable | Quand la définir |
+|----------|------------------|
+| `USER_COOKIE_SECRET` | Recommandé. Sans elle, `APP_KEY` est utilisée : le serveur web détient alors la clé qui protège les sessions de l'API. Même valeur pour l'API et le serveur web. |
+| `ENCRYPTION_MASTER_KEY` | Recommandé. Sans elle, `APP_KEY` est utilisée : changer `APP_KEY` rend les données chiffrées illisibles. Sur un déploiement existant, la définir d'abord à la valeur actuelle de `APP_KEY`, puis faire une rotation. Une clé définie de moins de 32 caractères empêche le démarrage. |
+| `TRUST_PROXY` | L'API est derrière un répartiteur de charge sur une autre machine. Sinon tous les clients partagent son adresse et ses limites de débit. |
+| `LIMITER_STORE=database` | Plusieurs instances de l'API tournent. Par défaut, les compteurs restent dans la mémoire de chaque processus. |
+| `DB_SSL`, `DB_SSL_CA` | La base est jointe par le réseau. Le certificat du serveur est toujours vérifié. |
+| `DB_ENFORCE_RLS`, `DB_APP_USER`, `DB_APP_PASSWORD` | Pour que PostgreSQL applique l'isolation entre tenants. Voir ci-dessous. |
+
+Au démarrage en production, l'API écrit un avertissement pour chaque secret remplacé par `APP_KEY` et pour une
+`APP_KEY` de moins de 32 caractères.
+
+#### Rôle de base de données
+
+PostgreSQL n'applique pas la RLS aux superusers ni aux rôles `BYPASSRLS`, comme `postgres` sur Docker et Supabase.
+Quand l'API se connecte avec un tel rôle, elle l'indique dans un avertissement au démarrage.
+
+Pour appliquer la RLS, créer un rôle restreint avec `infra/postgres/create-runtime-role.sql`, puis définir
+`DB_ENFORCE_RLS=true`, `DB_APP_USER` et `DB_APP_PASSWORD`. L'API refuse alors de démarrer si ce rôle contourne la RLS.
+Ne pas encore l'activer en production : sous un rôle restreint, la page d'un tenant (membres, limites),
+l'acceptation d'une invitation et la navigation ne trouvent pas encore toutes leurs lignes.
+Les migrations gardent le rôle propriétaire :
+
+```bash
+node ace migration:run --connection=postgres_admin
+```
+
+### Frontend
+
+| Variable | Lue | Rôle |
+|----------|-----|------|
+| `NEXT_PUBLIC_API_URL` | au build | URL publique de l'API, compilée dans le code du navigateur |
+| `API_URL` | au build et au démarrage | URL de l'API pour le serveur web. Son origine doit figurer dans `apps/web/lib/server/api-base-url.ts`, ou `TRUST_UNLISTED_API_ORIGINS=true` |
+| `USER_COOKIE_SECRET` | au démarrage | Même valeur que pour l'API |
+
+Définir `API_URL` et `NEXT_PUBLIC_API_URL` dans l'environnement de la commande de build, pas dans un fichier `.env` :
+`pnpm run build` utilise `http://localhost:3333` quand elles en sont absentes, et l'affiche dans un avertissement.
+
+Le serveur web et l'API doivent être servis par le même nom d'hôte public : le navigateur envoie le cookie de
+session de l'API aux deux.
 
 ## Documentation
 

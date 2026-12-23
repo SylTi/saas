@@ -45,14 +45,15 @@ docker-compose down -v postgres-test
 
 **Configuration:**
 - Image: postgres:15-alpine
-- Port: 5433 (pour éviter conflit avec PostgreSQL local)
+- Port: 5433 (pour éviter conflit avec PostgreSQL local), accessible uniquement depuis cette machine (`127.0.0.1`)
 - Database: saas_test
-- User: postgres
+- User: postgres (migrations et préparation des données)
 - Password: postgres
+- Rôle de l'application: `app_user`, sans privilège superuser, pour que les règles RLS s'appliquent pendant les tests. Il est créé au premier démarrage du container par `infra/postgres/init-test-db.sql`
 
 ### postgres-dev (Port 5432) - Optionnel
 
-Base de données locale pour le développement (alternative à Supabase).
+Base de données locale pour le développement (alternative à Supabase). Elle est aussi limitée à `127.0.0.1`.
 
 ```bash
 # Démarrer
