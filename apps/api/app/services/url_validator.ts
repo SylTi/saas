@@ -7,7 +7,7 @@
  * SECURITY NOTES:
  *
  * 1. This validator should be called at request time, not just at config save time.
- *    Both OIDC and SAML providers call this during discovery/validation.
+ *    Call validateExternalUrl() immediately before each outbound request.
  *
  * 2. TOCTOU (Time-of-Check-Time-of-Use) Limitation:
  *    There is a theoretical window between DNS validation and the actual HTTP
@@ -219,31 +219,5 @@ export async function validateExternalUrl(url: string): Promise<void> {
       throw error
     }
     throw new Error(`Failed to validate URL hostname: ${hostname}`)
-  }
-}
-
-/**
- * Validate an issuer URL for OIDC
- * Same as validateExternalUrl but with better error context
- */
-export async function validateOidcIssuerUrl(issuerUrl: string): Promise<void> {
-  try {
-    await validateExternalUrl(issuerUrl)
-  } catch (error) {
-    const message = error instanceof Error ? error.message : 'Unknown error'
-    throw new Error(`Invalid OIDC issuer URL: ${message}`)
-  }
-}
-
-/**
- * Validate SSO URL for SAML
- * Same as validateExternalUrl but with better error context
- */
-export async function validateSamlSsoUrl(ssoUrl: string): Promise<void> {
-  try {
-    await validateExternalUrl(ssoUrl)
-  } catch (error) {
-    const message = error instanceof Error ? error.message : 'Unknown error'
-    throw new Error(`Invalid SAML SSO URL: ${message}`)
   }
 }

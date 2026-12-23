@@ -7,91 +7,22 @@
  * Usage:
  *   node ace encryption:rotate --dry-run        # Preview what would be migrated
  *   node ace encryption:rotate                  # Migrate all encrypted fields
- *   node ace encryption:rotate --table=tenant_sso_configs  # Migrate specific table
+ *   node ace encryption:rotate --table=users    # Migrate specific table
  */
 
 import { BaseCommand, flags } from '@adonisjs/core/ace'
 import type { CommandOptions } from '@adonisjs/core/types/ace'
 import db from '@adonisjs/lucid/services/db'
 import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
-import { EncryptionService, encryptionService } from '#services/encryption_service'
+import { encryptedColumnRegistry, type EncryptedColumn } from '#services/encrypted_columns'
+import { encryptionService } from '#services/encryption_service'
 import { systemOps } from '#services/system_operation_service'
-
-interface EncryptedColumn {
-  table: string
-  column: string
-  idColumn: string
-  tenantIdColumn: string | null
-  // Must build the same AAD as the model that owns the column (undefined = no AAD)
-  aadTemplate: (row: Record<string, unknown>) => string | undefined
-}
 
 interface RotationResult {
   processed: number
   updated: number
   errors: number
 }
-
-// Registry of encrypted columns in the database
-const ENCRYPTED_COLUMNS: EncryptedColumn[] = [
-  {
-    table: 'users',
-    column: 'mfa_secret',
-    idColumn: 'id',
-    tenantIdColumn: null,
-    aadTemplate: () => undefined,
-  },
-  {
-    table: 'oauth_accounts',
-    column: 'access_token',
-    idColumn: 'id',
-    tenantIdColumn: null,
-    aadTemplate: () => undefined,
-  },
-  {
-    table: 'oauth_accounts',
-    column: 'refresh_token',
-    idColumn: 'id',
-    tenantIdColumn: null,
-    aadTemplate: () => undefined,
-  },
-  {
-    table: 'tenant_sso_configs',
-    column: 'oidc_client_secret',
-    idColumn: 'id',
-    tenantIdColumn: 'tenant_id',
-    aadTemplate: (row) =>
-      EncryptionService.buildAAD({
-        tenantId: row.tenant_id as number,
-        table: 'tenant_sso_configs',
-        field: 'oidcClientSecret',
-      }),
-  },
-  {
-    table: 'tenant_sso_configs',
-    column: 'saml_certificate',
-    idColumn: 'id',
-    tenantIdColumn: 'tenant_id',
-    aadTemplate: (row) =>
-      EncryptionService.buildAAD({
-        tenantId: row.tenant_id as number,
-        table: 'tenant_sso_configs',
-        field: 'samlCertificate',
-      }),
-  },
-  {
-    table: 'tenant_sso_configs',
-    column: 'saml_private_key',
-    idColumn: 'id',
-    tenantIdColumn: 'tenant_id',
-    aadTemplate: (row) =>
-      EncryptionService.buildAAD({
-        tenantId: row.tenant_id as number,
-        table: 'tenant_sso_configs',
-        field: 'samlPrivateKey',
-      }),
-  },
-]
 
 export default class EncryptionRotate extends BaseCommand {
   static commandName = 'encryption:rotate'
@@ -120,9 +51,10 @@ export default class EncryptionRotate extends BaseCommand {
     this.logger.info('')
 
     // Filter columns if table specified
+    const encryptedColumns = await encryptedColumnRegistry.all()
     const candidateColumns = this.table
-      ? ENCRYPTED_COLUMNS.filter((c) => c.table === this.table)
-      : ENCRYPTED_COLUMNS
+      ? encryptedColumns.filter((c) => c.table === this.table)
+      : encryptedColumns
 
     if (candidateColumns.length === 0) {
       this.logger.error(`No encrypted columns found for table: ${this.table}`)

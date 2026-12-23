@@ -8,6 +8,7 @@ import db from '@adonisjs/lucid/services/db'
 import env from '#start/env'
 import OAuthAccount from '#models/oauth_account'
 import User from '#models/user'
+import { encryptedColumnRegistry, type EncryptedColumn } from '#services/encrypted_columns'
 import { EncryptionService, encryptionService } from '#services/encryption_service'
 import EncryptionRotate from '../../commands/encryption_rotate.js'
 import { truncateAllTables } from '../bootstrap.js'
@@ -153,5 +154,99 @@ test.group('encryption:rotate', (group) => {
 
     command.assertExitCode(1)
     assert.equal(await storedMfaSecret(userId), concurrentValue)
+  })
+})
+
+test.group('encryption:rotate with columns of an optional module', (group) => {
+  const originalMasterKey = env.get('ENCRYPTION_MASTER_KEY')
+  const originalLoader = Reflect.get(encryptedColumnRegistry, 'loadExtension')
+  const TABLE = 'test_extension_secrets'
+  const adminSchema = () => db.connection('postgres_admin').schema
+
+  const buildAad = (tenantId: unknown): string =>
+    EncryptionService.buildAAD({ tenantId: tenantId as number, table: TABLE, field: 'secret' })
+
+  const extensionColumn = (table: string): EncryptedColumn => ({
+    table,
+    column: 'secret',
+    idColumn: 'id',
+    tenantIdColumn: 'tenant_id',
+    aadTemplate: (row) => buildAad(row.tenant_id),
+  })
+
+  function installExtension(load: () => Promise<EncryptedColumn[]>): void {
+    Reflect.set(encryptedColumnRegistry, 'loadExtension', load)
+  }
+
+  group.each.setup(async () => {
+    await truncateAllTables()
+    ace.ui.switchMode('raw')
+    restartWithMasterKey(`${NEW_KEY},${OLD_KEY}`)
+
+    return async () => {
+      Reflect.set(encryptedColumnRegistry, 'loadExtension', originalLoader)
+      ace.ui.switchMode('normal')
+      restartWithMasterKey(originalMasterKey)
+      await adminSchema().dropTableIfExists(TABLE)
+    }
+  })
+
+  test('rotates a registered column with its own AAD, next to the core ones', async ({
+    assert,
+  }) => {
+    await adminSchema().dropTableIfExists(TABLE)
+    await adminSchema().createTable(TABLE, (table) => {
+      table.increments('id')
+      table.integer('tenant_id').notNullable()
+      table.text('secret')
+    })
+    await db
+      .connection('postgres_admin')
+      .table(TABLE)
+      .multiInsert(
+        [7, 8].map((tenantId) => ({
+          tenant_id: tenantId,
+          secret: new EncryptionService(OLD_KEY).encrypt(`secret-${tenantId}`, buildAad(tenantId)),
+        }))
+      )
+    const userId = await createUserWithStoredSecret('core@example.com', legacyEncrypt('MFASECRET'))
+    installExtension(async () => [extensionColumn(TABLE)])
+
+    const command = await runRotation()
+    command.assertSucceeded()
+
+    restartWithMasterKey(NEW_KEY)
+    const rows = await db.connection('postgres_admin').from(TABLE).orderBy('tenant_id')
+    assert.deepEqual(
+      rows.map((row) => encryptionService.decrypt(row.secret, buildAad(row.tenant_id))),
+      ['secret-7', 'secret-8']
+    )
+    assert.throws(() => encryptionService.decrypt(rows[0].secret, buildAad(8)))
+    const user = await User.findOrFail(userId)
+    assert.equal(user.mfaSecret, 'MFASECRET')
+  })
+
+  test('skips a registered column whose table is not present', async ({ assert }) => {
+    const userId = await createUserWithStoredSecret('core@example.com', legacyEncrypt('MFASECRET'))
+    installExtension(async () => [extensionColumn('test_missing_table')])
+
+    const command = await runRotation()
+    command.assertSucceeded()
+
+    restartWithMasterKey(NEW_KEY)
+    const user = await User.findOrFail(userId)
+    assert.equal(user.mfaSecret, 'MFASECRET')
+  })
+
+  test('changes nothing when an installed module fails to load', async ({ assert }) => {
+    const stored = legacyEncrypt('MFASECRET')
+    const userId = await createUserWithStoredSecret('core@example.com', stored)
+    installExtension(() => Promise.reject(new Error('broken module')))
+
+    const command = await ace.create(EncryptionRotate, [])
+
+    await assert.rejects(() => command.exec(), 'broken module')
+    command.assertFailed()
+    assert.equal(await storedMfaSecret(userId), stored)
   })
 })

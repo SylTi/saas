@@ -172,7 +172,7 @@ export default await Env.create(new URL('../', import.meta.url), {
 
   /*
   |----------------------------------------------------------
-  | Variables for at-rest encryption (secrets, SSO configs)
+  | Variables for at-rest encryption (secrets)
   |----------------------------------------------------------
   | ENCRYPTION_MASTER_KEY: Dedicated key for encrypting sensitive data at rest.
   | - Must be at least 32 characters (or 32 bytes base64-encoded), checked at startup
