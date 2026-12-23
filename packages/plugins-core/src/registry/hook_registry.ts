@@ -48,7 +48,7 @@ export class HookRegistry {
     this.filters.set(hookName, handlers)
 
     return () => {
-      this.removeFilter(hookName, pluginId)
+      this.removeHandlers(this.filters, hookName, (h) => h === handler)
     }
   }
 
@@ -76,7 +76,7 @@ export class HookRegistry {
     this.actions.set(hookName, handlers)
 
     return () => {
-      this.removeAction(hookName, pluginId)
+      this.removeHandlers(this.actions, hookName, (h) => h === handler)
     }
   }
 
@@ -92,7 +92,7 @@ export class HookRegistry {
     return this.addAction(
       hookName,
       '__core__',
-      (data) => callback(data),
+      callback,
       {
         priority,
       }
@@ -111,7 +111,7 @@ export class HookRegistry {
     return this.addFilter(
       hookName,
       '__core__',
-      (data) => callback(data),
+      callback,
       {
         priority,
       }
@@ -122,36 +122,14 @@ export class HookRegistry {
    * Remove a filter hook.
    */
   removeFilter(hookName: string, pluginId: string): boolean {
-    const handlers = this.filters.get(hookName)
-    if (!handlers) return false
-
-    const filtered = handlers.filter((h) => h.pluginId !== pluginId)
-    if (filtered.length === handlers.length) return false
-
-    if (filtered.length === 0) {
-      this.filters.delete(hookName)
-    } else {
-      this.filters.set(hookName, filtered)
-    }
-    return true
+    return this.removeHandlers(this.filters, hookName, (h) => h.pluginId === pluginId)
   }
 
   /**
    * Remove an action hook.
    */
   removeAction(hookName: string, pluginId: string): boolean {
-    const handlers = this.actions.get(hookName)
-    if (!handlers) return false
-
-    const filtered = handlers.filter((h) => h.pluginId !== pluginId)
-    if (filtered.length === handlers.length) return false
-
-    if (filtered.length === 0) {
-      this.actions.delete(hookName)
-    } else {
-      this.actions.set(hookName, filtered)
-    }
-    return true
+    return this.removeHandlers(this.actions, hookName, (h) => h.pluginId === pluginId)
   }
 
   /**
@@ -184,17 +162,48 @@ export class HookRegistry {
    * If a filter throws, the error is logged and the next filter is called.
    */
   async applyFilters<T>(hookName: string, value: T, ...args: unknown[]): Promise<T> {
+    return this.runFilters(hookName, value, async (callback, current) => {
+      return (await callback(current, ...args)) as T
+    })
+  }
+
+  /**
+   * Apply filters whose results must satisfy a contract.
+   * Each filter gets its own copy of the current value. If it throws or returns an
+   * invalid value, the error is logged and everything it did is discarded.
+   */
+  async applyValidatedFilters<T>(
+    hookName: string,
+    value: T,
+    contract: { clone: (value: T) => T; isValid: (value: unknown) => value is T },
+    ...args: unknown[]
+  ): Promise<T> {
+    return this.runFilters(hookName, value, async (callback, current) => {
+      const next = await callback(contract.clone(current), ...args)
+      if (!contract.isValid(next)) {
+        throw new Error('Filter returned an invalid value; its result was discarded')
+      }
+      return next
+    })
+  }
+
+  /**
+   * Run each filter in priority order, keeping the previous value when one fails.
+   */
+  private async runFilters<T>(
+    hookName: string,
+    value: T,
+    runFilter: (callback: (...args: unknown[]) => unknown, current: T) => Promise<T>
+  ): Promise<T> {
     const handlers = this.filters.get(hookName)
     if (!handlers || handlers.length === 0) {
       return value
     }
 
-    const context = args[0] as Record<string, unknown> | undefined
     let result = value
     for (const handler of handlers) {
       try {
-        const callback = handler.callback as FilterCallback<T>
-        result = await callback(result, context)
+        result = await runFilter(handler.callback as (...args: unknown[]) => unknown, result)
       } catch (error) {
         // Log error but continue with other filters (error isolation)
         console.error(
@@ -213,6 +222,14 @@ export class HookRegistry {
    * If an action throws, the error is logged and the next action is called.
    */
   async doAction<T>(hookName: string, data: T, context?: Record<string, unknown>): Promise<void> {
+    await this.dispatchAction(hookName, data, context)
+  }
+
+  /**
+   * Dispatch an action hook, passing every argument to each callback.
+   * Same ordering and error isolation as doAction.
+   */
+  async dispatchAction(hookName: string, ...args: unknown[]): Promise<void> {
     const handlers = this.actions.get(hookName)
     if (!handlers || handlers.length === 0) {
       return
@@ -220,8 +237,8 @@ export class HookRegistry {
 
     for (const handler of handlers) {
       try {
-        const callback = handler.callback as ActionCallback<T>
-        await callback(data, context)
+        const callback = handler.callback as (...args: unknown[]) => void | Promise<void>
+        await callback(...args)
       } catch (error) {
         // Log error but continue with other actions (error isolation)
         console.error(
@@ -250,15 +267,6 @@ export class HookRegistry {
       const callback = handler.callback as ActionCallback<T>
       await callback(data, context)
     }
-  }
-
-  /**
-   * Dispatch an action hook.
-   * Alias of doAction with variadic arguments for typed facade contracts.
-   */
-  async dispatchAction(hookName: string, ...args: unknown[]): Promise<void> {
-    const data = args.length <= 1 ? args[0] : args
-    await this.doAction(hookName, data)
   }
 
   /**
@@ -299,6 +307,28 @@ export class HookRegistry {
       filters: Array.from(this.filters.keys()),
       actions: Array.from(this.actions.keys()),
     }
+  }
+
+  /**
+   * Remove the matching handlers of a hook. Returns false when none matched.
+   */
+  private removeHandlers(
+    registry: Map<string, HookHandler<unknown>[]>,
+    hookName: string,
+    matches: (handler: HookHandler<unknown>) => boolean
+  ): boolean {
+    const handlers = registry.get(hookName)
+    if (!handlers) return false
+
+    const remaining = handlers.filter((h) => !matches(h))
+    if (remaining.length === handlers.length) return false
+
+    if (remaining.length === 0) {
+      registry.delete(hookName)
+    } else {
+      registry.set(hookName, remaining)
+    }
+    return true
   }
 
   /**

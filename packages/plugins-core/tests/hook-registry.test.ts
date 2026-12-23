@@ -81,4 +81,69 @@ describe('HookRegistry', () => {
 
     await expect(registry.dispatchActionStrict('boot:strict', {})).rejects.toThrow('boom')
   })
+
+  it('unregisters only one of two listeners registered with the same function', async () => {
+    const listener = vi.fn()
+    const unregisterFirst = registry.addAction('test:action', 'plugin-a', listener)
+    const unregisterSecond = registry.addAction('test:action', 'plugin-a', listener)
+
+    unregisterFirst()
+    unregisterFirst()
+    await registry.doAction('test:action', {})
+    expect(listener).toHaveBeenCalledTimes(1)
+
+    unregisterSecond()
+    expect(registry.hasAction('test:action')).toBe(false)
+  })
+
+  it('unregisters only the matching filter of a plugin', async () => {
+    const unregister = registry.addFilter<string>('test:filter', 'plugin-a', (val) => val + '-1')
+    registry.addFilter<string>('test:filter', 'plugin-a', (val) => val + '-2')
+
+    unregister()
+
+    expect(await registry.applyFilters('test:filter', 'start')).toBe('start-2')
+  })
+
+  it('removeFilter and removeAction remove every handler of one plugin', () => {
+    const registry = new HookRegistry()
+    for (const pluginId of ['a', 'a', 'b']) {
+      registry.addFilter('f', pluginId, (data) => data)
+      registry.addAction('x', pluginId, () => {})
+    }
+
+    expect(registry.removeFilter('f', 'a')).toBe(true)
+    expect(registry.removeAction('x', 'a')).toBe(true)
+    expect(registry.getFilterCount('f')).toBe(1)
+    expect(registry.getActionCount('x')).toBe(1)
+
+    expect(registry.removeFilter('f', 'a')).toBe(false)
+    expect(registry.removeAction('missing', 'b')).toBe(false)
+
+    expect(registry.removeFilter('f', 'b')).toBe(true)
+    expect(registry.removeAction('x', 'b')).toBe(true)
+    expect(registry.getRegisteredHooks()).toEqual({ filters: [], actions: [] })
+  })
+
+  it('passes every dispatch argument to action listeners', async () => {
+    const pluginListener = vi.fn()
+    const coreListener = vi.fn()
+    registry.addAction('x:created', 'plugin-a', pluginListener)
+    registry.registerAction('x:created', coreListener)
+
+    await registry.dispatchAction('x:created', 'item', 'actor', 3)
+
+    expect(pluginListener).toHaveBeenCalledWith('item', 'actor', 3)
+    expect(coreListener).toHaveBeenCalledWith('item', 'actor', 3)
+  })
+
+  it('passes every extra argument to filters', async () => {
+    const coreFilter = vi.fn((...args: unknown[]) => args[0])
+    registry.registerFilter('x:filter', coreFilter)
+
+    const result = await registry.applyFilters('x:filter', 'value', 'a', 'b')
+
+    expect(result).toBe('value')
+    expect(coreFilter).toHaveBeenCalledWith('value', 'a', 'b')
+  })
 })

@@ -24,6 +24,15 @@ export type ClientPluginLoader = () => Promise<{
 }>
 
 /**
+ * Build a plugin lookup map without a prototype.
+ * Plugin IDs come from URLs, so inherited keys such as "constructor" must not match.
+ */
+function createPluginMap<T>(entries: [string, T][]): Record<string, T> {
+  const map: Record<string, T> = Object.create(null)
+  return Object.assign(map, Object.fromEntries(entries))
+}
+
+/**
  * Static map of plugin package names for client.
  * Used for sync resolution - the packageName from metadata is authoritative.
  *
@@ -40,7 +49,7 @@ export const clientPluginPackages: Record<string, string> = Object.fromEntries(
  * Keys are plugin IDs, values are dynamic imports of plugin.meta.json.
  *
  */
-export const clientPluginManifests: Record<string, ManifestLoader> = Object.fromEntries(
+export const clientPluginManifests: Record<string, ManifestLoader> = createPluginMap(
   Object.entries(ALL_PLUGINS).map(([id, config]) => [
     id,
     async () => {
@@ -55,7 +64,7 @@ export const clientPluginManifests: Record<string, ManifestLoader> = Object.from
  * Keys are plugin IDs, values are dynamic imports of client.js.
  *
  */
-export const clientPluginLoaders: Record<string, ClientPluginLoader> = Object.fromEntries(
+export const clientPluginLoaders: Record<string, ClientPluginLoader> = createPluginMap(
   Object.entries(ALL_PLUGINS).map(([id, config]) => [
     id,
     config.clientImport,

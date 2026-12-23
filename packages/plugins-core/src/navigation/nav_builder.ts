@@ -14,7 +14,7 @@ import type {
 import { DEFAULT_NAV_ORDER, MANDATORY_ITEMS, OPTIONAL_MANDATORY_ITEMS } from '../types/navigation.js'
 import type { AppDesign } from '../types/design.js'
 import { hookRegistry } from '../registry/hook_registry.js'
-import { assertNoIdCollisions, isReservedSectionId } from './nav_validator.js'
+import { assertNoIdCollisions, isReservedSectionId, validateNavSection } from './nav_validator.js'
 
 /**
  * Sort sections by order (ascending), then by id (ascending) for determinism.
@@ -446,6 +446,27 @@ function validateHookResults(
 }
 
 /**
+ * Copy sections so a filter can never write to the baseline it is validated against.
+ */
+function cloneSections(sections: NavSection[]): NavSection[] {
+  return sections.map((section) => ({
+    ...section,
+    requires: section.requires && { ...section.requires },
+    items: section.items.map((item) => ({
+      ...item,
+      requires: item.requires && { ...item.requires },
+    })),
+  }))
+}
+
+/**
+ * Check that a filter returned well-formed sections.
+ */
+function isNavSections(value: unknown): value is NavSection[] {
+  return Array.isArray(value) && value.every((section) => validateNavSection(section).valid)
+}
+
+/**
  * Apply hooks to a specific nav area.
  * Validates hook results to ensure plugins don't violate reserved ID rules.
  *
@@ -472,25 +493,24 @@ async function applyHooksToArea(
 
   const v2HookName = v2HookMap[area]
   const legacyHookName = legacyHookMap[area]
+  const contract = { clone: cloneSections, isValid: isNavSections }
 
   // Apply V2 filter hook first
-  let result = await hookRegistry.applyFilters(v2HookName, sections, {
+  let result = await hookRegistry.applyValidatedFilters(v2HookName, sections, contract, {
     area,
     ...context,
   })
 
   // Apply legacy filter hook for backward compatibility (if exists for this area)
   if (legacyHookName) {
-    result = await hookRegistry.applyFilters(legacyHookName, result, {
+    result = await hookRegistry.applyValidatedFilters(legacyHookName, result, contract, {
       area,
       ...context,
     })
   }
 
-  const resultSections = result as NavSection[]
-
   // Validate hook results - remove any reserved ID violations
-  return validateHookResults(sections, resultSections, area)
+  return validateHookResults(sections, result, area)
 }
 
 /**
