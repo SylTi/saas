@@ -2,8 +2,9 @@
 
 import { useCallback, useEffect, useState } from "react"
 import { adminDiscountCodesApi, ApiError } from "@/lib/api"
+import { formatExpiryDay, toExpiryDateInput, toExpiryDateTime } from "@/lib/expiry-date"
 import { useI18n } from "@/contexts/i18n-context"
-import type { DiscountCodeDTO } from "@saas/shared"
+import type { DiscountCodeDTO, UpdateDiscountCodeDTO } from "@saas/shared"
 import {
   Table,
   TableBody,
@@ -105,7 +106,7 @@ export default function AdminDiscountCodesPage(): React.ReactElement {
       maxUsesPerTenant: code.maxUsesPerTenant
         ? String(code.maxUsesPerTenant)
         : "",
-      expiresAt: code.expiresAt ? code.expiresAt.split("T")[0] : "",
+      expiresAt: code.expiresAt ? toExpiryDateInput(code.expiresAt) : "",
       isActive: code.isActive,
     })
     setIsDialogOpen(true)
@@ -126,12 +127,20 @@ export default function AdminDiscountCodesPage(): React.ReactElement {
         maxUsesPerTenant: formData.maxUsesPerTenant
           ? Number(formData.maxUsesPerTenant)
           : undefined,
-        expiresAt: formData.expiresAt || undefined,
+        expiresAt: formData.expiresAt ? toExpiryDateTime(formData.expiresAt) : undefined,
         isActive: formData.isActive,
       }
 
       if (editingCode) {
-        await adminDiscountCodesApi.update(editingCode.id, payload)
+        // The API leaves omitted fields unchanged; null clears them.
+        const changes: UpdateDiscountCodeDTO = {
+          ...payload,
+          description: payload.description ?? null,
+          maxUses: payload.maxUses ?? null,
+          maxUsesPerTenant: payload.maxUsesPerTenant ?? null,
+          expiresAt: payload.expiresAt ?? null,
+        }
+        await adminDiscountCodesApi.update(editingCode.id, changes)
         toast.success(t("adminDiscountCodes.updateSuccess"))
       } else {
         await adminDiscountCodesApi.create(payload)
@@ -186,9 +195,9 @@ export default function AdminDiscountCodesPage(): React.ReactElement {
     }
   }
 
-  const formatDate = (dateString: string | null): string => {
-    if (!dateString) return t("adminDiscountCodes.notAvailable")
-    return new Date(dateString).toLocaleDateString(locale)
+  const formatExpiryDate = (expiresAt: string | null): string => {
+    if (!expiresAt) return t("adminDiscountCodes.notAvailable")
+    return formatExpiryDay(expiresAt, locale)
   }
 
   const formatDiscount = (code: DiscountCodeDTO): string => {
@@ -253,7 +262,7 @@ export default function AdminDiscountCodesPage(): React.ReactElement {
                 {code.timesUsed}
                 {code.maxUses !== null && ` / ${code.maxUses}`}
               </TableCell>
-              <TableCell>{formatDate(code.expiresAt)}</TableCell>
+              <TableCell>{formatExpiryDate(code.expiresAt)}</TableCell>
               <TableCell>
                 <Badge variant={code.isActive ? "default" : "secondary"}>
                   {code.isActive ? t("adminDiscountCodes.active") : t("adminDiscountCodes.inactive")}

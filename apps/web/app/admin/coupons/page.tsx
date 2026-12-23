@@ -2,8 +2,9 @@
 
 import { useCallback, useEffect, useState } from "react"
 import { adminCouponsApi, ApiError } from "@/lib/api"
+import { formatExpiryDay, toExpiryDateInput, toExpiryDateTime } from "@/lib/expiry-date"
 import { useI18n } from "@/contexts/i18n-context"
-import type { CouponDTO } from "@saas/shared"
+import type { CouponDTO, UpdateCouponDTO } from "@saas/shared"
 import {
   Table,
   TableBody,
@@ -95,7 +96,7 @@ export default function AdminCouponsPage(): React.ReactElement {
       description: coupon.description || "",
       creditAmount: String(coupon.creditAmount),
       currency: coupon.currency,
-      expiresAt: coupon.expiresAt ? coupon.expiresAt.split("T")[0] : "",
+      expiresAt: coupon.expiresAt ? toExpiryDateInput(coupon.expiresAt) : "",
       isActive: coupon.isActive,
     })
     setIsDialogOpen(true)
@@ -109,12 +110,18 @@ export default function AdminCouponsPage(): React.ReactElement {
         description: formData.description || undefined,
         creditAmount: Number(formData.creditAmount),
         currency: formData.currency,
-        expiresAt: formData.expiresAt || undefined,
+        expiresAt: formData.expiresAt ? toExpiryDateTime(formData.expiresAt) : undefined,
         isActive: formData.isActive,
       }
 
       if (editingCoupon) {
-        await adminCouponsApi.update(editingCoupon.id, payload)
+        // The API leaves omitted fields unchanged; null clears them.
+        const changes: UpdateCouponDTO = {
+          ...payload,
+          description: payload.description ?? null,
+          expiresAt: payload.expiresAt ?? null,
+        }
+        await adminCouponsApi.update(editingCoupon.id, changes)
         toast.success(t("adminCoupons.updateSuccess"))
       } else {
         await adminCouponsApi.create(payload)
@@ -176,6 +183,11 @@ export default function AdminCouponsPage(): React.ReactElement {
   const formatDate = (dateString: string | null): string => {
     if (!dateString) return t("adminCoupons.notAvailable")
     return new Date(dateString).toLocaleDateString(locale)
+  }
+
+  const formatExpiryDate = (expiresAt: string | null): string => {
+    if (!expiresAt) return t("adminCoupons.notAvailable")
+    return formatExpiryDay(expiresAt, locale)
   }
 
   const formatAmount = (amount: number, currency: string | undefined): string => {
@@ -248,7 +260,7 @@ export default function AdminCouponsPage(): React.ReactElement {
                     {formatAmount(coupon.creditAmount, coupon.currency)}
                   </Badge>
                 </TableCell>
-                <TableCell>{formatDate(coupon.expiresAt)}</TableCell>
+                <TableCell>{formatExpiryDate(coupon.expiresAt)}</TableCell>
                 <TableCell>
                   <Badge variant={status.variant}>{status.label}</Badge>
                 </TableCell>

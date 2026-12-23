@@ -132,6 +132,13 @@ export default function AdminStripePage(): React.ReactElement {
     fetchData()
   }, [fetchData])
 
+  // The API identifies a product's tier by id; the names come from the loaded tier list.
+  const getTier = (product: StripeProductDTO): SubscriptionTierDTO | undefined =>
+    tiers.find((tier) => tier.id === product.tierId)
+
+  const getTierName = (product: StripeProductDTO): string =>
+    getTier(product)?.name ?? t("adminStripe.unknown")
+
   // Product handlers
   const openCreateProductDialog = (): void => {
     setProductForm(defaultProductForm)
@@ -191,7 +198,7 @@ export default function AdminStripePage(): React.ReactElement {
       return
     }
 
-    if (!confirm(t("adminStripe.confirmDeleteProduct", { name: product.tier?.name ?? "" }))) {
+    if (!confirm(t("adminStripe.confirmDeleteProduct", { name: getTierName(product) }))) {
       return
     }
 
@@ -317,7 +324,7 @@ export default function AdminStripePage(): React.ReactElement {
 
   const getProductName = (productId: number): string => {
     const product = products.find((p) => p.id === productId)
-    return product?.tier?.name ?? t("adminStripe.unknown")
+    return product ? getTierName(product) : t("adminStripe.unknown")
   }
 
   // Get tiers that don't have a product yet
@@ -419,10 +426,10 @@ export default function AdminStripePage(): React.ReactElement {
                       <TableCell>
                         <div>
                           <span className="font-medium">
-                            {product.tier?.name ?? t("adminStripe.unknown")}
+                            {getTierName(product)}
                           </span>
                           <span className="text-sm text-muted-foreground ml-2">
-                            ({product.tier?.slug})
+                            ({getTier(product)?.slug})
                           </span>
                         </div>
                       </TableCell>
@@ -668,7 +675,7 @@ export default function AdminStripePage(): React.ReactElement {
                 <SelectContent>
                   {products.map((product) => (
                     <SelectItem key={product.id} value={String(product.id)}>
-                      {product.tier?.name ?? t("adminStripe.unknown")}
+                      {getTierName(product)}
                     </SelectItem>
                   ))}
                 </SelectContent>
