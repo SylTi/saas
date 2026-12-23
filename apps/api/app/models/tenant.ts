@@ -116,34 +116,16 @@ export default class Tenant extends BaseModel {
   }
 
   /**
-   * Get the active subscription tier for this tenant
+   * Get the tier of the active, unexpired subscription of this tenant, else the free tier
    *
    * @param trx - Optional transaction client with RLS context set
    */
   async getSubscriptionTier(trx?: TransactionClientContract): Promise<SubscriptionTier> {
-    const queryOptions = trx ? { client: trx } : {}
-    const subscription = await Subscription.query(queryOptions)
-      .where('tenantId', this.id)
-      .where('status', 'active')
-      .preload('tier')
-      .orderBy('createdAt', 'desc')
-      .first()
-
-    if (subscription && subscription.tier) {
+    const subscription = await this.getActiveSubscription(trx)
+    if (subscription?.tier && !subscription.isExpired()) {
       return subscription.tier
     }
     return SubscriptionTier.getFreeTier(trx)
-  }
-
-  /**
-   * Check if tenant's subscription is expired
-   *
-   * @param trx - Optional transaction client with RLS context set
-   */
-  async isSubscriptionExpired(trx?: TransactionClientContract): Promise<boolean> {
-    const subscription = await this.getActiveSubscription(trx)
-    if (!subscription) return false
-    return subscription.isExpired()
   }
 
   /**
@@ -154,10 +136,6 @@ export default class Tenant extends BaseModel {
    */
   async hasAccessToTier(tier: SubscriptionTier, trx?: TransactionClientContract): Promise<boolean> {
     const currentTier = await this.getSubscriptionTier(trx)
-    if (await this.isSubscriptionExpired(trx)) {
-      const freeTier = await SubscriptionTier.getFreeTier(trx)
-      return freeTier.hasAccessToTier(tier)
-    }
     return currentTier.hasAccessToTier(tier)
   }
 
@@ -199,18 +177,18 @@ export default class Tenant extends BaseModel {
   }
 
   /**
-   * Add credit to tenant's balance
+   * Add credit to tenant's balance. Amounts in different currencies are never added up: a
+   * balance only takes on another currency while it is empty.
    */
   async addCredit(amount: number, currency?: string): Promise<number> {
-    if (this.balanceCurrency && currency && currency !== this.balanceCurrency) {
-      throw new CurrencyMismatchError(this.balanceCurrency, currency)
-    }
+    const creditCurrency = (currency || this.balanceCurrency || 'usd').toLowerCase()
     const currentBalance = Number(this.balance) || 0
+    if (currentBalance !== 0 && this.balanceCurrency?.toLowerCase() !== creditCurrency) {
+      throw new CurrencyMismatchError(this.balanceCurrency, creditCurrency)
+    }
     const creditAmount = Number(amount) || 0
     this.balance = currentBalance + creditAmount
-    if (!this.balanceCurrency) {
-      this.balanceCurrency = currency || 'usd'
-    }
+    this.balanceCurrency = creditCurrency
     await this.save()
     return this.balance
   }

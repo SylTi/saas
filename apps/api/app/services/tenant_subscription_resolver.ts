@@ -1,4 +1,3 @@
-import { DateTime } from 'luxon'
 import Subscription from '#models/subscription'
 import SubscriptionTier from '#models/subscription_tier'
 import { systemOps } from '#services/system_operation_service'
@@ -9,24 +8,26 @@ export type ResolvedTenantSubscription = {
   subscription: Subscription | null
 }
 
-function isUnexpired(subscription: Subscription): boolean {
-  const expiresAt = subscription.expiresAt ?? null
-  return !expiresAt || expiresAt.toMillis() > DateTime.now().toMillis()
-}
-
 /**
  * Effective tier of a tenant: its active unexpired subscription tier, else the
  * free tier.
- * Runs in system RLS context so it works outside the tenant's own request.
+ * Sets the RLS context of the tenant, so it works outside the tenant's own request.
+ *
+ * @param userId - Member the tier is read for; the system identity when omitted
  */
 export async function resolveTenantSubscription(
-  tenantId: number
+  tenantId: number,
+  userId?: number
 ): Promise<ResolvedTenantSubscription> {
-  return systemOps.withSystemContext(async (trx) => {
-    const activeSubscription = await Subscription.getActiveForTenant(tenantId, trx)
-    if (activeSubscription?.tier && isUnexpired(activeSubscription)) {
-      return { tier: activeSubscription.tier, subscription: activeSubscription }
-    }
-    return { tier: await SubscriptionTier.getFreeTier(trx), subscription: null }
-  })
+  return systemOps.withTenantContext(
+    tenantId,
+    async (trx) => {
+      const activeSubscription = await Subscription.getActiveForTenant(tenantId, trx)
+      if (activeSubscription?.tier && !activeSubscription.isExpired()) {
+        return { tier: activeSubscription.tier, subscription: activeSubscription }
+      }
+      return { tier: await SubscriptionTier.getFreeTier(trx), subscription: null }
+    },
+    userId
+  )
 }

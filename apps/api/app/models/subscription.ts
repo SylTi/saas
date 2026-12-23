@@ -67,11 +67,22 @@ export default class Subscription extends BaseModel {
   }
 
   /**
-   * Check if subscription is expired based on expires_at date
+   * Whether a payment provider bills this subscription
+   */
+  isProviderManaged(): boolean {
+    return Boolean(this.providerSubscriptionId)
+  }
+
+  /**
+   * Whether the subscription no longer gives access because its end date passed.
+   *
+   * The provider decides when a subscription it bills is over, and reports that with a final
+   * event. Until then expires_at is only the end of the last period we know was paid: it passes
+   * at every renewal, before the webhook of the renewal arrives.
    */
   isExpired(): boolean {
-    if (!this.expiresAt) return false
-    return DateTime.now() > this.expiresAt
+    if (!this.expiresAt || this.isProviderManaged()) return false
+    return this.expiresAt <= DateTime.now()
   }
 
   /**

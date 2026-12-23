@@ -1,9 +1,16 @@
 import { DateTime } from 'luxon'
+import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
 import db from '@adonisjs/lucid/services/db'
+import logger from '@adonisjs/core/services/logger'
 import Subscription from '#models/subscription'
 import SubscriptionTier from '#models/subscription_tier'
 import MailService from '#services/mail_service'
+import { retryOnActiveSubscriptionConflict } from '#utils/active_subscription_conflict'
 import { setSystemRlsContext, setRlsContext } from '#utils/rls_context'
+import { runInRlsTransaction } from '#utils/rls_transaction'
+
+/** Failed payments are retried for days before a provider ends the subscription */
+const OVERDUE_AFTER_DAYS = 3
 
 interface ExpiredSubscription {
   tenantId: number
@@ -18,6 +25,9 @@ export default class SubscriptionService {
   /**
    * Find and expire all subscriptions that have passed their expiration date
    * All subscriptions are tenant-based (tenant is the billing unit)
+   *
+   * Subscriptions billed by a payment provider are left to its webhooks, see
+   * Subscription.isExpired(). An old end date there means that webhooks were lost.
    *
    * Uses system RLS context (user_id=0) since this runs from scheduled command
    * outside of any HttpContext.
@@ -49,7 +59,11 @@ export default class SubscriptionService {
           query.preload('owner')
         })
 
+      this.reportOverdueProviderSubscriptions(subscriptionsToExpire)
+
       for (const subscription of subscriptionsToExpire) {
+        if (!subscription.isExpired()) continue
+
         const tenant = subscription.tenant
         if (!tenant) continue
 
@@ -88,6 +102,18 @@ export default class SubscriptionService {
     return expiredTenants
   }
 
+  private reportOverdueProviderSubscriptions(subscriptions: Subscription[]): void {
+    const limit = DateTime.now().minus({ days: OVERDUE_AFTER_DAYS })
+    const overdue = subscriptions.filter(
+      (row) => row.isProviderManaged() && row.expiresAt && row.expiresAt <= limit
+    )
+    if (overdue.length === 0) return
+    logger.warn(
+      { subscriptionIds: overdue.map(({ id }) => id) },
+      'Subscriptions passed the end of their paid period without news from the payment provider'
+    )
+  }
+
   /**
    * Update tenant subscription tier
    *
@@ -100,10 +126,7 @@ export default class SubscriptionService {
     tierSlug: string,
     expiresAt: DateTime | null = null
   ): Promise<Subscription> {
-    return db.transaction(async (trx) => {
-      // Set system RLS context for cross-tenant admin operations
-      await setSystemRlsContext(trx)
-
+    const replaceSubscription = async (trx: TransactionClientContract): Promise<Subscription> => {
       const tier = await SubscriptionTier.findBySlugOrFail(tierSlug, trx)
 
       // Cancel current active subscription
@@ -119,7 +142,11 @@ export default class SubscriptionService {
 
       // Create new subscription
       return Subscription.createForTenant(tenantId, tier.id, expiresAt, trx)
-    })
+    }
+
+    return retryOnActiveSubscriptionConflict(() =>
+      runInRlsTransaction(setSystemRlsContext, replaceSubscription)
+    )
   }
 
   async sendExpirationEmail(subscription: ExpiredSubscription): Promise<boolean> {
