@@ -45,6 +45,9 @@ const MAX_PENDING_OAUTH_FLOWS = 3
 // Maximum callback URL length to prevent session cookie bloat attacks.
 const MAX_CALLBACK_URL_LENGTH = 512
 
+/** Undoes what a sign-in wrote when the sign-in policy denies it */
+class SignInDeniedError extends Error {}
+
 function hasControlCharacter(value: string): boolean {
   return [...value].some((char) => char.charCodeAt(0) < 0x20 || char.charCodeAt(0) === 0x7f)
 }
@@ -245,17 +248,13 @@ export default class OAuthController {
 
     try {
       const oauthUser = await oauth.user()
-      const { user, isNewUser } = await this.findOrCreateUser(oauthUser, provider)
+      const { user, isNewUser } = await this.resolveAllowedUser(oauthUser, provider)
 
       // OAuth flow fully succeeded - now safe to consume the callbackUrl
       this.consumeCallbackUrl(state, session)
 
       if (isNewUser) {
         this.reportRegistration(ctx, user)
-      }
-
-      if (await signInPolicy.check({ user, method: provider })) {
-        return this.redirectToLoginWithError(response, 'sign_in_denied')
       }
 
       if (user.mfaEnabled) {
@@ -275,13 +274,17 @@ export default class OAuthController {
       if (error instanceof SignInPolicyUnavailableError) {
         throw error
       }
+      if (error instanceof SignInDeniedError) {
+        this.consumeCallbackUrl(state, session)
+        return this.redirectToLoginWithError(response, 'sign_in_denied')
+      }
       logger.error({ err: error }, 'OAuth callback error')
       return this.redirectToLoginWithError(response, 'authentication_failed')
     }
   }
 
   /**
-   * Emit the audit event and plugin hook of a first sign-in
+   * Emit the audit event and plugin hooks of a first sign-in, once its account is committed
    */
   private reportRegistration(ctx: HttpContext, user: User): void {
     const audit = new AuditContext(ctx)
@@ -289,6 +292,13 @@ export default class OAuthController {
       type: 'user',
       id: user.id,
     })
+    hookRegistry
+      .doAction('team:created', {
+        tenantId: user.currentTenantId!,
+        ownerId: user.id,
+        type: 'personal',
+      })
+      .catch(() => {})
     hookRegistry
       .doAction('auth:registered', {
         userId: user.id,
@@ -535,6 +545,25 @@ export default class OAuthController {
   }
 
   /**
+   * Get the user a provider account signs in to, if the sign-in policy allows it.
+   *
+   * The policy needs the local user, which this sign-in may have to create or link first.
+   * Both happen in one transaction, so a denied sign-in leaves no account and no link.
+   */
+  private async resolveAllowedUser(
+    oauthUser: ProviderUser,
+    provider: SupportedProvider
+  ): Promise<{ user: User; isNewUser: boolean }> {
+    return systemOps.withSystemContext(async () => {
+      const result = await this.findOrCreateUser(oauthUser, provider)
+      if (await signInPolicy.check({ user: result.user, method: provider })) {
+        throw new SignInDeniedError()
+      }
+      return result
+    })
+  }
+
+  /**
    * Find or create user from OAuth data
    * Security: Only a verified provider email can match an account. Without one the
    * account is identified by the provider account alone.
@@ -625,15 +654,6 @@ export default class OAuthController {
       await OAuthAccount.create(this.providerAccountRow(user.id, oauthUser, provider), {
         client: trx,
       })
-
-      // Emit plugin hook for personal tenant creation (inside transaction closure for access to personalTenant)
-      hookRegistry
-        .doAction('team:created', {
-          tenantId: user.currentTenantId!,
-          ownerId: user.id,
-          type: 'personal',
-        })
-        .catch(() => {})
 
       return user
     })

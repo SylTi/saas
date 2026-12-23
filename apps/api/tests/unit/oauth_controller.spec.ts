@@ -1,10 +1,12 @@
 import { test } from '@japa/runner'
 import sinon from 'sinon'
+import { hookRegistry } from '@saas/plugins-core'
 import OAuthController from '#controllers/oauth_controller'
 import User from '#models/user'
 import OAuthAccount from '#models/oauth_account'
 import { auditEventEmitter } from '#services/audit_event_emitter'
 import { signInPolicy, SignInPolicyUnavailableError } from '#services/sign_in_policy'
+import { systemOps } from '#services/system_operation_service'
 
 function createRedirectContext(options?: { provider?: string; callbackUrl?: string }) {
   const providerUrl = 'https://accounts.google.com/o/oauth2/auth?state=test-state'
@@ -170,16 +172,20 @@ test.group('OAuthController callback', (group) => {
   const sandbox = sinon.createSandbox()
   let controller: OAuthController
   let complete: sinon.SinonStub
+  let transaction: sinon.SinonStub
 
   group.each.setup(() => {
     controller = new OAuthController()
     complete = sandbox.stub(controller['signIn'], 'complete').resolves()
+    transaction = sandbox
+      .stub(systemOps, 'withSystemContext')
+      .callsFake((callback) => callback({} as never))
   })
   group.each.teardown(() => sandbox.restore())
 
-  function stubSignedInUser(user: User): sinon.SinonStub {
+  function stubSignedInUser(user: User, isNewUser = false): sinon.SinonStub {
     const stub: sinon.SinonStub = sandbox.stub(controller, 'findOrCreateUser' as never)
-    return stub.resolves({ user, isNewUser: false })
+    return stub.resolves({ user, isNewUser })
   }
 
   function redirectedTo(ctx: ReturnType<typeof createCallbackContext>): URL {
@@ -228,6 +234,49 @@ test.group('OAuthController callback', (group) => {
 
     assert.isFalse(complete.called)
     assert.equal(redirectedTo(ctx).searchParams.get('error'), 'sign_in_denied')
+  })
+
+  test('a denied first sign-in is rolled back and not reported as a registration', async ({
+    assert,
+  }) => {
+    stubSignedInUser(createUser(false), true)
+    sandbox.stub(signInPolicy, 'check').resolves({ error: 'Denied', message: 'No' })
+    const audit = sandbox.stub(auditEventEmitter, 'emit')
+    const doAction = sandbox.stub(hookRegistry, 'doAction').resolves()
+
+    await controller.callback(createCallbackContext() as never)
+
+    // The transaction is rolled back when its callback rejects
+    assert.isTrue(transaction.calledOnce)
+    await assert.rejects(() => transaction.firstCall.returnValue)
+    assert.isFalse(audit.called)
+    assert.isFalse(doAction.called)
+  })
+
+  test('an allowed first sign-in is reported once its transaction is over', async ({ assert }) => {
+    const user = createUser(false)
+    user.currentTenantId = 3
+    stubSignedInUser(user, true)
+    sandbox.stub(signInPolicy, 'check').resolves(null)
+    sandbox.stub(auditEventEmitter, 'emit')
+    let isOpen = false
+    transaction.callsFake(async (callback: (trx: unknown) => Promise<unknown>) => {
+      isOpen = true
+      const result = await callback({})
+      isOpen = false
+      return result
+    })
+    const reported: Array<[string, boolean]> = []
+    sandbox.stub(hookRegistry, 'doAction').callsFake(async (hook: string) => {
+      reported.push([hook, isOpen])
+    })
+
+    await controller.callback(createCallbackContext() as never)
+
+    assert.deepEqual(reported, [
+      ['team:created', false],
+      ['auth:registered', false],
+    ])
   })
 
   test('refuses with a server error when the policy cannot answer', async ({ assert }) => {

@@ -19,6 +19,10 @@ export interface SignInDenial {
 /**
  * Contract of the optional `#services/sign_in_policy_extension` module, which
  * must export an object of this type named `signInPolicyExtension`.
+ *
+ * The user may have been created or linked in the transaction that is still open, which is
+ * rolled back when the sign-in is denied. Query through the models or `systemOps`, which
+ * join that transaction: another connection does not see the user yet.
  */
 export interface SignInPolicyExtension {
   checkSignIn(attempt: SignInAttempt): Promise<SignInDenial | null>

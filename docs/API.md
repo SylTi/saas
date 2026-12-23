@@ -60,6 +60,18 @@ PUT /api/v1/auth/profile
 
 **Request Body:** `fullName` and `avatarUrl`, both optional. `null` or an empty `fullName` removes the name.
 
+### Verify Email
+
+```
+GET /api/v1/auth/verify-email/:token
+```
+
+**Authentication:** Required, with a session of the account that the token was sent for. The token proves control of the mailbox, the session proves who holds the account.
+
+**Errors:** `401` when signed out, `400` `InvalidToken` when the token is unknown, expired, already used or belongs to another account. A refused token stays usable by its account until it expires.
+
+The owner of an address who did not create the account uses `POST /auth/forgot-password`: resetting the password of a never-verified account removes everything its creator set up.
+
 ### Log Out Everywhere
 
 Ends every session of the user, including the current one.
@@ -72,7 +84,13 @@ POST /api/v1/auth/logout-all
 
 ### OAuth Callback Errors
 
-`GET /auth/oauth/:provider/callback` always answers with a redirect. A failed sign-in goes to `/login?error=<code>` on the frontend: `invalid_provider`, `session_expired`, `access_denied`, `sign_in_denied` or `authentication_failed`.
+`GET /auth/oauth/:provider/callback` always answers with a redirect. A failed sign-in goes to `/login?error=<code>` on the frontend: `invalid_provider`, `session_expired`, `access_denied`, `sign_in_denied` or `authentication_failed`. After `sign_in_denied` nothing is kept: no new account, no provider link and no session.
+
+### Sessions and CSRF
+
+`POST`, `PUT`, `PATCH` and `DELETE` requests need the CSRF token of the session, sent back from the `XSRF-TOKEN` cookie in the `X-XSRF-TOKEN` header. Any `GET` request gives a client without a session both cookies.
+
+A `POST`, `PUT`, `PATCH` or `DELETE` request that arrives without a session cookie gets no session cookie in the response, unless it signs the user in. A form posted from another site therefore cannot replace the session of a visitor.
 
 ## Response Format
 
