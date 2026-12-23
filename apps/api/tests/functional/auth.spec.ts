@@ -45,6 +45,27 @@ async function createUserAndLogin(
   return { user, cookies: Array.isArray(cookies) ? cookies : [] }
 }
 
+/** Give a user a linked provider, and an API token in a workspace they own */
+async function addProviderAndApiToken(user: User): Promise<{ tenant: Tenant; tokenValue: string }> {
+  await OAuthAccount.create({ userId: user.id, provider: 'github', providerUserId: 'creator' })
+  const tenant = await Tenant.create({ name: 'T', slug: `t-${uniqueId()}`, ownerId: user.id })
+  await TenantMembership.create({
+    userId: user.id,
+    tenantId: tenant.id,
+    role: TENANT_ROLES.OWNER,
+  })
+  const { tokenValue } = await authTokenService.createToken({
+    tenantId: tenant.id,
+    userId: user.id,
+    actorUserId: user.id,
+    pluginId: 'notes',
+    kind: 'integration',
+    name: 'Token',
+    scopes: ['read'],
+  })
+  return { tenant, tokenValue }
+}
+
 test.group('Auth API', (group) => {
   group.each.setup(async () => {
     await truncateAllTables()
@@ -160,6 +181,24 @@ test.group('Session revocation', (group) => {
     return request(BASE_URL).get('/api/v1/auth/me').set('Cookie', cookies).expect(status)
   }
 
+  async function resetPassword(user: User): Promise<void> {
+    const token = await new AuthService().createPasswordResetToken(user)
+    await request(BASE_URL)
+      .post('/api/v1/auth/reset-password')
+      .send({ token, password: 'newpassword123', passwordConfirmation: 'newpassword123' })
+      .expect(200)
+  }
+
+  async function isApiTokenValid(tenantId: number, tokenValue: string): Promise<boolean> {
+    const result = await authTokenService.validateToken({
+      pluginId: 'notes',
+      kind: 'integration',
+      tokenValue,
+      expectedTenantId: tenantId,
+    })
+    return result.valid
+  }
+
   test('password change ends the other sessions and keeps the current one', async ({ assert }) => {
     const { cookies } = await createUserAndLogin(`${uniqueId()}@example.com`, 'password123')
 
@@ -190,6 +229,40 @@ test.group('Session revocation', (group) => {
       .send({ token, password: 'newpassword123', passwordConfirmation: 'newpassword123' })
       .expect(200)
 
+    await assertSession(cookies, 401)
+  })
+
+  test('password reset hands an unverified account over to the owner of the address', async ({
+    assert,
+  }) => {
+    const { user, cookies } = await createUserAndLogin(`${uniqueId()}@example.com`, 'password123')
+    user.emailVerified = false
+    await user.save()
+    const { tenant, tokenValue } = await addProviderAndApiToken(user)
+
+    await resetPassword(user)
+
+    await user.refresh()
+    assert.isTrue(user.emailVerified)
+    assert.lengthOf(await OAuthAccount.query().where('user_id', user.id), 0)
+    assert.isFalse(await isApiTokenValid(tenant.id, tokenValue))
+    await assertSession(cookies, 401)
+    await request(BASE_URL)
+      .post('/api/v1/auth/login')
+      .send({ email: user.email, password: 'newpassword123' })
+      .expect(200)
+  })
+
+  test('password reset keeps the linked providers and API tokens of a verified account', async ({
+    assert,
+  }) => {
+    const { user, cookies } = await createUserAndLogin(`${uniqueId()}@example.com`, 'password123')
+    const { tenant, tokenValue } = await addProviderAndApiToken(user)
+
+    await resetPassword(user)
+
+    assert.lengthOf(await OAuthAccount.query().where('user_id', user.id), 1)
+    assert.isTrue(await isApiTokenValid(tenant.id, tokenValue))
     await assertSession(cookies, 401)
   })
 
@@ -263,22 +336,7 @@ test.group('OAuth account matching', (group) => {
     const { user, cookies } = await createUserAndLogin(email, 'password123')
     user.emailVerified = false
     await user.save()
-    await OAuthAccount.create({ userId: user.id, provider: 'github', providerUserId: 'creator' })
-    const tenant = await Tenant.create({ name: 'T', slug: `t-${uniqueId()}`, ownerId: user.id })
-    await TenantMembership.create({
-      userId: user.id,
-      tenantId: tenant.id,
-      role: TENANT_ROLES.OWNER,
-    })
-    await authTokenService.createToken({
-      tenantId: tenant.id,
-      userId: user.id,
-      actorUserId: user.id,
-      pluginId: 'notes',
-      kind: 'integration',
-      name: 'Token',
-      scopes: ['read'],
-    })
+    const { tenant } = await addProviderAndApiToken(user)
 
     const result = await signInWithGoogle(email, 'verified')
 

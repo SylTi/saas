@@ -187,21 +187,35 @@ export default class AuthService {
   /**
    * Reset user password using token
    * Returns the user, or null when the token is invalid
+   *
+   * The token was sent to the address of the account, so using it also proves to own
+   * that address: an account that was never verified is handed over first.
    */
   async resetPassword(token: string, newPassword: string): Promise<User | null> {
-    const user = await this.verifyPasswordResetToken(token)
+    const tokenOwner = await this.verifyPasswordResetToken(token)
 
-    if (!user) {
+    if (!tokenOwner) {
       return null
     }
 
-    user.password = newPassword
-    await user.save()
+    return systemOps.withSystemContext(async (trx) => {
+      const user = await User.query({ client: trx })
+        .where('id', tokenOwner.id)
+        .forUpdate()
+        .firstOrFail()
 
-    // Delete the used token (hash it for lookup)
-    await PasswordResetToken.deleteByPlainToken(token)
+      if (!user.emailVerified) {
+        await this.claimUnverifiedAccount(user, trx)
+      }
 
-    return user
+      user.password = newPassword
+      await user.useTransaction(trx).save()
+
+      // Delete the used token (hash it for lookup)
+      await PasswordResetToken.deleteByPlainToken(token)
+
+      return user
+    })
   }
 
   /**
