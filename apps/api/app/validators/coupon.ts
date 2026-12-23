@@ -1,11 +1,12 @@
 import vine from '@vinejs/vine'
 
 /**
- * Validator for creating a coupon
+ * Validator for creating a coupon. A coupon is worth money to whoever guesses its code, so short
+ * codes are refused.
  */
 export const createCouponValidator = vine.compile(
   vine.object({
-    code: vine.string().trim().minLength(3).maxLength(50),
+    code: vine.string().trim().minLength(6).maxLength(50),
     description: vine.string().optional(),
     creditAmount: vine.number().min(1),
     currency: vine.string().fixedLength(3).optional(),

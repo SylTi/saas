@@ -2,7 +2,6 @@ import type { HttpContext } from '@adonisjs/core/http'
 import { DateTime } from 'luxon'
 import Coupon from '#models/coupon'
 import CouponService from '#services/coupon_service'
-import db from '@adonisjs/lucid/services/db'
 import {
   createCouponValidator,
   updateCouponValidator,
@@ -10,6 +9,8 @@ import {
   getBalanceValidator,
 } from '#validators/coupon'
 import { isCurrencyMismatchError } from '#exceptions/billing_errors'
+import { setSystemRlsContext } from '#utils/rls_context'
+import { runInRlsTransaction } from '#utils/rls_transaction'
 
 export default class CouponsController {
   private isRowNotFound(error: unknown): boolean {
@@ -84,7 +85,7 @@ export default class CouponsController {
     const data = await request.validateUsing(createCouponValidator)
 
     // Use transaction to prevent race conditions
-    const coupon = await db.transaction(async (trx) => {
+    const coupon = await runInRlsTransaction(setSystemRlsContext, async (trx) => {
       const code = data.code.toUpperCase()
 
       // Check if code exists within transaction
@@ -245,7 +246,7 @@ export default class CouponsController {
     try {
       // Redeem for tenant - tenantId for billing, user.id for audit
       // Pass tenantDb transaction for RLS context
-      result = await service.redeemCouponForTenant(code, tenantId, user.id, tenantDb)
+      result = await service.redeemCouponForTenant(code, tenantId, user.id, tenantDb!)
     } catch (error) {
       if (this.isRowNotFound(error)) {
         return response.notFound({

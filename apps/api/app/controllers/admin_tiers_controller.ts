@@ -33,7 +33,8 @@ export default class AdminTiersController {
   async store({ request, response }: HttpContext): Promise<void> {
     const data = await request.validateUsing(createTierValidator)
 
-    const existing = await SubscriptionTier.findBySlug(data.slug)
+    const slug = data.slug.toLowerCase()
+    const existing = await SubscriptionTier.findBySlug(slug)
     if (existing) {
       return response.conflict({
         error: 'ConflictError',
@@ -42,7 +43,7 @@ export default class AdminTiersController {
     }
 
     const tier = await SubscriptionTier.create({
-      slug: data.slug,
+      slug,
       name: data.name,
       level: data.level ?? 0,
       maxTeamMembers: data.maxTeamMembers ?? null,
