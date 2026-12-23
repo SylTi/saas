@@ -16,51 +16,8 @@ import { useAuth } from "@/contexts/auth-context";
 import { useI18n } from "@/contexts/i18n-context";
 import { oauthApi } from "@/lib/auth";
 import { ApiError } from "@/lib/api";
+import { getSafeRedirectPath } from "@/lib/safe-redirect";
 import { loginSchema, type LoginFormData } from "@/lib/validations";
-
-/**
- * Validate and sanitize callback URL to prevent open redirect attacks.
- * Only allows relative paths starting with /.
- * Blocks auth routes to prevent redirect loops.
- */
-function getSafeCallbackUrl(callbackUrl: string | null): string {
-  const defaultUrl = "/dashboard";
-
-  if (!callbackUrl) {
-    return defaultUrl;
-  }
-
-  // Must be a relative path starting with /
-  if (!callbackUrl.startsWith("/")) {
-    return defaultUrl;
-  }
-
-  // Reject protocol-relative URLs (//evil.com)
-  if (callbackUrl.startsWith("//")) {
-    return defaultUrl;
-  }
-
-  // Reject backslash (can be used for path traversal on some systems)
-  if (callbackUrl.includes("\\")) {
-    return defaultUrl;
-  }
-
-  // Reject auth routes to prevent redirect loops after login
-  if (
-    callbackUrl === "/login" ||
-    callbackUrl.startsWith("/login/") ||
-    callbackUrl.startsWith("/auth/") ||
-    callbackUrl === "/register" ||
-    callbackUrl.startsWith("/register/")
-  ) {
-    return defaultUrl;
-  }
-
-  // Note: @ is allowed as it's valid in query strings (e.g., ?email=user@example.com)
-  // For relative paths starting with /, @ cannot indicate credentials
-
-  return callbackUrl;
-}
 
 export default function LoginPage(): React.ReactElement {
   const { t } = useI18n("skeleton");
@@ -74,7 +31,7 @@ export default function LoginPage(): React.ReactElement {
   const redirectUrl = useMemo(() => {
     const callbackUrl = searchParams.get("callbackUrl");
     const returnTo = searchParams.get("returnTo");
-    return getSafeCallbackUrl(callbackUrl ?? returnTo);
+    return getSafeRedirectPath(callbackUrl ?? returnTo, "/dashboard");
   }, [searchParams]);
 
   const {
@@ -195,9 +152,7 @@ export default function LoginPage(): React.ReactElement {
               <Input
                 id="mfaCode"
                 type="text"
-                inputMode="numeric"
-                pattern="[0-9]*"
-                maxLength={6}
+                maxLength={11}
                 autoComplete="one-time-code"
                 placeholder={t("auth.login.mfaPlaceholder")}
                 {...register("mfaCode")}
