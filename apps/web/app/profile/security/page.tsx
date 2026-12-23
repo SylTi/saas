@@ -1,9 +1,11 @@
 'use client'
 
 import { useState, useEffect, useCallback } from 'react'
+import { useRouter } from 'next/navigation'
 import { useForm } from 'react-hook-form'
 import  Image from 'next/image'
 import { zodResolver } from '@hookform/resolvers/zod'
+import { z } from 'zod'
 import { Loader2, Shield, ShieldCheck, ShieldX, Copy, Check } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@saas/ui/button'
@@ -21,13 +23,21 @@ import {
 import { useAuth } from '@/contexts/auth-context'
 import { useI18n } from '@/contexts/i18n-context'
 import { mfaApi, authApi } from '@/lib/auth'
-import { ApiError } from '@/lib/api'
-import { mfaCodeSchema, disableMfaSchema, changePasswordSchema, type MfaCodeFormData, type DisableMfaFormData, type ChangePasswordFormData } from '@/lib/validations'
+import { ApiError, logoutEverywhere } from '@/lib/api'
+import { toastApiError } from '@/lib/api-error'
+import { ConfirmDialog } from '@/components/confirm-dialog'
+import { mfaCodeSchema, disableMfaSchema, changePasswordSchema, type DisableMfaFormData, type ChangePasswordFormData } from '@/lib/validations'
 import type { MfaSetupDTO, MfaStatusDTO } from '@saas/shared'
+
+// The API decides whether the account needs its password
+const enableMfaSchema = mfaCodeSchema.extend({ currentPassword: z.string().optional() })
+
+type EnableMfaFormData = z.infer<typeof enableMfaSchema>
 
 export default function SecurityPage(): React.ReactElement {
   const { t } = useI18n('skeleton')
-  const { user, refreshUser } = useAuth()
+  const router = useRouter()
+  const { user, refreshUser, logout } = useAuth()
   const [mfaStatus, setMfaStatus] = useState<MfaStatusDTO | null>(null)
   const [statusFailed, setStatusFailed] = useState(false)
   const [setupData, setSetupData] = useState<MfaSetupDTO | null>(null)
@@ -35,6 +45,7 @@ export default function SecurityPage(): React.ReactElement {
   const [showDisable, setShowDisable] = useState(false)
   const [copiedCodes, setCopiedCodes] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [confirmLogoutEverywhere, setConfirmLogoutEverywhere] = useState(false)
   const [passwordError, setPasswordError] = useState<string | null>(null)
 
   const {
@@ -42,8 +53,8 @@ export default function SecurityPage(): React.ReactElement {
     handleSubmit: handleSubmitMfa,
     reset: resetMfa,
     formState: { errors: mfaErrors, isSubmitting: isSubmittingMfa },
-  } = useForm<MfaCodeFormData>({
-    resolver: zodResolver(mfaCodeSchema),
+  } = useForm<EnableMfaFormData>({
+    resolver: zodResolver(enableMfaSchema),
     mode: 'onBlur',
   })
 
@@ -100,12 +111,15 @@ export default function SecurityPage(): React.ReactElement {
     }
   }
 
-  const handleEnableMfa = async (data: MfaCodeFormData): Promise<void> => {
+  const handleEnableMfa = async (data: EnableMfaFormData): Promise<void> => {
     if (!setupData) return
 
     try {
       setError(null)
-      await mfaApi.enable({ code: data.code })
+      await mfaApi.enable({
+        code: data.code,
+        ...(data.currentPassword ? { currentPassword: data.currentPassword } : {}),
+      })
       await refreshUser()
       setMfaStatus({ mfaEnabled: true, backupCodesRemaining: setupData.backupCodes.length })
       setShowSetup(false)
@@ -158,12 +172,30 @@ export default function SecurityPage(): React.ReactElement {
     }
   }
 
-  const copyBackupCodes = (): void => {
-    if (setupData) {
-      navigator.clipboard.writeText(setupData.backupCodes.join('\n'))
+  const copyBackupCodes = async (): Promise<void> => {
+    if (!setupData) return
+
+    try {
+      await navigator.clipboard.writeText(setupData.backupCodes.join('\n'))
       setCopiedCodes(true)
       setTimeout(() => setCopiedCodes(false), 2000)
       toast.success(t('security.backupCodesCopied'))
+    } catch {
+      toast.error(t('security.copyFailed'))
+    }
+  }
+
+  const handleLogoutEverywhere = async (): Promise<void> => {
+    try {
+      await logoutEverywhere().catch((err: unknown) => {
+        // Already signed out, for example from another device
+        if (!(err instanceof ApiError && err.statusCode === 401)) throw err
+      })
+      // The session is gone: this clears what the browser still shows of it
+      await logout()
+      router.push('/login')
+    } catch (err) {
+      toastApiError(err, t('security.logoutEverywhereError'))
     }
   }
 
@@ -278,7 +310,7 @@ export default function SecurityPage(): React.ReactElement {
                     type="button"
                     variant="outline"
                     size="sm"
-                    onClick={copyBackupCodes}
+                    onClick={() => void copyBackupCodes()}
                     className="mt-4"
                   >
                     {copiedCodes ? (
@@ -312,6 +344,20 @@ export default function SecurityPage(): React.ReactElement {
                   {mfaErrors.code && (
                     <p className="mt-1 text-sm text-destructive">{mfaErrors.code.message}</p>
                   )}
+                </div>
+                <div>
+                  <Label htmlFor="enablePassword">{t('security.currentPassword')}</Label>
+                  <Input
+                    id="enablePassword"
+                    type="password"
+                    autoComplete="current-password"
+                    aria-describedby="enablePasswordHint"
+                    {...registerMfa('currentPassword')}
+                    className="mt-1"
+                  />
+                  <p id="enablePasswordHint" className="mt-1 text-sm text-muted-foreground">
+                    {t('security.enablePasswordHint')}
+                  </p>
                 </div>
                 <div className="flex gap-2">
                   <Button type="submit" disabled={isSubmittingMfa}>
@@ -414,6 +460,28 @@ export default function SecurityPage(): React.ReactElement {
           </form>
         </CardContent>
       </Card>
+
+      {/* Active Sessions */}
+      <Card className="mt-6">
+        <CardHeader>
+          <CardTitle>{t('security.logoutEverywhereTitle')}</CardTitle>
+          <CardDescription>{t('security.logoutEverywhereDescription')}</CardDescription>
+        </CardHeader>
+        <CardContent>
+          <Button variant="outline" onClick={() => setConfirmLogoutEverywhere(true)}>
+            {t('security.logoutEverywhere')}
+          </Button>
+        </CardContent>
+      </Card>
+
+      <ConfirmDialog
+        open={confirmLogoutEverywhere}
+        title={t('security.logoutEverywhereConfirmTitle')}
+        description={t('security.logoutEverywhereConfirmDescription')}
+        confirmLabel={t('security.logoutEverywhere')}
+        onConfirm={() => void handleLogoutEverywhere()}
+        onClose={() => setConfirmLogoutEverywhere(false)}
+      />
     </div>
   )
 }

@@ -91,7 +91,7 @@ router
     router
       .group(() => {
         router.post('/setup', [MfaController, 'setup'])
-        router.post('/enable', [MfaController, 'enable'])
+        router.post('/enable', [MfaController, 'enable']).use(sensitiveThrottle)
         router.post('/disable', [MfaController, 'disable']).use(sensitiveThrottle)
         router.get('/status', [MfaController, 'status'])
         router
@@ -300,8 +300,8 @@ for (const [path, action] of Object.entries(paymentWebhooks)) {
   router.post(path, [WebhookController, action])
 }
 
-// Enterprise features - consolidated in separate file (silently skipped if not available)
-await import('#start/routes_enterprise_all').catch(() => {})
+// Routes of optional modules. The file always exists, so an error in it must stop the start
+await import('#start/routes_enterprise_all')
 
 // Plugin system routes
 await import('#start/routes_plugins')

@@ -47,6 +47,8 @@ export interface ChangePasswordRequestDTO {
 // MFA Enable
 export interface MfaEnableRequestDTO {
   code: string
+  /** Required when the account has a password */
+  currentPassword?: string
 }
 
 // MFA Verify

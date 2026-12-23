@@ -2,6 +2,7 @@ import { test } from '@japa/runner'
 import sinon from 'sinon'
 import MfaController from '#controllers/mfa_controller'
 import User from '#models/user'
+import { enableMfaValidator } from '#validators/auth'
 
 function createContext(setup: Record<string, unknown> | undefined) {
   const user = new User()
@@ -82,4 +83,60 @@ test.group('MfaController', (group) => {
       assert.equal(ctx.response.badRequest.firstCall.args[0].error, 'MfaSetupExpired')
     })
   }
+
+  const validSetup = {
+    userId: 7,
+    secret: 'SERVER-SECRET',
+    backupCodeHashes: ['hash'],
+    expiresAt: Date.now() + 60_000,
+  }
+
+  for (const [name, currentPassword, message] of [
+    ['missing', undefined, 'Enter your current password to enable MFA'],
+    ['wrong', 'wrong-password', 'Current password is incorrect'],
+  ] as const) {
+    test(`enable rejects a ${name} current password`, async ({ assert }) => {
+      const controller = new MfaController()
+      const ctx = createContext(validSetup)
+      ctx.auth.user.password = 'stored-hash'
+      ctx.request.validateUsing.resolves({ code: '123456', currentPassword })
+      sandbox.stub(ctx.auth.user, 'verifyPassword').resolves(false)
+      const enable = sandbox.stub(controller['mfaService'], 'enable')
+
+      await controller.enable(ctx as never)
+
+      assert.isFalse(enable.called)
+      assert.isFalse(ctx.login.called)
+      assert.isFalse(ctx.session.forget.called)
+      assert.deepEqual(ctx.response.badRequest.firstCall.args[0], {
+        error: 'InvalidPassword',
+        message,
+      })
+    })
+  }
+
+  test('enable accepts the current password', async ({ assert }) => {
+    const controller = new MfaController()
+    const ctx = createContext(validSetup)
+    ctx.auth.user.password = 'stored-hash'
+    ctx.request.validateUsing.resolves({ code: '123456', currentPassword: 'right-password' })
+    const verifyPassword = sandbox.stub(ctx.auth.user, 'verifyPassword').resolves(true)
+    const enable = sandbox.stub(controller['mfaService'], 'enable').resolves(true)
+
+    await controller.enable(ctx as never)
+
+    assert.isTrue(verifyPassword.calledOnceWithExactly('right-password'))
+    assert.isTrue(enable.calledOnce)
+    assert.isTrue(ctx.response.ok.calledOnce)
+  })
+
+  test('the enable validator keeps the current password and lets it be absent', async ({
+    assert,
+  }) => {
+    assert.deepEqual(await enableMfaValidator.validate({ code: '123456', currentPassword: 'pw' }), {
+      code: '123456',
+      currentPassword: 'pw',
+    })
+    assert.deepEqual(await enableMfaValidator.validate({ code: '123456' }), { code: '123456' })
+  })
 })

@@ -1,18 +1,30 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import SecurityPage from '@/app/profile/security/page'
+import { ApiError } from '@/lib/api'
 
-const { mfaApi, refreshUser } = vi.hoisted(() => ({
+const { logout, logoutEverywhere, mfaApi, refreshUser, router, toast } = vi.hoisted(() => ({
+  logout: vi.fn(),
+  logoutEverywhere: vi.fn(),
+  router: { push: vi.fn() },
+  toast: { error: vi.fn(), success: vi.fn() },
   mfaApi: { status: vi.fn(), setup: vi.fn(), enable: vi.fn(), disable: vi.fn() },
   refreshUser: vi.fn(),
 }))
 
 vi.mock('@/contexts/auth-context', () => ({
-  useAuth: () => ({ user: { id: 1 }, refreshUser }),
+  useAuth: () => ({ user: { id: 1 }, refreshUser, logout }),
 }))
 
 vi.mock('@/contexts/i18n-context', () => ({
   useI18n: () => ({ t: (key: string) => key }),
+}))
+
+vi.mock('next/navigation', () => ({ useRouter: () => router }))
+vi.mock('sonner', () => ({ toast }))
+vi.mock('@/lib/api', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/api')>()),
+  logoutEverywhere,
 }))
 
 vi.mock('@/lib/auth', () => ({
@@ -139,5 +151,91 @@ describe('security page two-factor status', () => {
 
     expect(await screen.findByText('Code must be 6 digits')).toBeInTheDocument()
     expect(mfaApi.enable).not.toHaveBeenCalled()
+  })
+})
+
+describe('security page MFA setup', () => {
+  beforeEach(() => {
+    vi.resetAllMocks()
+    mfaApi.status.mockResolvedValue({ mfaEnabled: false, backupCodesRemaining: 0 })
+    mfaApi.setup.mockResolvedValue({
+      secret: 'SAMPLESECRET',
+      qrCode: 'data:image/png;base64,AAAA',
+      backupCodes: ['ACDEF-GHJKM'],
+    })
+    return () => vi.unstubAllGlobals()
+  })
+
+  async function submitWithPassword(): Promise<void> {
+    render(<SecurityPage />)
+    fireEvent.click(await screen.findByRole('button', SETUP_BUTTON))
+    fireEvent.change(await screen.findByLabelText('security.step3Label'), { target: { value: '123456' } })
+    const password = document.getElementById('enablePassword')!
+    expect(password).toHaveAccessibleDescription('security.enablePasswordHint')
+    fireEvent.change(password, { target: { value: 'my password' } })
+    fireEvent.click(screen.getByRole('button', { name: 'security.enable2fa' }))
+  }
+
+  it('sends the current password with the code', async () => {
+    await submitWithPassword()
+    await waitFor(() =>
+      expect(mfaApi.enable).toHaveBeenCalledWith({ code: '123456', currentPassword: 'my password' })
+    )
+    expect(await screen.findByText(ENABLED_MESSAGE)).toBeInTheDocument()
+  })
+
+  it('keeps the setup open when the password is refused', async () => {
+    mfaApi.enable.mockRejectedValue(new ApiError(400, 'InvalidPassword', 'Current password is incorrect'))
+    await submitWithPassword()
+    expect(await screen.findByText('Current password is incorrect')).toBeInTheDocument()
+    expect(screen.getByLabelText('security.step3Label')).toHaveValue('123456')
+  })
+
+  it.each([
+    ['copied', (): Promise<void> => Promise.resolve(), 'success', 'security.backupCodesCopied'],
+    ['blocked', (): Promise<void> => Promise.reject(new Error('denied')), 'error', 'security.copyFailed'],
+  ] as const)('says when the backup codes were %s', async (_, writeText, kind, message) => {
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } })
+    render(<SecurityPage />)
+    fireEvent.click(await screen.findByRole('button', SETUP_BUTTON))
+    fireEvent.click(await screen.findByRole('button', { name: 'security.copyCodes' }))
+    await waitFor(() => expect(toast[kind]).toHaveBeenCalledWith(message))
+    expect(toast[kind === 'success' ? 'error' : 'success']).not.toHaveBeenCalled()
+  })
+})
+
+describe('security page sign out everywhere', () => {
+  beforeEach(() => {
+    vi.resetAllMocks()
+    mfaApi.status.mockResolvedValue({ mfaEnabled: false, backupCodesRemaining: 0 })
+  })
+
+  async function confirmLogout(): Promise<void> {
+    render(<SecurityPage />)
+    fireEvent.click(await screen.findByRole('button', { name: 'security.logoutEverywhere' }))
+    expect(logoutEverywhere).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'security.logoutEverywhere' }))
+  }
+
+  it.each([
+    ['ends every session', (): unknown => logoutEverywhere.mockResolvedValue(undefined)],
+    [
+      'treats an ended session as signed out',
+      (): unknown => logoutEverywhere.mockRejectedValue(new ApiError(401, 'Unauthorized', 'Sign in')),
+    ],
+  ])('%s and goes to the login page', async (_, answer) => {
+    answer()
+    await confirmLogout()
+    await waitFor(() => expect(router.push).toHaveBeenCalledWith('/login'))
+    expect(logout).toHaveBeenCalledTimes(1)
+    expect(toast.error).not.toHaveBeenCalled()
+  })
+
+  it('stays signed in and says so when it fails', async () => {
+    logoutEverywhere.mockRejectedValue(new TypeError('Failed to fetch'))
+    await confirmLogout()
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('security.logoutEverywhereError'))
+    expect(logout).not.toHaveBeenCalled()
+    expect(router.push).not.toHaveBeenCalled()
   })
 })

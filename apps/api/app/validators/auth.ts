@@ -70,6 +70,8 @@ export const verifyMfaValidator = vine.compile(
 export const enableMfaValidator = vine.compile(
   vine.object({
     code: vine.string().fixedLength(6),
+    // Accounts created through OAuth have none; the controller requires it from the others
+    currentPassword: vine.string().optional(),
   })
 )
 
@@ -93,7 +95,8 @@ const safeUrlProtocol = vine.createRule((value, _, field) => {
  */
 export const updateProfileValidator = vine.compile(
   vine.object({
-    fullName: vine.string().minLength(2).maxLength(255).optional(),
+    // null removes the name; the body parser turns an empty string into null
+    fullName: vine.string().minLength(2).maxLength(255).nullable().optional(),
     avatarUrl: vine.string().url().use(safeUrlProtocol()).optional().nullable(),
   })
 )

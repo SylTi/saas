@@ -62,7 +62,7 @@ export default class MfaController {
     const { request, response, auth, session } = ctx
     const audit = new AuditContext(ctx)
     const user = auth.user!
-    const { code } = await request.validateUsing(enableMfaValidator)
+    const { code, currentPassword } = await request.validateUsing(enableMfaValidator)
 
     if (user.mfaEnabled) {
       response.badRequest({
@@ -77,6 +77,17 @@ export default class MfaController {
       response.badRequest({
         error: 'MfaSetupExpired',
         message: 'MFA setup has expired. Please start again.',
+      })
+      return
+    }
+
+    // A stolen session alone must not be able to lock the owner out with a second factor
+    if (user.password && !(currentPassword && (await user.verifyPassword(currentPassword)))) {
+      response.badRequest({
+        error: 'InvalidPassword',
+        message: currentPassword
+          ? 'Current password is incorrect'
+          : 'Enter your current password to enable MFA',
       })
       return
     }

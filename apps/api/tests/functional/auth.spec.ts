@@ -133,6 +133,22 @@ test.group('Auth API', (group) => {
       .send({ fullName: 'Updated Name' })
       .expect(401)
   })
+
+  test('profile update removes the name only when asked to', async ({ assert }) => {
+    const { cookies } = await createUserAndLogin(`${uniqueId()}@example.com`, 'password123')
+    const update = async (body: Record<string, unknown>): Promise<string | null> => {
+      const response = await request(BASE_URL)
+        .put('/api/v1/auth/profile')
+        .set('Cookie', cookies)
+        .send(body)
+        .expect(200)
+      return response.body.data.fullName
+    }
+
+    assert.equal(await update({ fullName: 'Ada' }), 'Ada')
+    assert.equal(await update({ avatarUrl: null }), 'Ada')
+    assert.isNull(await update({ fullName: '' }))
+  })
 })
 
 test.group('Session revocation', (group) => {
