@@ -10,6 +10,7 @@ import { auditEventEmitter } from '#services/audit_event_emitter'
 import { TENANT_ROLES } from '#constants/roles'
 import { AUDIT_EVENT_TYPES } from '@saas/shared'
 import { tenantQuotaService } from '#services/tenant_quota_service'
+import { importOptional } from '#utils/optional_import'
 
 export interface AuthTokenRecordDTO {
   id: string
@@ -121,13 +122,12 @@ let cachedEnterpriseHooks: EnterpriseHooks | null | undefined
 
 async function getEnterpriseHooks(): Promise<EnterpriseHooks | null> {
   if (cachedEnterpriseHooks !== undefined) return cachedEnterpriseHooks
-  try {
-    // @ts-ignore - Enterprise feature: module may not exist on public repo
-    const mod = await import('./auth_token_service_enterprise.js')
-    cachedEnterpriseHooks = mod.authTokenEnterpriseHooks
-  } catch {
-    cachedEnterpriseHooks = null
-  }
+  const mod = await importOptional(
+    // @ts-ignore - Optional module: not installed by default
+    () => import('./auth_token_service_enterprise.js'),
+    'services/auth_tokens/auth_token_service_enterprise'
+  )
+  cachedEnterpriseHooks = mod ? mod.authTokenEnterpriseHooks : null
   return cachedEnterpriseHooks as EnterpriseHooks | null
 }
 

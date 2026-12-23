@@ -43,6 +43,7 @@ import { auditEventEmitter } from '#services/audit_event_emitter'
 import { AUDIT_EVENT_TYPES } from '@saas/shared'
 import type { AuthzResolver } from '@saas/shared'
 import SubscriptionTier from '#models/subscription_tier'
+import { importOptional } from '#utils/optional_import'
 
 /**
  * Check if running in safe mode.
@@ -263,21 +264,21 @@ export default class PluginBootService {
 
       let enterpriseAvailable = false
       try {
-        // @ts-ignore - Enterprise feature: module may not exist on public repo
-        const { checkEnterpriseAvailability } = await import('./plugin_boot_enterprise.js')
-        enterpriseAvailable = await checkEnterpriseAvailability(
-          manifest.requiredEnterpriseFeatures ?? []
+        const extension = await importOptional(
+          // @ts-ignore - Optional module: not installed by default
+          () => import('./plugin_boot_enterprise.js'),
+          'services/plugins/plugin_boot_enterprise'
         )
-      } catch (error) {
-        // Enterprise module not available or check failed
-        if (error instanceof Error && error.message.includes('Cannot find module')) {
-          // Module doesn't exist on public repo — skip silently
-        } else {
-          console.warn(
-            `[PluginBootService] Enterprise feature check failed for "${manifest.pluginId}":`,
-            error
+        if (extension) {
+          enterpriseAvailable = await extension.checkEnterpriseAvailability(
+            manifest.requiredEnterpriseFeatures ?? []
           )
         }
+      } catch (error) {
+        console.warn(
+          `[PluginBootService] Enterprise feature check failed for "${manifest.pluginId}":`,
+          error
+        )
       }
       if (!enterpriseAvailable) {
         const reason = `Tier C plugin "${manifest.pluginId}" requires enterprise features that are unavailable on this deployment`
