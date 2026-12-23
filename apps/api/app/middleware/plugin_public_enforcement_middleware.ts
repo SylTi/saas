@@ -4,24 +4,17 @@ import db from '@adonisjs/lucid/services/db'
 import { pluginRegistry } from '@saas/plugins-core'
 import PluginState from '#models/plugin_state'
 import { createPluginFeaturePolicyService } from '#services/plugins/plugin_feature_policy_service'
+import { setRlsContext } from '#utils/rls_context'
 
 function parsePositiveInteger(value: string | null | undefined): number | null {
-  if (!value) {
-    return null
-  }
-
-  const parsed = Number.parseInt(value, 10)
-  if (Number.isNaN(parsed) || parsed <= 0) {
-    return null
-  }
-
-  return parsed
+  return value && /^[1-9]\d*$/.test(value) ? Number(value) : null
 }
 
 function resolveTenantIdHint(ctx: HttpContext): number | null {
-  const routeParam = parsePositiveInteger(ctx.request.param('tenantId'))
-  if (routeParam) {
-    return routeParam
+  // A route that names its tenant is only checked against that tenant
+  const routeParam = ctx.request.param('tenantId')
+  if (routeParam !== undefined) {
+    return parsePositiveInteger(routeParam)
   }
 
   const headerValue = parsePositiveInteger(ctx.request.header('X-Tenant-ID'))
@@ -36,7 +29,7 @@ export default class PluginPublicEnforcementMiddleware {
   async handle(
     ctx: HttpContext,
     next: NextFn,
-    options: { guards?: string[]; requiredFeatures?: string[] } = {}
+    options: { guards?: string[]; requiredFeatures?: string[]; tenantless?: boolean } = {}
   ): Promise<void> {
     const pluginId = options.guards?.[0]
     if (!pluginId) {
@@ -69,53 +62,62 @@ export default class PluginPublicEnforcementMiddleware {
     }
 
     const requiredFeatures = options.requiredFeatures ?? []
-    const tenantId = resolveTenantIdHint(ctx)
+    if (options.tenantless && requiredFeatures.length === 0) {
+      ctx.plugin = {
+        id: pluginId,
+        manifest: plugin.manifest,
+        grantedCapabilities: plugin.grantedCapabilities,
+      }
+      return next()
+    }
 
-    if (requiredFeatures.length > 0 && !tenantId) {
+    const tenantId = resolveTenantIdHint(ctx)
+    if (!tenantId) {
       return ctx.response.badRequest({
         error: 'TenantRequired',
-        message: 'tenantId route parameter is required for public plugin feature checks',
+        message:
+          requiredFeatures.length > 0
+            ? 'tenantId route parameter is required for public plugin feature checks'
+            : 'A valid tenant is required for this public plugin route',
       })
     }
 
     let pluginState: PluginState | null = null
-    if (tenantId) {
-      try {
-        pluginState = await db.transaction(async (trx) => {
-          await trx.rawQuery("SELECT set_config('app.user_id', '0', true)")
-          await trx.rawQuery("SELECT set_config('app.tenant_id', ?, true)", [String(tenantId)])
+    try {
+      pluginState = await db.transaction(async (trx) => {
+        await setRlsContext(trx, tenantId)
 
-          return PluginState.query({ client: trx })
-            .where('tenant_id', tenantId)
-            .where('plugin_id', pluginId)
-            .first()
-        })
-      } catch (error) {
-        if (
-          error instanceof Error &&
-          error.message.includes('relation "plugin_states" does not exist')
-        ) {
-          return ctx.response.forbidden({
-            error: 'PluginDisabled',
-            message: `Plugin "${pluginId}" is not enabled for this tenant`,
-          })
-        }
-        throw error
-      }
-
-      if (!pluginState || !pluginState.enabled) {
+        return PluginState.query({ client: trx })
+          .where('tenant_id', tenantId)
+          .where('plugin_id', pluginId)
+          .first()
+      })
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        error.message.includes('relation "plugin_states" does not exist')
+      ) {
         return ctx.response.forbidden({
           error: 'PluginDisabled',
           message: `Plugin "${pluginId}" is not enabled for this tenant`,
         })
       }
+      throw error
+    }
 
-      ctx.plugin = {
-        id: pluginId,
-        manifest: plugin.manifest,
-        state: pluginState,
-        grantedCapabilities: plugin.grantedCapabilities,
-      }
+    if (!pluginState || !pluginState.enabled) {
+      return ctx.response.forbidden({
+        error: 'PluginDisabled',
+        message: `Plugin "${pluginId}" is not enabled for this tenant`,
+      })
+    }
+
+    ctx.plugin = {
+      id: pluginId,
+      manifest: plugin.manifest,
+      state: pluginState,
+      tenantId,
+      grantedCapabilities: plugin.grantedCapabilities,
     }
 
     if (requiredFeatures.length > 0) {

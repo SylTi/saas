@@ -9,12 +9,14 @@
 
 import type { HttpContext } from '@adonisjs/core/http'
 import type router from '@adonisjs/core/services/router'
+import type { MiddlewareFn } from '@adonisjs/core/types/http'
 import type { PluginManifest } from '@saas/plugins-core'
+import { pluginCapabilityService } from './plugin_capability_service.js'
 
 // Middleware collection type
 type MiddlewareCollection = Awaited<typeof import('#start/kernel')>['middleware']
 type MiddlewareEntry = ReturnType<MiddlewareCollection[keyof MiddlewareCollection]>
-type RouteMiddleware = MiddlewareEntry
+type RouteMiddleware = MiddlewareEntry | MiddlewareFn
 
 // Cache for lazily loaded middleware collection
 let cachedMiddleware: MiddlewareCollection | null = null
@@ -81,7 +83,38 @@ export function getTrustedPluginRequestScope(ctx: unknown): TrustedPluginRequest
   if (typeof ctx !== 'object' || ctx === null) {
     return null
   }
-  return trustedPluginRequestScopes.get(ctx) ?? null
+  return trustedPluginRequestScopes.get(resolveHostContext(ctx)) ?? null
+}
+
+/** Host context behind each guarded context handed to a plugin. */
+const hostContexts = new WeakMap<object, object>()
+
+/**
+ * Get the host context behind the one a plugin handler received.
+ */
+export function resolveHostContext<T extends object>(ctx: T): T {
+  return (hostContexts.get(ctx) as T | undefined) ?? ctx
+}
+
+/**
+ * Context handed to a plugin handler. Without a database capability, reading the
+ * request transaction from it is refused.
+ */
+function createPluginContext(ctx: HttpContext, pluginId: string): HttpContext {
+  if (pluginCapabilityService.canAccessDatabase(pluginId)) {
+    return ctx
+  }
+
+  const guardedContext = new Proxy(ctx, {
+    get(target, property): unknown {
+      if (property === 'tenantDb' || property === 'authDb') {
+        pluginCapabilityService.requireCapability(pluginId, 'app:db:read')
+      }
+      return Reflect.get(target, property, target)
+    },
+  })
+  hostContexts.set(guardedContext, ctx)
+  return guardedContext
 }
 
 /**
@@ -105,6 +138,11 @@ export type RouteOptions = {
   middleware?: RouteMiddleware[]
   requiredFeatures?: string[]
   public?: boolean
+  /**
+   * Public routes only: serve the route without resolving a tenant. The handler
+   * gets no plugin state and must check any tenant it derives itself.
+   */
+  tenantless?: boolean
 }
 
 type RouteRegistrationOptions = RouteOptions | RouteMiddleware[]
@@ -130,8 +168,18 @@ export interface RegisteredRoute {
   registeredAt: Date
 }
 
+type PreparedRoute = {
+  method: RouteDefinition['method']
+  fullPath: string
+  handler: RouteHandler
+  options: RouteOptions
+}
+
 /**
  * Routes Registrar for plugin route registration.
+ *
+ * Routes are only collected while the plugin registers. The host mounts them with
+ * commit(), so a plugin that fails half-way never reaches the router.
  */
 export class RoutesRegistrar {
   private pluginId: string
@@ -139,6 +187,8 @@ export class RoutesRegistrar {
   private prefix: string
   private declaredFeatures: ReadonlySet<string>
   private registeredRoutes: RegisteredRoute[] = []
+  private pendingRoutes: Promise<PreparedRoute>[] = []
+  private committed = false
 
   constructor(
     pluginId: string,
@@ -214,29 +264,101 @@ export class RoutesRegistrar {
   }
 
   /**
+   * Mount the collected routes. Called by the host once the plugin has registered.
+   * Rejects with the first invalid registration, including ones the plugin did not await.
+   */
+  async commit(): Promise<void> {
+    const routes: PreparedRoute[] = []
+    while (routes.length < this.pendingRoutes.length) {
+      routes.push(await this.pendingRoutes[routes.length])
+      if (routes.length === this.pendingRoutes.length) {
+        // A registration chain the plugin did not await queues its next route now
+        await new Promise((resolve) => setImmediate(resolve))
+      }
+    }
+    this.committed = true
+
+    if (routes.length === 0) {
+      return
+    }
+
+    // Lazy loaded to avoid circular deps
+    const middleware = await getMiddlewareCollection()
+    const throttles = await import('#start/limiter_plugins')
+    for (const route of routes) {
+      this.mountRoute(route, middleware, throttles)
+    }
+  }
+
+  /**
    * Internal route registration.
    */
-  private async registerRoute(
-    method: 'get' | 'post' | 'put' | 'patch' | 'delete',
+  private registerRoute(
+    method: RouteDefinition['method'],
     path: string,
     handler: RouteHandler,
     options?: RouteRegistrationOptions
   ): Promise<void> {
-    const normalizedOptions = this.normalizeOptions(options)
+    const preparation = this.prepareRoute(method, path, handler, options)
+    // Plugins may not await registrations, so a failure must never be an unhandled
+    // rejection. commit() reports it; after commit() nobody would, so log it.
+    const registration = preparation.then(() => {})
+    const isLate = this.committed
+    registration.catch((error) => {
+      if (isLate) {
+        console.error('[RoutesRegistrar]', error)
+      }
+    })
 
+    this.pendingRoutes.push(preparation)
+    return registration
+  }
+
+  private async prepareRoute(
+    method: RouteDefinition['method'],
+    path: string,
+    handler: RouteHandler,
+    options?: RouteRegistrationOptions
+  ): Promise<PreparedRoute> {
     // Ensure path starts with /
     const normalizedPath = path.startsWith('/') ? path : `/${path}`
+    if (this.committed) {
+      throw new Error(
+        `Plugin "${this.pluginId}" registered route "${normalizedPath}" after register() completed`
+      )
+    }
+
+    const normalizedOptions = this.normalizeOptions(options)
     if (normalizedOptions.public && !normalizedPath.startsWith('/public/')) {
       throw new Error(
         `Plugin "${this.pluginId}" public route "${normalizedPath}" must be under "/public/"`
       )
     }
-    const fullPath = `${this.prefix}${normalizedPath}`
+    if (
+      normalizedOptions.tenantless &&
+      (!normalizedOptions.public || normalizedOptions.requiredFeatures?.length)
+    ) {
+      throw new Error(
+        `Plugin "${this.pluginId}" tenantless route "${normalizedPath}" must be public ` +
+          `and cannot require features`
+      )
+    }
 
-    // Get the middleware collection (lazy loaded to avoid circular deps)
-    const middleware = await getMiddlewareCollection()
+    return {
+      method,
+      fullPath: `${this.prefix}${normalizedPath}`,
+      handler,
+      options: normalizedOptions,
+    }
+  }
 
-    // Create the route
+  private mountRoute(
+    { method, fullPath, handler, options }: PreparedRoute,
+    middleware: MiddlewareCollection,
+    throttles: typeof import('#start/limiter_plugins')
+  ): void {
+    const pluginId = this.pluginId
+
     // NOTE: ctx.plugin is fully set by pluginEnforcement middleware with:
     // - id: the validated pluginId
     // - manifest: from plugin registry
@@ -245,41 +367,42 @@ export class RoutesRegistrar {
     // We don't modify ctx.plugin here - the middleware handles it securely.
     const wrappedHandler: RouteHandler = async (ctx: HttpContext) => {
       captureTrustedPluginRequestScope(ctx)
-      await handler(ctx)
+      await handler(createPluginContext(ctx, pluginId))
     }
     const route = this.router[method](fullPath, wrappedHandler)
 
-    // Apply default middleware (auth, tenant, plugin enforcement)
+    // Apply default middleware (rate limit, auth, tenant, plugin enforcement)
     // Use the middleware collection functions which properly resolve the middleware
-    const pluginId = this.pluginId
-    const defaultMiddleware: RouteMiddleware[] = normalizedOptions.public
+    const defaultMiddleware: RouteMiddleware[] = options.public
       ? [
+          throttles.pluginPublicThrottle,
           middleware.pluginPublicEnforcement({
             guards: [pluginId],
-            requiredFeatures: normalizedOptions.requiredFeatures,
+            requiredFeatures: options.requiredFeatures,
+            tenantless: options.tenantless,
           }),
         ]
       : [
           middleware.auth(),
+          throttles.pluginThrottle,
           middleware.tenant(),
           middleware.pluginEnforcement({
             guards: [pluginId],
-            requiredFeatures: normalizedOptions.requiredFeatures,
+            requiredFeatures: options.requiredFeatures,
           }),
         ]
-    const allMiddleware = [...defaultMiddleware, ...(normalizedOptions.middleware || [])]
-    route.use(allMiddleware)
+    route.use([...defaultMiddleware, ...(options.middleware || [])])
 
     // Track registered route
     this.registeredRoutes.push({
-      pluginId: this.pluginId,
+      pluginId,
       method: method.toUpperCase(),
       fullPath,
       registeredAt: new Date(),
     })
 
     console.log(
-      `[RoutesRegistrar] Registered ${method.toUpperCase()} ${fullPath} for plugin ${this.pluginId}`
+      `[RoutesRegistrar] Registered ${method.toUpperCase()} ${fullPath} for plugin ${pluginId}`
     )
   }
 
@@ -307,6 +430,7 @@ export class RoutesRegistrar {
       middleware: options?.middleware ?? [],
       requiredFeatures,
       public: options?.public ?? false,
+      tenantless: options?.tenantless ?? false,
     }
   }
 }

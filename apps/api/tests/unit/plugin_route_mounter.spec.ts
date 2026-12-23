@@ -1,8 +1,13 @@
 import { test } from '@japa/runner'
+import type { HttpContext } from '@adonisjs/core/http'
+import type router from '@adonisjs/core/services/router'
 import { pluginRegistry, type PluginRuntimeState } from '@saas/plugins-core'
 import sinon from 'sinon'
 import { pluginBootService } from '#services/plugins/plugin_boot_service'
+import { createRoutesRegistrar, type RouteHandler } from '#services/plugins/routes_registrar'
+import { auditEventEmitter } from '#services/audit_event_emitter'
 import {
+  createAuditAdapter,
   isValidPluginRoutePrefix,
   pluginRouteMounter,
 } from '#services/plugins/plugin_route_mounter'
@@ -44,6 +49,7 @@ test.group('PluginRouteMounter discovery', (group) => {
     assert.deepEqual(result.warnings, [
       'Route mount warning for test-design: Plugin does not have app:routes capability',
     ])
+    assert.equal(withRoutes.status, 'active')
   })
 
   test('batch mounting only attempts plugins that declare routes', async ({ assert }) => {
@@ -59,6 +65,48 @@ test.group('PluginRouteMounter discovery', (group) => {
     active.returns([{ ...withRoutes, grantedCapabilities: ['ui:design:global', 'app:routes'] }])
     await pluginRouteMounter.mountPluginRoutes()
     assert.isTrue(mount.calledOnceWithExactly(withRoutes.manifest))
+  })
+})
+
+test.group('PluginRouteMounter audit adapter', (group) => {
+  const sandbox = sinon.createSandbox()
+  group.each.teardown(() => sandbox.restore())
+
+  test('attributes the event to the tenant of the route', async ({ assert }) => {
+    const emit = sandbox.stub(auditEventEmitter, 'emit')
+    let routeHandler: RouteHandler = () => {}
+    const registrar = createRoutesRegistrar('demo', {
+      get: (_path: string, handler: RouteHandler) => {
+        routeHandler = handler
+        return { use: () => {} }
+      },
+    } as unknown as typeof router)
+    await registrar.get('/items', (ctx) =>
+      createAuditAdapter('demo').record(ctx, { action: 'viewed', resourceType: 'item' })
+    )
+    await registrar.commit()
+
+    await routeHandler({
+      tenant: { id: 7 },
+      auth: { user: { id: 3 } },
+      request: {},
+    } as unknown as HttpContext)
+
+    assert.equal(emit.firstCall.args[0].tenantId, 7)
+  })
+
+  test('refuses a context the host did not issue', async ({ assert }) => {
+    const emit = sandbox.stub(auditEventEmitter, 'emit')
+
+    await assert.rejects(
+      () =>
+        createAuditAdapter('demo').record(
+          { tenant: { id: 7 } },
+          { action: 'viewed', resourceType: 'item' }
+        ),
+      'audit operations require trusted plugin route context'
+    )
+    assert.isFalse(emit.called)
   })
 })
 

@@ -2,9 +2,10 @@
  * Plugin Routes
  *
  * This file initializes plugin routes at application startup.
- * It's imported by start/routes.ts with error handling.
+ * It's imported by start/routes.ts: an error here stops startup.
  */
 
+import { isDeepStrictEqual } from 'node:util'
 import router from '@adonisjs/core/services/router'
 import { middleware } from '#start/kernel'
 import { pluginRegistry, type PluginRuntimeState } from '@saas/plugins-core'
@@ -12,7 +13,9 @@ import PluginState from '#models/plugin_state'
 import { updatePluginConfigValidator, validatePluginConfigSize } from '#validators/plugin'
 import { apiThrottle } from '#start/limiter'
 import { TENANT_ROLES } from '#constants/roles'
-import { redactSensitiveConfig } from '#services/plugins/config_redaction'
+import { redactSensitiveConfig, restoreRedactedConfig } from '#services/plugins/config_redaction'
+import { AuditContext } from '#services/audit_context'
+import { AUDIT_EVENT_TYPES } from '@saas/shared'
 
 /**
  * Check if user has plugin management permission.
@@ -20,6 +23,14 @@ import { redactSensitiveConfig } from '#services/plugins/config_redaction'
  */
 function canManagePlugins(role: string): boolean {
   return role === TENANT_ROLES.OWNER || role === TENANT_ROLES.ADMIN
+}
+
+/**
+ * Top-level config keys whose value changed. Values stay out of the audit log.
+ */
+function getChangedKeys(before: Record<string, unknown>, after: Record<string, unknown>): string[] {
+  const keys = new Set([...Object.keys(before), ...Object.keys(after)])
+  return [...keys].filter((key) => !isDeepStrictEqual(before[key], after[key])).sort()
 }
 
 /**
@@ -74,7 +85,9 @@ router
     })
 
     // Enable plugin for tenant (requires owner/admin role)
-    router.post('/:pluginId/enable', async ({ params, tenant, tenantDb, response }) => {
+    router.post('/:pluginId/enable', async (ctx) => {
+      const { params, tenant, tenantDb, response } = ctx
+
       // Authorization: Only owner/admin can enable plugins
       if (!canManagePlugins(tenant!.membership.role)) {
         return response.forbidden({
@@ -115,6 +128,12 @@ router
         `,
         [tenant!.id, pluginId, plugin.manifest.version, now, now]
       )
+      new AuditContext(ctx).emitForTenant(
+        AUDIT_EVENT_TYPES.PLUGIN_ENABLE,
+        tenant!.id,
+        { type: 'plugin', id: pluginId },
+        { version: plugin.manifest.version }
+      )
 
       return response.json({
         data: {
@@ -126,7 +145,9 @@ router
     })
 
     // Disable plugin for tenant (requires owner/admin role)
-    router.post('/:pluginId/disable', async ({ params, tenant, tenantDb, response }) => {
+    router.post('/:pluginId/disable', async (ctx) => {
+      const { params, tenant, tenantDb, response } = ctx
+
       // Authorization: Only owner/admin can disable plugins
       if (!canManagePlugins(tenant!.membership.role)) {
         return response.forbidden({
@@ -147,10 +168,16 @@ router
       }
 
       // Update plugin state
-      await PluginState.query({ client: tenantDb })
+      const [disabledCount] = await PluginState.query({ client: tenantDb })
         .where('tenant_id', tenant!.id)
         .where('plugin_id', pluginId)
         .update({ enabled: false, updatedAt: new Date() })
+      if (disabledCount) {
+        new AuditContext(ctx).emitForTenant(AUDIT_EVENT_TYPES.PLUGIN_DISABLE, tenant!.id, {
+          type: 'plugin',
+          id: pluginId,
+        })
+      }
 
       return response.json({
         data: {
@@ -162,7 +189,9 @@ router
     })
 
     // Update plugin config (requires owner/admin role)
-    router.put('/:pluginId/config', async ({ params, request, tenant, tenantDb, response }) => {
+    router.put('/:pluginId/config', async (ctx) => {
+      const { params, request, tenant, tenantDb, response } = ctx
+
       // Authorization: Only owner/admin can update plugin config
       if (!canManagePlugins(tenant!.membership.role)) {
         return response.forbidden({
@@ -174,17 +203,7 @@ router
       const pluginId = params.pluginId
 
       // Validate config is a valid object
-      const config = await request.validateUsing(updatePluginConfigValidator)
-
-      // Enforce size limits to prevent abuse
-      try {
-        validatePluginConfigSize(config)
-      } catch (error) {
-        return response.unprocessableEntity({
-          error: 'ValidationError',
-          message: error instanceof Error ? error.message : 'Config size exceeds limit',
-        })
-      }
+      const payload = await request.validateUsing(updatePluginConfigValidator)
 
       // Check if plugin exists and is enabled
       const state = await PluginState.query({ client: tenantDb })
@@ -199,10 +218,30 @@ router
         })
       }
 
+      // Secrets are redacted on read: put the stored values back when they are sent unchanged
+      const previousConfig = state.config ?? {}
+      let config: Record<string, unknown>
+      try {
+        config = restoreRedactedConfig(payload, previousConfig)
+        // Enforce size limits to prevent abuse
+        validatePluginConfigSize(config)
+      } catch (error) {
+        return response.unprocessableEntity({
+          error: 'ValidationError',
+          message: error instanceof Error ? error.message : 'Config size exceeds limit',
+        })
+      }
+
       // Update config
       state.config = config
       state.updatedAt = new Date() as unknown as import('luxon').DateTime
       await state.useTransaction(tenantDb!).save()
+      new AuditContext(ctx).emitForTenant(
+        AUDIT_EVENT_TYPES.PLUGIN_CONFIG_UPDATE,
+        tenant!.id,
+        { type: 'plugin', id: pluginId },
+        { changedKeys: getChangedKeys(previousConfig, config) }
+      )
 
       return response.json({
         data: {

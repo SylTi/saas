@@ -90,7 +90,7 @@ test.group('PluginPermissionGrantService', (group) => {
     )
 
     const row = await db
-      .connection('postgres')
+      .connection('postgres_admin')
       .from('plugin_permission_grants')
       .where('tenant_id', tenant.id)
       .where('plugin_id', 'collab')
@@ -150,7 +150,7 @@ test.group('PluginPermissionGrantService', (group) => {
     )
 
     const rows = await db
-      .connection('postgres')
+      .connection('postgres_admin')
       .from('plugin_permission_grants')
       .where('tenant_id', tenant.id)
       .where('plugin_id', 'collab')

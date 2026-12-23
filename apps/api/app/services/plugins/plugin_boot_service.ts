@@ -5,9 +5,11 @@
  * Handles plugin discovery, validation, capability granting, and quarantine.
  *
  * CRITICAL: Plugin failures are isolated - one plugin failing does not crash the app.
+ * An error that escapes boot() stops the API, so only failures of the plugin system
+ * itself may escape (schema behind, main-app missing or broken in production).
  */
 
-import type { PluginManifest, AppDesign } from '@saas/plugins-core'
+import type { ActionCallback, PluginManifest, AppDesign } from '@saas/plugins-core'
 import {
   pluginRegistry,
   capabilityEnforcer,
@@ -17,16 +19,26 @@ import {
   validateThemeTokens,
   assertNoIdCollisions,
   buildNavModel,
+  getRequiredHookCapability,
   FILTER_HOOKS,
   ACTION_HOOKS,
 } from '@saas/plugins-core'
 import { serverPluginLoaders, loadAllPluginManifests } from '@saas/config/plugins/server'
 import { pluginSchemaChecker } from './plugin_schema_checker.js'
 import { pluginRouteMounter } from './plugin_route_mounter.js'
-import { buildNavValidationContexts } from './nav_validation_contexts.js'
+import { pluginAbilityRegistry } from './plugin_ability_registry.js'
+import { assertHookAllowed, detachActionHandler } from './plugin_hook_capabilities.js'
+import {
+  buildBoundedNavValidationContexts,
+  type NavValidationContextDescriptor,
+} from './nav_validation_contexts.js'
 import { buildValidationEntitlementSets } from './nav_validation_entitlements.js'
 import { resourceProviderRegistry } from './resource_provider_registry.js'
 import { namespaceRegistry } from '#services/authz/namespace_registry'
+import {
+  purchaseHandlerRegistry,
+  refundHandlerRegistry,
+} from '#services/plugin_purchases/purchase_handler_registry'
 import { auditEventEmitter } from '#services/audit_event_emitter'
 import { AUDIT_EVENT_TYPES } from '@saas/shared'
 import type { AuthzResolver } from '@saas/shared'
@@ -61,6 +73,15 @@ function isTierCRuntimeCoreCapability(capability: string): boolean {
   return TIER_C_RUNTIME_CORE_CAPABILITIES.has(capability)
 }
 
+const RESOURCES_HOOK = ACTION_HOOKS['app:resources.register']
+
+type ResourceFailure = { pluginId: string; error: unknown }
+type QuarantinedPlugin = { pluginId: string; error: string }
+
+function toErrorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
 /**
  * Plugin boot result.
  */
@@ -68,7 +89,7 @@ export interface PluginBootResult {
   success: boolean
   total: number
   active: string[]
-  quarantined: Array<{ pluginId: string; error: string }>
+  quarantined: QuarantinedPlugin[]
   disabled: string[]
   warnings: string[]
 }
@@ -183,11 +204,10 @@ export default class PluginBootService {
         // Only add to registered list AFTER design registration succeeds
         registeredManifests.push(manifest)
       } catch (error) {
-        const errorMessage = error instanceof Error ? error.message : String(error)
+        const errorMessage = toErrorMessage(error)
 
-        // Quarantine in registry so it won't be activated in step 8
-        pluginRegistry.quarantine(manifest.pluginId, errorMessage)
-        result.quarantined.push({ pluginId: manifest.pluginId, error: errorMessage })
+        // Quarantine in registry so it won't be activated in step 10
+        this.quarantine(manifest.pluginId, error, result.quarantined)
 
         // In production, main-app boot failure is boot-fatal per spec §1.2
         if (isProduction()) {
@@ -261,11 +281,7 @@ export default class PluginBootService {
       }
       if (!enterpriseAvailable) {
         const reason = `Tier C plugin "${manifest.pluginId}" requires enterprise features that are unavailable on this deployment`
-        pluginRegistry.quarantine(manifest.pluginId, reason)
-        result.quarantined.push({
-          pluginId: manifest.pluginId,
-          error: reason,
-        })
+        this.quarantine(manifest.pluginId, reason, result.quarantined)
       }
     }
 
@@ -280,43 +296,37 @@ export default class PluginBootService {
       try {
         await this.grantCapabilities(manifest)
       } catch (error) {
-        const errorMessage = error instanceof Error ? error.message : String(error)
-        pluginRegistry.quarantine(manifest.pluginId, errorMessage)
-        result.quarantined.push({
-          pluginId: manifest.pluginId,
-          error: errorMessage,
-        })
+        this.quarantine(manifest.pluginId, error, result.quarantined)
       }
     }
 
     // 6. Register hooks
     console.log('[PluginBootService] Registering hooks...')
+    const resourceFailures: ResourceFailure[] = []
     for (const manifest of registeredManifests) {
       const plugin = pluginRegistry.get(manifest.pluginId)
       if (plugin?.status !== 'quarantined') {
         try {
-          await this.registerHooks(manifest)
+          await this.registerHooks(manifest, resourceFailures)
         } catch (error) {
-          const errorMessage = error instanceof Error ? error.message : String(error)
-          pluginRegistry.quarantine(manifest.pluginId, errorMessage)
-          result.quarantined.push({
-            pluginId: manifest.pluginId,
-            error: errorMessage,
-          })
+          this.quarantine(manifest.pluginId, error, result.quarantined)
         }
       }
     }
 
-    // 7. Register resource providers (boot-fatal on collision)
+    // 7. Register resource providers. Plugin handlers report their failures (including
+    // type collisions) instead of throwing, so only a core handler can still throw here.
     console.log('[PluginBootService] Registering resource providers...')
     resourceProviderRegistry.clear()
     try {
-      await hookRegistry.dispatchActionStrict('app:resources.register', {
+      await hookRegistry.dispatchActionStrict(RESOURCES_HOOK, {
         registry: resourceProviderRegistry,
       })
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : String(error)
-      throw new Error(`Resource provider registration failed: ${errorMessage}`)
+      throw new Error(`Resource provider registration failed: ${toErrorMessage(error)}`)
+    }
+    for (const { pluginId, error } of resourceFailures) {
+      this.quarantine(pluginId, error, result.quarantined)
     }
 
     // 8. Register authz resolvers (Tier B/C/main-app)
@@ -330,26 +340,21 @@ export default class PluginBootService {
         try {
           await this.registerAuthzResolver(manifest)
         } catch (error) {
-          const errorMessage = error instanceof Error ? error.message : String(error)
-          pluginRegistry.quarantine(manifest.pluginId, errorMessage)
-          result.quarantined.push({
-            pluginId: manifest.pluginId,
-            error: errorMessage,
-          })
+          this.quarantine(manifest.pluginId, error, result.quarantined)
         }
       }
     }
 
-    // 8.5 Validate full navigation pipeline with hooks (boot-fatal per spec §5.3)
-    // This catches collisions that only appear after hooks are applied
-    // Per spec: collision detection is ALWAYS boot-fatal, regardless of environment
+    // 8.5 Validate full navigation pipeline with hooks (spec §5.3)
+    // This catches collisions that only appear after hooks are applied. A plugin that
+    // causes one is quarantined; a collision without any plugin hook is boot-fatal.
     if (!isSafeMode() && designRegistry.has()) {
       console.log('[PluginBootService] Validating full navigation pipeline with hooks...')
       try {
-        await this.validateFullNavPipeline()
+        await this.validateNavigation(registeredManifests, result)
         console.log('[PluginBootService] Full navigation pipeline validation passed')
       } catch (error) {
-        const errorMessage = error instanceof Error ? error.message : String(error)
+        const errorMessage = toErrorMessage(error)
         console.error(`[PluginBootService] FATAL: Full nav pipeline collision: ${errorMessage}`)
         // Boot-fatal in ALL environments per spec §5.3
         throw new Error(`Navigation collision detected (boot-fatal): ${errorMessage}`)
@@ -484,9 +489,72 @@ export default class PluginBootService {
   }
 
   /**
+   * Quarantine a plugin and undo everything it registered so far.
+   * Routes need no undo: they only reach the router once registration succeeded.
+   */
+  private quarantine(pluginId: string, error: unknown, quarantined: QuarantinedPlugin[]): void {
+    const errorMessage = toErrorMessage(error)
+    console.error(`[PluginBootService] Quarantining plugin "${pluginId}": ${errorMessage}`)
+
+    pluginRegistry.quarantine(pluginId, errorMessage)
+    hookRegistry.removeAllPluginHooks(pluginId)
+    namespaceRegistry.unregisterPlugin(pluginId)
+    resourceProviderRegistry.unregisterPlugin(pluginId)
+    pluginAbilityRegistry.clear(pluginId)
+    purchaseHandlerRegistry.unregister(pluginId)
+    refundHandlerRegistry.unregister(pluginId)
+
+    if (!quarantined.some((entry) => entry.pluginId === pluginId)) {
+      quarantined.push({ pluginId, error: errorMessage })
+    }
+  }
+
+  /**
+   * Validate the navigation pipeline, quarantining the plugins that break it.
+   *
+   * @throws Error if navigation is invalid without any plugin hook
+   */
+  private async validateNavigation(
+    manifests: PluginManifest[],
+    result: PluginBootResult
+  ): Promise<void> {
+    const contexts = await this.getNavValidationContexts(result)
+    try {
+      await this.validateFullNavPipeline(contexts)
+      return
+    } catch (error) {
+      console.error(
+        `[PluginBootService] Navigation is invalid, looking for the plugin at fault: ${toErrorMessage(error)}`
+      )
+    }
+
+    // Collisions are only visible on the merged result, so take every plugin hook out
+    // and add them back in boot order: the plugin that breaks a valid state is at fault.
+    const candidates = manifests.filter(
+      ({ pluginId }) => pluginRegistry.get(pluginId)?.status !== 'quarantined'
+    )
+    for (const { pluginId } of candidates) {
+      hookRegistry.removeAllPluginHooks(pluginId)
+    }
+    await this.validateFullNavPipeline(contexts)
+
+    for (const manifest of candidates) {
+      try {
+        await this.registerHooks(manifest, [])
+        if (
+          manifest.hooks?.some(({ hook }) => getRequiredHookCapability(hook) === 'ui:filter:nav')
+        ) {
+          await this.validateFullNavPipeline(contexts)
+        }
+      } catch (error) {
+        this.quarantine(manifest.pluginId, error, result.quarantined)
+      }
+    }
+  }
+
+  /**
    * Validate full navigation pipeline with hooks.
    *
-   * Per spec §5.3: Collision detection must be boot-fatal.
    * This runs buildNavModel with skipHooks: false to catch collisions
    * that only appear after hooks modify the navigation.
    *
@@ -499,21 +567,10 @@ export default class PluginBootService {
    *
    * @throws Error if any collision is detected
    */
-  private async validateFullNavPipeline(): Promise<void> {
+  private async validateFullNavPipeline(
+    validationContexts: NavValidationContextDescriptor[]
+  ): Promise<void> {
     const design = designRegistry.get()
-    const tierLevels = await this.getValidationTierLevels()
-    const entitlementSets = this.getValidationEntitlementSets()
-    const validationContexts = buildNavValidationContexts({
-      tierLevels,
-      entitlementSets,
-    })
-    if (validationContexts.length > PluginBootService.MAX_NAV_VALIDATION_CONTEXTS) {
-      throw new Error(
-        `Validation context matrix too large (${validationContexts.length}). ` +
-          `Refine entitlement/tier validation inputs or increase PLUGIN_NAV_VALIDATION_MAX_CONTEXTS.`
-      )
-    }
-
     const collisionErrors: string[] = []
 
     for (const { name, context } of validationContexts) {
@@ -541,6 +598,32 @@ export default class PluginBootService {
           collisionErrors.join('\n')
       )
     }
+  }
+
+  /**
+   * Build the context matrix for nav validation.
+   *
+   * Its size depends on the active tiers and on the capabilities of all plugins
+   * together, so a matrix over the limit is reduced: no single plugin is at fault.
+   */
+  private async getNavValidationContexts(
+    result: PluginBootResult
+  ): Promise<NavValidationContextDescriptor[]> {
+    const { contexts, fullSize } = buildBoundedNavValidationContexts({
+      tierLevels: await this.getValidationTierLevels(),
+      entitlementSets: this.getValidationEntitlementSets(),
+      maxContexts: PluginBootService.MAX_NAV_VALIDATION_CONTEXTS,
+    })
+
+    if (contexts.length < fullSize) {
+      const message =
+        `Navigation validation covers ${contexts.length} of ${fullSize} contexts. ` +
+        `Increase PLUGIN_NAV_VALIDATION_MAX_CONTEXTS to validate all of them.`
+      console.warn(`[PluginBootService] ${message}`)
+      result.warnings.push(message)
+    }
+
+    return contexts
   }
 
   /**
@@ -634,7 +717,10 @@ export default class PluginBootService {
   /**
    * Register hooks declared in manifest.
    */
-  private async registerHooks(manifest: PluginManifest): Promise<void> {
+  private async registerHooks(
+    manifest: PluginManifest,
+    resourceFailures: ResourceFailure[]
+  ): Promise<void> {
     if (!manifest.hooks || manifest.hooks.length === 0) {
       return
     }
@@ -652,6 +738,8 @@ export default class PluginBootService {
     const knownActionHooks = new Set<string>(Object.values(ACTION_HOOKS))
 
     for (const hookReg of manifest.hooks) {
+      assertHookAllowed(manifest, hookReg.hook)
+
       // Get handler function from plugin module
       const handler = (pluginModule as Record<string, unknown>)[hookReg.handler]
       if (typeof handler !== 'function') {
@@ -681,7 +769,13 @@ export default class PluginBootService {
         hookRegistry.addAction(
           hookReg.hook,
           manifest.pluginId,
-          handler as (data: unknown) => void,
+          hookReg.hook === RESOURCES_HOOK
+            ? this.isolateResourceHandler(
+                manifest.pluginId,
+                handler as ActionCallback,
+                resourceFailures
+              )
+            : detachActionHandler(manifest.pluginId, hookReg.hook, handler as ActionCallback),
           {
             priority: hookReg.priority,
           }
@@ -695,6 +789,24 @@ export default class PluginBootService {
             priority: hookReg.priority,
           }
         )
+      }
+    }
+  }
+
+  /**
+   * Bind a resource registration handler to its plugin: it gets a registry that
+   * remembers who registered what, and its failure is recorded against the plugin.
+   */
+  private isolateResourceHandler(
+    pluginId: string,
+    handler: ActionCallback,
+    failures: ResourceFailure[]
+  ): ActionCallback {
+    return async (_data, context) => {
+      try {
+        await handler({ registry: resourceProviderRegistry.forPlugin(pluginId) }, context)
+      } catch (error) {
+        failures.push({ pluginId, error })
       }
     }
   }
@@ -770,10 +882,13 @@ export default class PluginBootService {
       }
     }
 
-    // Emit quarantine events
-    for (const { pluginId, error } of result.quarantined) {
+    this.emitQuarantineEvents(result.quarantined)
+  }
+
+  private emitQuarantineEvents(quarantined: QuarantinedPlugin[]): void {
+    for (const { pluginId, error } of quarantined) {
       try {
-        await auditEventEmitter.emit({
+        auditEventEmitter.emit({
           tenantId: null, // System event
           type: AUDIT_EVENT_TYPES.PLUGIN_QUARANTINE,
           actor: { type: 'system', id: null },
@@ -803,9 +918,12 @@ export default class PluginBootService {
    * Mount routes for all active plugins that can have routes.
    * This is called from a preload file AFTER kernel.ts is loaded,
    * so that named middleware like 'pluginEnforcement' are available.
+   *
+   * A plugin whose registration fails is quarantined; the others are still mounted.
    */
   async mountRoutes(): Promise<{ mounted: number; warnings: string[] }> {
     const warnings: string[] = []
+    const quarantined: QuarantinedPlugin[] = []
     let mounted = 0
 
     console.log('[PluginBootService] Mounting plugin routes...')
@@ -817,12 +935,16 @@ export default class PluginBootService {
           mounted++
         } else if (mountResult.error) {
           warnings.push(`Route mount warning for ${manifest.pluginId}: ${mountResult.error}`)
+          if (!mountResult.skipped) {
+            this.quarantine(manifest.pluginId, mountResult.error, quarantined)
+          }
         }
       } catch (error) {
-        const errorMessage = error instanceof Error ? error.message : String(error)
-        warnings.push(`Route mount error for ${manifest.pluginId}: ${errorMessage}`)
+        warnings.push(`Route mount error for ${manifest.pluginId}: ${toErrorMessage(error)}`)
+        this.quarantine(manifest.pluginId, error, quarantined)
       }
     }
+    this.emitQuarantineEvents(quarantined)
 
     console.log(`[PluginBootService] Mounted routes for ${mounted} plugins`)
 

@@ -22,6 +22,7 @@ import { notificationService } from '#services/notifications/notification_servic
 import { pluginAbilityRegistry } from './plugin_ability_registry.js'
 import { pluginPermissionGrantService } from './plugin_permission_grant_service.js'
 import { resourceProviderRegistry } from './resource_provider_registry.js'
+import { resolveHostContext } from './routes_registrar.js'
 
 const CAP_USERS = 'core:service:users:read'
 const CAP_RESOURCES = 'core:service:resources:read'
@@ -72,6 +73,35 @@ function getTenantContext(
   }
 }
 
+/**
+ * Tenant role of any user, read from that user's own membership.
+ * Returns null when the user is not a member of the current tenant.
+ */
+async function resolveTenantRole(
+  boundContext: PluginHttpContext,
+  tenantContext: { tenantId: number; tenantDb: unknown; userId: number | null },
+  userId: number
+): Promise<string | null> {
+  const boundTenant = boundContext.tenant as { membership?: { role?: unknown } } | undefined
+  const boundRole = boundTenant?.membership?.role
+  if (userId === tenantContext.userId && typeof boundRole === 'string') {
+    return boundRole
+  }
+
+  const membership = await TenantMembership.query({
+    client: tenantContext.tenantDb as AdonisHttpContext['tenantDb'],
+  })
+    .where('tenant_id', tenantContext.tenantId)
+    .where('user_id', userId)
+    .first()
+
+  return membership?.role ?? null
+}
+
+function escapeLikePattern(value: string): string {
+  return value.replace(/[\\%_]/g, '\\$&')
+}
+
 function ensureAbilityId(ability: string): void {
   if (ability.includes(':')) {
     throw new Error(
@@ -97,7 +127,8 @@ function ensureNotificationPayload(pluginId: string, payload: NotificationPayloa
   if (payload.body && payload.body.length > 1000) {
     throw new Error('Notification body exceeds 1000 characters')
   }
-  if (payload.url && !payload.url.startsWith('/')) {
+  // "//host" and "/\host" are absolute for browsers, which also drop tabs and newlines
+  if (payload.url && !/^\/(?![\\/])[^\t\n\r]*$/.test(payload.url)) {
     throw new Error('Notification url must be a relative path starting with "/"')
   }
   if (payload.meta) {
@@ -176,15 +207,18 @@ function createUsersFacade(pluginId: string, boundContext: PluginHttpContext): U
       }
 
       const effectiveLimit = Math.min(Math.max(limit ?? 20, 1), 50)
+      const pattern = `%${escapeLikePattern(trimmed)}%`
       const memberships = await TenantMembership.query({
         client: tenantContext.tenantDb as AdonisHttpContext['tenantDb'],
       })
         .where('tenant_id', tenantContext.tenantId)
-        .preload('user', (userQuery) => {
+        .whereHas('user', (userQuery) => {
           userQuery.where((builder) => {
-            builder.whereILike('full_name', `%${trimmed}%`).orWhereILike('email', `%${trimmed}%`)
+            builder.whereILike('full_name', pattern).orWhereILike('email', pattern)
           })
         })
+        .preload('user')
+        .orderBy('user_id')
         .limit(effectiveLimit)
 
       return memberships
@@ -219,6 +253,11 @@ function createPermissionsFacade(
         return false
       }
 
+      const tenantRole = await resolveTenantRole(boundContext, tenantContext, userId)
+      if (!tenantRole) {
+        return false
+      }
+
       if (ability.startsWith(namespacePrefix) && resource) {
         const hasExplicitGrant = await pluginPermissionGrantService.hasGrant(
           {
@@ -240,13 +279,7 @@ function createPermissionsFacade(
         {
           tenantId: tenantContext.tenantId,
           userId,
-          tenantRole: (() => {
-            const tenantWithMembership = boundContext.tenant as
-              { membership?: { role?: unknown } } | undefined
-            return typeof tenantWithMembership?.membership?.role === 'string'
-              ? tenantWithMembership.membership.role
-              : undefined
-          })(),
+          tenantRole,
           extra: {
             pluginId,
             pluginConfig: toRecord(boundContext.plugin?.state?.config),
@@ -282,6 +315,10 @@ function createPermissionsFacade(
       const tenantContext = getTenantContext(boundContext)
       if (!tenantContext) {
         throw new Error('Tenant context is required')
+      }
+
+      if (!(await resolveTenantRole(boundContext, tenantContext, input.userId))) {
+        throw new Error('Permission grant target must be a tenant member')
       }
 
       await pluginPermissionGrantService.upsertGrant(
@@ -514,11 +551,12 @@ function createRequestScopedFacades(
 ): RequestScopedFacades {
   const tenantContext = getTenantContext(boundContext)
   const requestCapabilities = new Set<string>()
-  const grantedByMiddleware = new Set(boundContext.plugin?.grantedCapabilities ?? [])
 
-  if (tenantContext) {
+  // Fail closed: only the plugin the enforcement middleware admitted gets facades
+  if (tenantContext && boundContext.plugin?.id === pluginId) {
+    const grantedByMiddleware = new Set(boundContext.plugin.grantedCapabilities)
     for (const capability of deploymentGrantedCapabilities) {
-      if (grantedByMiddleware.size === 0 || grantedByMiddleware.has(capability)) {
+      if (grantedByMiddleware.has(capability)) {
         requestCapabilities.add(capability)
       }
     }
@@ -597,7 +635,7 @@ export function createCoreFacadeFactory(input: {
       return createRequestScopedFacades(
         input.pluginId,
         input.manifest,
-        ctx,
+        resolveHostContext(ctx),
         input.deploymentGrantedCapabilities
       )
     },

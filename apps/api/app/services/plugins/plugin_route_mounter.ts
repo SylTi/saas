@@ -16,6 +16,7 @@ import {
   getTrustedPluginRequestScope,
 } from './routes_registrar.js'
 import { pluginCapabilityService } from './plugin_capability_service.js'
+import { assertHookAllowed, detachActionHandler } from './plugin_hook_capabilities.js'
 import { createCoreFacadeFactory } from './core_facade_factory.js'
 import { createPluginFeaturePolicyService } from './plugin_feature_policy_service.js'
 import { createPluginBillingService } from './plugin_billing_service.js'
@@ -33,17 +34,20 @@ import { AUDIT_EVENT_TYPES } from '@saas/shared'
  * Create hooks registry adapter for plugin registration.
  * Wraps the global hookRegistry for the specific plugin.
  */
-function createHooksAdapter(pluginId: string) {
+function createHooksAdapter(manifest: PluginManifest) {
+  const pluginId = manifest.pluginId
+
   return {
     registerAction: (
       hook: string,
       handler: (...args: unknown[]) => void | Promise<void>,
       priority?: number
     ) => {
+      assertHookAllowed(manifest, hook)
       return hookRegistry.addAction(
         hook,
         pluginId,
-        handler,
+        detachActionHandler(pluginId, hook, handler),
         priority !== undefined ? { priority } : undefined
       )
     },
@@ -52,6 +56,7 @@ function createHooksAdapter(pluginId: string) {
       handler: (value: unknown, ...args: unknown[]) => unknown | Promise<unknown>,
       priority?: number
     ) => {
+      assertHookAllowed(manifest, hook)
       return hookRegistry.addFilter(
         hook,
         pluginId,
@@ -86,18 +91,26 @@ function createEntitlementsAdapter(pluginId: string) {
 
 /**
  * Create audit service adapter for plugin registration.
- * Wraps the global audit event emitter.
+ * Wraps the global audit event emitter. The tenant comes from the route context.
  */
-function createAuditAdapter(pluginId: string) {
+export function createAuditAdapter(pluginId: string) {
   return {
-    record: async (event: {
-      action: string
-      resourceType: string
-      resourceId?: string | number
-      metadata?: Record<string, unknown>
-    }): Promise<void> => {
+    record: async (
+      ctx: unknown,
+      event: {
+        action: string
+        resourceType: string
+        resourceId?: string | number
+        metadata?: Record<string, unknown>
+      }
+    ): Promise<void> => {
+      const scope = getTrustedPluginRequestScope(ctx)
+      if (!scope) {
+        throw new Error('audit operations require trusted plugin route context')
+      }
+
       await auditEventEmitter.emit({
-        tenantId: null, // Will be filled from context in actual handlers
+        tenantId: scope.tenantId,
         type: AUDIT_EVENT_TYPES.PLUGIN_CUSTOM,
         actor: { type: 'plugin', id: pluginId },
         resource: {
@@ -250,6 +263,8 @@ export interface RouteMountResult {
   success: boolean
   routeCount: number
   error?: string
+  /** The plugin may not have routes. This is not a failure of the plugin. */
+  skipped?: boolean
 }
 
 /**
@@ -316,6 +331,7 @@ export default class PluginRouteMounter {
         success: false,
         routeCount: 0,
         error: 'Plugin does not have app:routes capability',
+        skipped: true,
       }
     }
 
@@ -365,12 +381,11 @@ export default class PluginRouteMounter {
       }
       const routerInstance = await getRouter()
       const registrar = createRoutesRegistrar(pluginId, routerInstance, prefix, manifest)
-      this.registrars.set(pluginId, registrar)
 
       // Call plugin's register function if it exists
       if (typeof pluginModule.register === 'function') {
         // Create adapters for the full plugin context
-        const hooks = createHooksAdapter(pluginId)
+        const hooks = createHooksAdapter(manifest)
         const entitlements = createEntitlementsAdapter(pluginId)
         const audit = createAuditAdapter(pluginId)
         const authTokens = createAuthTokensAdapter(pluginId)
@@ -402,6 +417,7 @@ export default class PluginRouteMounter {
           db: null,
           jobs: {
             register: (_name: string, _handler: (payload: unknown) => Promise<void> | void) => {
+              pluginCapabilityService.requireCapability(pluginId, 'app:jobs')
               console.warn(
                 `[PluginRouteMounter] Plugin "${pluginId}" attempted to register a background job, but jobs runtime is not wired yet.`
               )
@@ -415,7 +431,11 @@ export default class PluginRouteMounter {
         })
       }
 
+      // Nothing reaches the router unless the whole registration succeeded
+      await registrar.commit()
+
       // Mark as mounted
+      this.registrars.set(pluginId, registrar)
       this.mountedPlugins.add(pluginId)
 
       const routeCount = registrar.getRegisteredRoutes().length

@@ -152,7 +152,10 @@ declare module '@adonisjs/core/http' {
     plugin?: {
       id: string
       manifest: import('@saas/plugins-core').PluginManifest
-      state: InstanceType<typeof PluginState>
+      /** Absent on tenantless public routes: no tenant was checked */
+      state?: InstanceType<typeof PluginState>
+      /** Public routes: the tenant this plugin was verified to be enabled for */
+      tenantId?: number
       grantedCapabilities: string[]
     }
   }
