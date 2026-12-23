@@ -61,6 +61,28 @@ describe('HookRegistry', () => {
     expect(registry.getActionCount('a1')).toBe(0)
   })
 
+  it('removeAllPluginHooks stops every filter, action and listener of the plugin only', async () => {
+    const removed = vi.fn()
+    const kept = vi.fn()
+    const core = vi.fn()
+    registry.addFilter<string>('f1', 'plugin-a', (val) => val + '-a')
+    registry.addFilter<string>('f2', 'plugin-a', (val) => val + '-a')
+    registry.addFilter<string>('f1', 'plugin-b', (val) => val + '-b')
+    registry.addAction('auth:registered', 'plugin-a', removed)
+    registry.addAction('auth:registered', 'plugin-a', removed)
+    registry.addAction('auth:registered', 'plugin-b', kept)
+    registry.registerAction('auth:registered', core)
+
+    registry.removeAllPluginHooks('plugin-a')
+    await registry.doAction('auth:registered', {})
+
+    expect(await registry.applyFilters('f1', 'x')).toBe('x-b')
+    expect(registry.hasFilter('f2')).toBe(false)
+    expect(removed).not.toHaveBeenCalled()
+    expect(kept).toHaveBeenCalledTimes(1)
+    expect(core).toHaveBeenCalledTimes(1)
+  })
+
   it('returns unregister function for action listeners', async () => {
     const calls: string[] = []
     const unregister = registry.addAction('test:action', 'plugin-a', () => {

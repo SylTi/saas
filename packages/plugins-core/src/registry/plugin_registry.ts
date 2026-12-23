@@ -31,13 +31,20 @@ export class PluginRegistry {
    * Validates the manifest and sets initial state.
    */
   register(manifest: PluginManifest): PluginRegistrationResult {
-    const errors: string[] = []
-
-    // Validate manifest structure
+    // Validate manifest structure. The checks below rely on a well-formed manifest.
     const manifestValidation = validatePluginManifest(manifest)
     if (!manifestValidation.valid) {
-      errors.push(...manifestValidation.errors)
+      return {
+        success: false,
+        pluginId: String(manifest?.pluginId),
+        errors: manifestValidation.errors,
+      }
     }
+    for (const warning of manifestValidation.warnings) {
+      console.warn(`[PluginRegistry] Manifest of "${manifest.pluginId}": ${warning}`)
+    }
+
+    const errors: string[] = []
 
     // Validate capabilities for tier (pass pluginId to allow plugin-specific capabilities)
     const capabilities = manifest.requestedCapabilities.map((c) => c.capability) as PluginCapability[]

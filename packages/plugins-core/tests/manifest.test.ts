@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { validatePluginManifest, type PluginManifest } from '../src/types/manifest.js'
+import { PluginRegistry } from '../src/registry/plugin_registry.js'
 
 describe('validatePluginManifest', () => {
   const createBaseManifest = (overrides: Partial<PluginManifest> = {}): PluginManifest => ({
@@ -46,6 +47,118 @@ describe('validatePluginManifest', () => {
 
       expect(result.valid).toBe(false)
       expect(result.errors.some(e => e.includes('version'))).toBe(true)
+    })
+  })
+
+  describe('plugin identity', () => {
+    it.each(['../x', ':id', 'A B', 'Notes', 'notes.', '-notes', 'a--b', 'a/b'])(
+      'rejects the plugin id "%s"',
+      (pluginId) => {
+        const result = validatePluginManifest(createBaseManifest({ pluginId }))
+
+        expect(result.valid).toBe(false)
+        expect(result.errors.some(e => e.startsWith('pluginId '))).toBe(true)
+      }
+    )
+
+    it.each(['notes', 'nav-links', 'example_app', 'crm2'])('accepts the plugin id "%s"', (pluginId) => {
+      expect(validatePluginManifest(createBaseManifest({ pluginId })).valid).toBe(true)
+    })
+
+    it.each(['B', 'main-app'] as const)('rejects a foreign authz namespace for tier %s', (tier) => {
+      const manifest = createBaseManifest({
+        tier,
+        requestedCapabilities: [
+          { capability: 'app:authz', reason: 'Authorize' },
+          ...(tier === 'main-app'
+            ? [{ capability: 'ui:design:global' as const, reason: 'Theme' }]
+            : []),
+        ],
+      })
+
+      const foreign = validatePluginManifest({ ...manifest, authzNamespace: 'wiki.' })
+      expect(foreign.valid).toBe(false)
+      expect(foreign.errors.some(e => e.includes('authzNamespace must be "test-plugin."'))).toBe(true)
+
+      expect(validatePluginManifest({ ...manifest, authzNamespace: 'test-plugin.' }).valid).toBe(true)
+    })
+  })
+
+  describe('malformed input', () => {
+    const validateRaw = (overrides: Record<string, unknown>): ReturnType<typeof validatePluginManifest> =>
+      validatePluginManifest(createBaseManifest({ tier: 'B', ...overrides } as Partial<PluginManifest>))
+
+    it.each([
+      ['null capability entry', { requestedCapabilities: [null] }],
+      ['capability entry without id', { requestedCapabilities: [{ reason: 'x' }] }],
+      ['non-array capabilities', { requestedCapabilities: 'app:routes' }],
+      ['purchasables with a null capability entry', {
+        requestedCapabilities: [null],
+        purchasables: [{ sku: 'a', displayName: 'A' }],
+      }],
+      ['non-array tables', { tables: {} }],
+      ['table without name', { tables: [{ hasTenantId: true }] }],
+      ['null table', { tables: [null] }],
+      ['non-array globalTables', { tier: 'main-app', globalTables: 5, tables: [] }],
+      ['non-array definedHooks', { tier: 'C', definedHooks: { length: 1 } }],
+      ['fractional schemaVersion', { migrations: { dir: './migrations', schemaVersion: 1.5 } }],
+      ['NaN schemaVersion', { migrations: { dir: './migrations', schemaVersion: NaN } }],
+      ['migrations.dir outside the package', { migrations: { dir: '../../elsewhere', schemaVersion: 1 } }],
+      ['nested .. in migrations.dir', { migrations: { dir: './a/../../b', schemaVersion: 1 } }],
+      ['absolute migrations.dir', { migrations: { dir: '/etc', schemaVersion: 1 } }],
+      ['non-array hooks', { hooks: {} }],
+      ['null hook', { hooks: [null] }],
+      ['hook without name', { hooks: [{ handler: 'run' }] }],
+      ['non-string handler', { hooks: [{ hook: 'auth:registered', handler: 1 }] }],
+      ['non-finite priority', { hooks: [{ hook: 'auth:registered', handler: 'run', priority: '1' }] }],
+    ])('reports %s without throwing', (_name, overrides) => {
+      const result = validateRaw(overrides)
+
+      expect(result.valid).toBe(false)
+      expect(result.errors.length).toBeGreaterThan(0)
+    })
+
+    it('reports a manifest that is not an object', () => {
+      expect(validatePluginManifest(null as unknown as PluginManifest).valid).toBe(false)
+    })
+
+    it('makes PluginRegistry.register return the validation errors', () => {
+      const manifest = createBaseManifest({ requestedCapabilities: undefined })
+
+      const result = new PluginRegistry().register(manifest)
+
+      expect(result.success).toBe(false)
+      expect(result.errors).toContain('requestedCapabilities must be an array')
+    })
+  })
+
+  describe('hook warnings', () => {
+    it.each([
+      ['ui:nav:admin', 'ui:filter:nav'],
+      ['ui:user:menu', 'ui:filter:nav'],
+      ['nav:items', 'ui:filter:nav'],
+      ['dashboard:widgets', 'ui:filter:dashboard'],
+    ] as const)('warns when %s is registered without %s', (hook, capability) => {
+      const hooks = [{ hook, handler: 'run' }]
+
+      const missing = validatePluginManifest(createBaseManifest({ hooks }))
+      expect(missing.valid).toBe(true)
+      expect(missing.warnings).toHaveLength(1)
+      expect(missing.warnings[0]).toContain(capability)
+
+      const declared = validatePluginManifest(
+        createBaseManifest({ hooks, requestedCapabilities: [{ capability, reason: 'x' }] })
+      )
+      expect(declared.warnings).toEqual([])
+    })
+
+    it('warns about a hook without handler', () => {
+      const hooks = [{ hook: 'auth:registered' }] as unknown as PluginManifest['hooks']
+
+      const result = validatePluginManifest(createBaseManifest({ hooks }))
+
+      expect(result.valid).toBe(true)
+      expect(result.warnings[0]).toContain('no handler')
     })
   })
 
@@ -306,6 +419,7 @@ describe('validatePluginManifest', () => {
     it('accepts authzNamespace for main-app', () => {
       const manifest = createBaseManifest({
         tier: 'main-app',
+        pluginId: 'example_app',
         authzNamespace: 'example_app.',
         requestedCapabilities: [
           { capability: 'ui:design:global', reason: 'Theme' },

@@ -23,6 +23,8 @@ export interface PluginHttpContext {
   tenantDb?: TenantScopedDbClient
   plugin?: {
     id: string
+    /** Tenant the request was authorized for. Absent on tenantless public routes. */
+    tenantId?: number
     grantedCapabilities: string[]
     state?: {
       config?: Record<string, unknown> | null
@@ -33,7 +35,10 @@ export interface PluginHttpContext {
 
 export type RouteFeatureOptions = {
   requiredFeatures?: string[]
+  /** Reachable without signing in. The tenant comes from the request and must have the plugin enabled. */
   public?: boolean
+  /** Public route that serves no tenant: the handler gets neither a tenant nor a tenantDb */
+  tenantless?: boolean
 }
 
 /**
@@ -336,6 +341,76 @@ export interface PluginBillingService {
 }
 
 /**
+ * Checks the capabilities granted to the plugin for the current request.
+ */
+export interface PluginEntitlementsService {
+  has(capability: string, ctx: Pick<PluginHttpContext, 'plugin'>): boolean
+  /** Throws when the capability is not granted */
+  require(capability: string, ctx: Pick<PluginHttpContext, 'plugin'>): void
+}
+
+export type PluginAuditEvent = {
+  action: string
+  resourceType: string
+  resourceId?: string | number
+  metadata?: Record<string, unknown>
+}
+
+/**
+ * Records audit events of the plugin. Only accepts the host-issued route context, which
+ * names the tenant.
+ */
+export interface PluginAuditService {
+  record(ctx: PluginHttpContext, event: PluginAuditEvent): Promise<void>
+}
+
+export type PluginAuthTokenDTO = {
+  id: string
+  kind: string
+  name: string
+  scopes: string[]
+  metadata: Record<string, unknown> | null
+  lastUsedAt: string | null
+  expiresAt: string | null
+  createdAt: string
+}
+
+export type PluginAuthTokenValidation =
+  | { valid: true; token: PluginAuthTokenDTO; tenantId: number; userId: number }
+  | { valid: false; error: string }
+
+/**
+ * Integration tokens owned by the plugin. Methods only accept the host-issued route context.
+ * Only tenant owners and admins may name another user.
+ */
+export interface PluginAuthTokensService {
+  listTokens(
+    ctx: PluginHttpContext,
+    input?: { kind?: string; userId?: number }
+  ): Promise<PluginAuthTokenDTO[]>
+  /** `tokenValue` is only available here */
+  createToken(
+    ctx: PluginHttpContext,
+    input: {
+      userId?: number
+      kind: string
+      name: string
+      scopes: string[]
+      expiresAt?: string | null
+      metadata?: Record<string, unknown> | null
+    }
+  ): Promise<{ token: PluginAuthTokenDTO; tokenValue: string }>
+  revokeToken(
+    ctx: PluginHttpContext,
+    input: { tokenId: string; kind?: string; userId?: number }
+  ): Promise<boolean>
+  validateToken(
+    ctx: PluginHttpContext,
+    input: { tokenValue: string; kind?: string; requiredScopes?: string[] }
+  ): Promise<PluginAuthTokenValidation>
+}
+
+/**
  * Plugin server registration context.
  */
 export interface ServerPluginContext {
@@ -343,6 +418,9 @@ export interface ServerPluginContext {
   manifest: PluginManifest
   routes: RoutesRegistrar
   hooks: HookListenerRegistry
+  entitlements: PluginEntitlementsService
+  audit: PluginAuditService
+  authTokens: PluginAuthTokensService
   authz: AuthzServiceContract
   db: TenantScopedDbClient
   jobs: JobsRegistrar

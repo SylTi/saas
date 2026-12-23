@@ -27,7 +27,7 @@ export type ClientPluginLoader = () => Promise<{
  * Build a plugin lookup map without a prototype.
  * Plugin IDs come from URLs, so inherited keys such as "constructor" must not match.
  */
-function createPluginMap<T>(entries: [string, T][]): Record<string, T> {
+export function createPluginMap<T>(entries: [string, T][]): Record<string, T> {
   const map: Record<string, T> = Object.create(null)
   return Object.assign(map, Object.fromEntries(entries))
 }

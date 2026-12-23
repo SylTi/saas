@@ -175,6 +175,25 @@ export function validateCapabilitiesForTier(
 }
 
 /**
+ * Capability a plugin must request to register a UI filter hook.
+ * Returns null for hooks that are not tied to a capability.
+ */
+export function getRequiredHookCapability(hookName: string): PluginCapability | null {
+  if (
+    hookName === 'nav:items' ||
+    hookName === 'nav:user-menu' ||
+    hookName === 'ui:user:menu' ||
+    hookName.startsWith('ui:nav:')
+  ) {
+    return PLUGIN_CAPABILITIES['ui:filter:nav']
+  }
+  if (hookName.startsWith('dashboard:')) {
+    return PLUGIN_CAPABILITIES['ui:filter:dashboard']
+  }
+  return null
+}
+
+/**
  * Check if a capability string is valid.
  */
 export function isValidCapability(capability: string): capability is PluginCapability {

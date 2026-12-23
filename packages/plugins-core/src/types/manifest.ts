@@ -5,6 +5,7 @@
  */
 
 import type { CapabilityRequirement } from './capabilities.js'
+import { getRequiredHookCapability } from './capabilities.js'
 import type { HookRegistration } from './hooks.js'
 
 /**
@@ -134,7 +135,7 @@ export interface PluginPurchasableDefinition {
  * This is the source of truth for plugin metadata.
  */
 export interface PluginManifest {
-  /** Unique plugin identifier (e.g., 'motion', 'notes') */
+  /** Unique plugin identifier (e.g., 'motion', 'notes'): lowercase letters/numbers with single - or _ separators */
   pluginId: string
 
   /** Package name (e.g., '@plugins/motion-boards') */
@@ -199,7 +200,7 @@ export interface PluginManifest {
   /** Migration configuration (Tier B only, if plugin has DB) */
   migrations?: PluginMigrationConfig
 
-  /** Authorization namespace (Tier B only, e.g., 'notes.') */
+  /** Authorization namespace (Tier B and main-app only): always "{pluginId}.", e.g. 'notes.' */
   authzNamespace?: string
 
   /** Tier C: deployment requires enterprise core support */
@@ -208,10 +209,10 @@ export interface PluginManifest {
   /** Tier C: enterprise features required by this plugin */
   requiredEnterpriseFeatures?: string[]
 
-  /** Minimum required app version (semver) */
+  /** Minimum required app version (semver). Informational: not enforced at boot. */
   minAppVersion?: string
 
-  /** Plugin dependencies (other plugin IDs) */
+  /** Plugin dependencies (other plugin IDs). Informational: not enforced at boot. */
   dependencies?: string[]
 
   /**
@@ -228,10 +229,97 @@ export interface PluginManifest {
   authTokens?: PluginAuthTokensConfig
 }
 
+// The id ends up in route patterns, table prefixes and authorization namespaces.
+const PLUGIN_ID_PATTERN = /^[a-z0-9]+(?:[-_][a-z0-9]+)*$/
 const HOOK_NAMESPACE_PATTERN = /^[a-z0-9-]+:[a-z0-9]+(?:[._-][a-z0-9]+)*$/i
 const FEATURE_ID_PATTERN = /^[a-z0-9]+(?:[._-][a-z0-9]+)*$/i
 export const PURCHASABLE_SKU_PATTERN = /^[a-z0-9]+(?:[._-][a-z0-9]+)*$/
 export const PURCHASABLE_SKU_MAX_LENGTH = 64
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0
+}
+
+/**
+ * Requested capability ids, ignoring malformed entries (reported separately).
+ */
+function getRequestedCapabilityIds(manifest: PluginManifest): string[] {
+  if (!Array.isArray(manifest.requestedCapabilities)) return []
+
+  return manifest.requestedCapabilities
+    .filter((entry) => isRecord(entry) && isNonEmptyString(entry.capability))
+    .map((entry) => entry.capability)
+}
+
+function validateRequestedCapabilities(
+  manifest: PluginManifest,
+  capabilityIds: string[],
+  errors: string[]
+): void {
+  if (!Array.isArray(manifest.requestedCapabilities)) {
+    errors.push('requestedCapabilities must be an array')
+  } else if (capabilityIds.length !== manifest.requestedCapabilities.length) {
+    errors.push('requestedCapabilities entries must be objects with a "capability" string')
+  }
+}
+
+function validateAuthzNamespace(manifest: PluginManifest, errors: string[]): void {
+  if (manifest.authzNamespace === undefined) return
+
+  const expectedNamespace = `${manifest.pluginId}.`
+  if (manifest.authzNamespace !== expectedNamespace) {
+    errors.push(
+      `authzNamespace must be "${expectedNamespace}" (got "${String(manifest.authzNamespace)}"). ` +
+        'Plugins cannot authorize abilities outside their namespace.'
+    )
+  }
+}
+
+/**
+ * Validate hook declarations. A missing handler or capability is only a warning,
+ * because plugins released before these checks existed must keep booting.
+ */
+function validateHooks(
+  manifest: PluginManifest,
+  capabilityIds: string[],
+  errors: string[],
+  warnings: string[]
+): void {
+  if (manifest.hooks === undefined) return
+
+  if (!Array.isArray(manifest.hooks)) {
+    errors.push('hooks must be an array')
+    return
+  }
+
+  for (const entry of manifest.hooks) {
+    if (!isRecord(entry) || !isNonEmptyString(entry.hook)) {
+      errors.push('hooks entries must be objects with a "hook" string')
+      continue
+    }
+
+    if (entry.handler === undefined) {
+      warnings.push(`hooks["${entry.hook}"] has no handler and will not run`)
+    } else if (!isNonEmptyString(entry.handler)) {
+      errors.push(`hooks["${entry.hook}"].handler must be a non-empty string`)
+    }
+
+    if (entry.priority !== undefined && !Number.isFinite(entry.priority)) {
+      errors.push(`hooks["${entry.hook}"].priority must be a finite number if provided`)
+    }
+
+    const requiredCapability = getRequiredHookCapability(entry.hook)
+    if (requiredCapability && !capabilityIds.includes(requiredCapability)) {
+      warnings.push(
+        `hooks["${entry.hook}"] should request the "${requiredCapability}" capability in requestedCapabilities`
+      )
+    }
+  }
+}
 
 function validateRoutePrefix(pluginId: string, routePrefix: string, errors: string[]): void {
   const expectedPrefix = `/api/v1/apps/${pluginId}`
@@ -251,9 +339,21 @@ function validatePluginTables(
   errors: string[],
   globalTables?: string[]
 ): void {
+  if (globalTables !== undefined && !Array.isArray(globalTables)) {
+    errors.push('globalTables must be an array of table names')
+    return
+  }
   if (!tables) return
+  if (!Array.isArray(tables)) {
+    errors.push('tables must be an array')
+    return
+  }
 
   for (const table of tables) {
+    if (!isRecord(table) || !isNonEmptyString(table.name)) {
+      errors.push('tables entries must be objects with a "name" string')
+      continue
+    }
     if (!table.name.startsWith(`plugin_${pluginId}_`)) {
       errors.push(`Table "${table.name}" must be prefixed with "plugin_${pluginId}_"`)
     }
@@ -266,11 +366,13 @@ function validatePluginTables(
 function validateMigrations(migrations: PluginMigrationConfig | undefined, errors: string[]): void {
   if (!migrations) return
 
-  if (typeof migrations.schemaVersion !== 'number' || migrations.schemaVersion < 0) {
+  if (!Number.isInteger(migrations.schemaVersion) || migrations.schemaVersion < 0) {
     errors.push('migrations.schemaVersion must be a non-negative integer')
   }
   if (!migrations.dir || typeof migrations.dir !== 'string') {
     errors.push('migrations.dir is required when migrations is specified')
+  } else if (/^(?:[\\/]|[a-z]:)/i.test(migrations.dir) || /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(migrations.dir)) {
+    errors.push('migrations.dir must be a relative path inside the plugin package')
   }
 }
 
@@ -281,6 +383,10 @@ function validateDefinedHookNames(
   errors: string[]
 ): void {
   if (!hookNames) return
+  if (!Array.isArray(hookNames)) {
+    errors.push(`${fieldName} must be an array`)
+    return
+  }
 
   for (const hookName of hookNames) {
     if (typeof hookName !== 'string' || hookName.length === 0) {
@@ -363,7 +469,11 @@ function validatePurchasableEntry(
   }
 }
 
-function validatePurchasables(manifest: PluginManifest, errors: string[]): void {
+function validatePurchasables(
+  manifest: PluginManifest,
+  capabilityIds: string[],
+  errors: string[]
+): void {
   const { purchasables } = manifest
   if (purchasables === undefined) {
     return
@@ -384,10 +494,7 @@ function validatePurchasables(manifest: PluginManifest, errors: string[]): void 
     validatePurchasableEntry(entry, seenSkus, errors)
   }
 
-  const hasPurchaseCapability =
-    Array.isArray(manifest.requestedCapabilities) &&
-    manifest.requestedCapabilities.some((cap) => cap.capability === 'app:billing:purchase')
-  if (purchasables.length > 0 && !hasPurchaseCapability) {
+  if (purchasables.length > 0 && !capabilityIds.includes('app:billing:purchase')) {
     errors.push(
       'purchasables require the "app:billing:purchase" capability in requestedCapabilities.'
     )
@@ -396,16 +503,29 @@ function validatePurchasables(manifest: PluginManifest, errors: string[]): void 
 
 /**
  * Validate a plugin manifest.
+ * Never throws: malformed input is reported in `errors`.
  */
 export function validatePluginManifest(manifest: PluginManifest): {
   valid: boolean
   errors: string[]
+  warnings: string[]
 } {
   const errors: string[] = []
+  const warnings: string[] = []
+
+  if (!isRecord(manifest)) {
+    return { valid: false, errors: ['manifest must be an object'], warnings }
+  }
+
+  const requestedCapabilityIds = getRequestedCapabilityIds(manifest)
 
   // Required fields
   if (!manifest.pluginId || typeof manifest.pluginId !== 'string') {
     errors.push('pluginId is required and must be a string')
+  } else if (!PLUGIN_ID_PATTERN.test(manifest.pluginId)) {
+    errors.push(
+      `pluginId "${manifest.pluginId}" is invalid. Expected lowercase letters/numbers with single - or _ separators.`
+    )
   }
 
   if (!manifest.packageName || typeof manifest.packageName !== 'string') {
@@ -420,9 +540,8 @@ export function validatePluginManifest(manifest: PluginManifest): {
     errors.push('tier must be "A", "B", "C", or "main-app"')
   }
 
-  if (!Array.isArray(manifest.requestedCapabilities)) {
-    errors.push('requestedCapabilities must be an array')
-  }
+  validateRequestedCapabilities(manifest, requestedCapabilityIds, errors)
+  validateHooks(manifest, requestedCapabilityIds, errors, warnings)
 
   // Auth token configuration validation
   if (manifest.authTokens !== undefined) {
@@ -502,31 +621,27 @@ export function validatePluginManifest(manifest: PluginManifest): {
     }
   }
 
-  if (Array.isArray(manifest.requestedCapabilities)) {
-    const requestedCapabilityIds = manifest.requestedCapabilities.map((cap) => cap.capability)
-
-    for (const capabilityId of requestedCapabilityIds) {
-      if (capabilityId.startsWith('core:') && capabilityId.includes('.')) {
-        errors.push(
-          `Capability "${capabilityId}" is invalid. core:* capabilities must use ":" separators, not "."`
-        )
-      }
-    }
-
-    if (manifest.tier !== 'C') {
-      const coreCapabilities = requestedCapabilityIds.filter((capabilityId) =>
-        capabilityId.startsWith('core:')
+  for (const capabilityId of requestedCapabilityIds) {
+    if (capabilityId.startsWith('core:') && capabilityId.includes('.')) {
+      errors.push(
+        `Capability "${capabilityId}" is invalid. core:* capabilities must use ":" separators, not "."`
       )
-      if (coreCapabilities.length > 0) {
-        errors.push(
-          `Only Tier C plugins can request core:* capabilities. Found: ${coreCapabilities.join(', ')}`
-        )
-      }
+    }
+  }
+
+  if (manifest.tier !== 'C') {
+    const coreCapabilities = requestedCapabilityIds.filter((capabilityId) =>
+      capabilityId.startsWith('core:')
+    )
+    if (coreCapabilities.length > 0) {
+      errors.push(
+        `Only Tier C plugins can request core:* capabilities. Found: ${coreCapabilities.join(', ')}`
+      )
     }
   }
 
   validateFeatures(manifest.features, errors)
-  validatePurchasables(manifest, errors)
+  validatePurchasables(manifest, requestedCapabilityIds, errors)
 
   // Tier B specific validations
   if (manifest.tier === 'B') {
@@ -537,23 +652,18 @@ export function validatePluginManifest(manifest: PluginManifest): {
     validatePluginTables(manifest.pluginId, manifest.tables, errors)
     validateMigrations(manifest.migrations, errors)
 
-    // Authz namespace must end with dot
-    if (manifest.authzNamespace && !manifest.authzNamespace.endsWith('.')) {
-      errors.push('authzNamespace must end with a dot (e.g., "notes.")')
-    }
+    validateAuthzNamespace(manifest, errors)
 
     // Authz namespace requires app:authz capability
-    // Guard with Array.isArray to avoid crash if requestedCapabilities is invalid
-    if (manifest.authzNamespace && Array.isArray(manifest.requestedCapabilities)) {
-      const hasAuthzCapability = manifest.requestedCapabilities.some(
-        (cap) => cap.capability === 'app:authz'
+    if (
+      manifest.authzNamespace &&
+      Array.isArray(manifest.requestedCapabilities) &&
+      !requestedCapabilityIds.includes('app:authz')
+    ) {
+      errors.push(
+        'authzNamespace requires the "app:authz" capability. ' +
+          'Add { capability: "app:authz", reason: "..." } to requestedCapabilities.'
       )
-      if (!hasAuthzCapability) {
-        errors.push(
-          'authzNamespace requires the "app:authz" capability. ' +
-            'Add { capability: "app:authz", reason: "..." } to requestedCapabilities.'
-        )
-      }
     }
 
     if (manifest.definedHooks && manifest.definedHooks.length > 0) {
@@ -588,15 +698,14 @@ export function validatePluginManifest(manifest: PluginManifest): {
 
     const hasDefinedHooks = (manifest.definedHooks?.length ?? 0) > 0
     const hasDefinedFilters = (manifest.definedFilters?.length ?? 0) > 0
-    if ((hasDefinedHooks || hasDefinedFilters) && Array.isArray(manifest.requestedCapabilities)) {
-      const hasHooksDefineCapability = manifest.requestedCapabilities.some(
-        (cap) => cap.capability === 'core:hooks:define'
+    if (
+      (hasDefinedHooks || hasDefinedFilters) &&
+      Array.isArray(manifest.requestedCapabilities) &&
+      !requestedCapabilityIds.includes('core:hooks:define')
+    ) {
+      errors.push(
+        'definedHooks/definedFilters require the "core:hooks:define" capability in requestedCapabilities.'
       )
-      if (!hasHooksDefineCapability) {
-        errors.push(
-          'definedHooks/definedFilters require the "core:hooks:define" capability in requestedCapabilities.'
-        )
-      }
     }
 
     if (
@@ -668,22 +777,17 @@ export function validatePluginManifest(manifest: PluginManifest): {
     validatePluginTables(manifest.pluginId, manifest.tables, errors, manifest.globalTables)
     validateMigrations(manifest.migrations, errors)
 
-    // Validate authzNamespace if present
-    if (manifest.authzNamespace && !manifest.authzNamespace.endsWith('.')) {
-      errors.push('authzNamespace must end with a dot (e.g., "example-app.")')
-    }
+    validateAuthzNamespace(manifest, errors)
 
     // Main-app must request design capabilities
-    if (Array.isArray(manifest.requestedCapabilities)) {
-      const hasDesignCapability = manifest.requestedCapabilities.some(
-        (cap) => cap.capability === 'ui:design:global'
+    if (
+      Array.isArray(manifest.requestedCapabilities) &&
+      !requestedCapabilityIds.includes('ui:design:global')
+    ) {
+      errors.push(
+        'main-app tier must request "ui:design:global" capability. ' +
+          'Add { capability: "ui:design:global", reason: "..." } to requestedCapabilities.'
       )
-      if (!hasDesignCapability) {
-        errors.push(
-          'main-app tier must request "ui:design:global" capability. ' +
-            'Add { capability: "ui:design:global", reason: "..." } to requestedCapabilities.'
-        )
-      }
     }
 
     if (manifest.definedHooks && manifest.definedHooks.length > 0) {
@@ -721,6 +825,7 @@ export function validatePluginManifest(manifest: PluginManifest): {
   return {
     valid: errors.length === 0,
     errors,
+    warnings,
   }
 }
 
