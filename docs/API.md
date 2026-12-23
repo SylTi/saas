@@ -46,9 +46,19 @@ POST /api/v1/auth/mfa/enable
 
 **Authentication:** Required
 
-**Request Body:** `{ "code": "123456" }`. The secret stays on the server between `POST /auth/mfa/setup` and this call.
+**Request Body:** `{ "code": "123456", "currentPassword": "..." }`. `currentPassword` is required when the account has a password. The secret stays on the server between `POST /auth/mfa/setup` and this call.
 
-**Errors:** `400` `MfaSetupExpired` (call setup again), `400` `MfaAlreadyEnabled`, `400` `InvalidCode`
+**Errors:** `400` `InvalidPassword` (missing or wrong), `400` `MfaSetupExpired` (call setup again), `400` `MfaAlreadyEnabled`, `400` `InvalidCode`
+
+### Update Profile
+
+```
+PUT /api/v1/auth/profile
+```
+
+**Authentication:** Required
+
+**Request Body:** `fullName` and `avatarUrl`, both optional. `null` or an empty `fullName` removes the name.
 
 ### Log Out Everywhere
 
@@ -104,7 +114,7 @@ A request over the limit gets `429`. "Address" is the client IP address (an IPv6
 | `POST /auth/forgot-password` | 3 per hour per address |
 | `POST /auth/reset-password` | 10 per hour per address |
 | `POST /auth/resend-verification` | 3 per hour per user |
-| `PUT /auth/password`, `POST /auth/mfa/disable`, `POST /auth/mfa/regenerate-backup-codes` | 5 per 15 minutes per user, shared |
+| `PUT /auth/password`, `POST /auth/mfa/enable`, `POST /auth/mfa/disable`, `POST /auth/mfa/regenerate-backup-codes` | 5 per 15 minutes per user, shared |
 | Redeem coupon, validate discount code, checkout with a discount code | 10 per 15 minutes per user, shared |
 | Plugin routes (`/apps/*`) | 300 per minute per user; public routes 20 per minute per address |
 | Admin endpoints | 100 per minute per user |
@@ -451,6 +461,14 @@ POST /api/v1/billing/checkout
 }
 ```
 
+The discount applies to the first payment only. Its use is counted when the payment is confirmed.
+
+**Errors:**
+- `409` `SubscriptionConflict` - The tenant already has a paid subscription at a payment provider; change it in the customer portal
+- `400` `InvalidDiscountCode` - The code cannot be used for this price or tenant
+- `400` `DiscountNotSupported` - The payment provider cannot apply this discount
+- `400` `CheckoutError` - The price does not exist or is inactive, or the provider refused the request (its own message is only logged)
+
 ### Create Customer Portal Session
 
 Create a session to manage billing in the customer portal.
@@ -477,6 +495,10 @@ POST /api/v1/billing/portal
   }
 }
 ```
+
+Workspaces of one owner can share a billing account. Only the owner of all of them can then open the portal.
+
+**Errors:** `400` `PortalError` - No billing account yet, a shared billing account, or a refusal by the provider
 
 ### Get Current Subscription
 
@@ -521,6 +543,8 @@ GET /api/v1/billing/subscription
 }
 ```
 
+`subscription` is `null` when there is none, and as soon as a trial has ended.
+
 ### Cancel Subscription
 
 Cancel the current subscription.
@@ -538,7 +562,7 @@ POST /api/v1/billing/cancel
 }
 ```
 
-The subscription stays active until the end of the paid period. Cancelling a subscription that is already cancelled at the provider succeeds.
+The subscription stays active until the end of the paid period. Cancelling a subscription that is already cancelled at the provider succeeds. `message` tells until when access continues.
 
 ### Validate Discount Code
 
@@ -616,6 +640,12 @@ POST /api/v1/billing/redeem-coupon
   }
 }
 ```
+
+The balance is informative: it is not deducted from checkouts or invoices.
+
+**Errors:**
+- `400` `RedemptionError` - The code cannot be used. The message is the same for an unknown, expired, inactive or redeemed code
+- `400` `CurrencyMismatch` - The balance is in another currency; the coupon stays usable
 
 ### Get Balance
 
@@ -718,7 +748,7 @@ PUT /api/v1/admin/discount-codes/:id
 
 **Authentication:** Required (Admin)
 
-**Request Body:** Same as create (all fields optional)
+**Request Body:** Same as create (all fields optional). A `fixed` discount must still have a `currency` after the update.
 
 ### Delete Discount Code
 
@@ -785,7 +815,7 @@ POST /api/v1/admin/coupons
 **Request Body:**
 ```json
 {
-  "code": "GIFT50",
+  "code": "GIFT50",                        // At least 6 characters
   "description": "Gift coupon",           // Optional
   "creditAmount": 5000,                    // Amount in cents
   "currency": "usd",                       // Optional: defaults to "usd"
@@ -1291,6 +1321,8 @@ The application supports multiple payment providers. Only one provider is active
 
 **Supported providers:** `stripe` (default), `paddle`, `lemonsqueezy`, `polar`
 
+Polar discounts need an access token with the `discounts:write` scope.
+
 The `provider` field on Products and Prices records identifies which provider owns that record. All four webhook endpoints remain active regardless of the selected provider to handle in-flight events during migration.
 
 ---
@@ -1589,6 +1621,8 @@ DELETE /api/v1/tenants/:id
 Cancels the active subscription at the payment provider first.
 
 **Errors:**
+- `403` `Forbidden` - Not a member of the tenant, or not its owner
+- `404` `NotFound` - The tenant does not exist
 - `409` `SubscriptionCancellationFailed` - The provider refused the cancellation; the tenant was not deleted
 
 ### Send Invitation
@@ -1624,6 +1658,8 @@ POST /api/v1/tenants/:id/invitations
 
 The email is stored in its canonical form, so it can differ from the submitted spelling.
 
+`invitationLink` is returned only here. The token is stored hashed and cannot be shown again.
+
 ### List Invitations
 
 ```
@@ -1658,6 +1694,13 @@ POST /api/v1/invitations/:token/accept
 
 **Authentication:** Required
 
+**Errors:**
+- `404` `NotFound` - Unknown token
+- `403` `Forbidden` - The invitation was sent to another email address
+- `400` `InvalidInvitation` - Expired or already used
+- `400` `AlreadyMember`
+- `400` `LimitReached` - The tenant has no room for another member
+
 ### Decline Invitation
 
 ```
@@ -1665,6 +1708,8 @@ POST /api/v1/invitations/:token/decline
 ```
 
 **Authentication:** Required
+
+**Errors:** `404` `NotFound`, `403` `Forbidden` (other email address), `400` `InvalidInvitation` (already used)
 
 ---
 

@@ -197,7 +197,7 @@ services:
       - ./infra/postgres/init-test-db.sql:/docker-entrypoint-initdb.d/init-test-db.sql:ro
 ```
 
-`init-test-db.sql` crée le rôle `app_user`, sans privilège superuser. L'API l'utilise pendant les tests pour que les règles RLS s'appliquent. Les tests qui préparent ou vérifient des données sans RLS passent par la connexion `postgres_admin`.
+`init-test-db.sql` crée le rôle `app_user`, sans privilège superuser. L'API ne l'utilise pendant les tests que si `DB_ENFORCE_RLS=true` est défini, ce que `.env.test` ne fait pas : sinon elle se connecte avec `postgres`, qui contourne la RLS. Certains tests ouvrent eux-mêmes une connexion avec ce rôle pour vérifier les règles. Les tests qui préparent ou vérifient des données sans RLS passent par la connexion `postgres_admin`.
 
 ### Commandes Docker Utiles
 

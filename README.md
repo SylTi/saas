@@ -294,7 +294,8 @@ pnpm run build
 
 ## Mise en production
 
-Exécuter les migrations **avant** de déployer le nouveau code : l'API lit des colonnes qu'elles créent.
+Exécuter les migrations **avant** de démarrer le nouveau code : l'API lit des colonnes qu'elles créent.
+Pour un déploiement existant, suivre [Upgrading](#upgrading).
 
 ### API
 
@@ -320,8 +321,13 @@ Quand l'API se connecte avec un tel rôle, elle l'indique dans un avertissement 
 
 Pour appliquer la RLS, créer un rôle restreint avec `infra/postgres/create-runtime-role.sql`, puis définir
 `DB_ENFORCE_RLS=true`, `DB_APP_USER` et `DB_APP_PASSWORD`. L'API refuse alors de démarrer si ce rôle contourne la RLS.
-Ne pas encore l'activer en production : sous un rôle restreint, la page d'un tenant (membres, limites),
-l'acceptation d'une invitation et la navigation ne trouvent pas encore toutes leurs lignes.
+Ne pas encore l'activer en production : les lectures connues pour échouer sous un rôle restreint sont corrigées,
+mais la suite de tests complète de l'API n'a pas encore été exécutée avec ce réglage. Il reste à :
+
+1. ajouter un contexte système aux fixtures de test qui écrivent sans contexte RLS ;
+2. exécuter la suite fonctionnelle avec `DB_ENFORCE_RLS=true` et corriger ce qu'elle révèle ;
+3. vérifier de la même façon les plugins et modules ajoutés à ce dépôt.
+
 Les migrations gardent le rôle propriétaire :
 
 ```bash
@@ -341,6 +347,54 @@ Définir `API_URL` et `NEXT_PUBLIC_API_URL` dans l'environnement de la commande 
 
 Le serveur web et l'API doivent être servis par le même nom d'hôte public : le navigateur envoie le cookie de
 session de l'API aux deux.
+
+### Upgrading
+
+Mise à jour d'un déploiement existant, dans l'ordre :
+
+1. **Sauvegarder la base.** Des migrations modifient des données que leur `down()` ne rétablit pas, notamment les
+   abonnements en double et les jetons d'invitation.
+2. **Chercher les abonnements en double.** Une migration ne garde que le plus récent des abonnements actifs de
+   chaque tenant. Elle n'annule rien chez le fournisseur de paiement. Lister d'abord les doublons, avec un rôle qui
+   voit toutes les lignes :
+
+   ```sql
+   SELECT id, tenant_id, provider_name, provider_subscription_id, created_at
+   FROM subscriptions
+   WHERE status = 'active' AND tenant_id IN (
+     SELECT tenant_id FROM subscriptions WHERE status = 'active'
+     GROUP BY tenant_id HAVING COUNT(*) > 1
+   )
+   ORDER BY tenant_id, created_at DESC;
+   ```
+
+   Pour chaque tenant, la première ligne est conservée. Annuler chez le fournisseur les abonnements des autres
+   lignes qui ont un `provider_subscription_id`, sinon ils restent facturés.
+3. **Définir les nouveaux réglages.** Voir les tableaux ci-dessus : `USER_COOKIE_SECRET` (API et serveur web),
+   `ENCRYPTION_MASTER_KEY` (d'abord la valeur actuelle de `APP_KEY`), `TRUST_PROXY`, `LIMITER_STORE`, `DB_SSL`,
+   `DB_SSL_CA`, et `API_URL` avec `NEXT_PUBLIC_API_URL` pour le build web. Laisser `DB_ENFORCE_RLS` désactivé.
+4. **Configurer le fournisseur de paiement.** Activer les événements manquants sur le webhook. La liste complète
+   est dans `docs/API.md`.
+
+   | Fournisseur | À vérifier |
+   |-------------|------------|
+   | Stripe | Version d'API `2025-03-31.basil` ou plus récente ; `checkout.session.async_payment_succeeded`, `charge.refunded` |
+   | Paddle | `adjustment.created`, `adjustment.updated` |
+   | LemonSqueezy | `subscription_created`, `subscription_expired`, `order_refunded` |
+   | Polar | `checkout.updated`, `order.paid`, `order.refunded`, `subscription.revoked` ; jeton d'accès avec `discounts:write` |
+
+5. **Arrêter l'ancienne API, exécuter les migrations, démarrer le nouveau code.** Ne pas laisser l'ancien code
+   tourner après les migrations : les liens d'invitation échoueraient, et ceux qu'il crée resteraient invalides.
+
+   ```bash
+   cd apps/api && node ace migration:run
+   ```
+
+   Sur Supabase, les migrations retirent à l'API Data (`anon`, `authenticated`) l'accès au schéma `public`.
+6. **Prévenir les utilisateurs.** Tout le monde est déconnecté une fois. Les liens d'invitation déjà envoyés
+   restent valables.
+7. **Surveiller les journaux.** `A replaced subscription is still billed` demande une annulation manuelle chez le
+   fournisseur. Un avertissement signale aussi les abonnements dont le renouvellement a plus de trois jours de retard.
 
 ## Documentation
 
