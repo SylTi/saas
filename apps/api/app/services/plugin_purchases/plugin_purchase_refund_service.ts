@@ -57,7 +57,7 @@ export class PluginPurchaseRefundService {
 
     const record = await this.recordRefund(refund, purchase, amount, trx)
     await this.runHandler(record, purchase, trx)
-    this.emitRefunded(record, purchase)
+    trx.after('commit', () => this.emitRefunded(record, purchase))
     return 'refunded'
   }
 

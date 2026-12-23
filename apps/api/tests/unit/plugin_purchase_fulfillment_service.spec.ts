@@ -46,14 +46,14 @@ test.group('PluginPurchaseFulfillmentService', (group) => {
   const sandbox = sinon.createSandbox()
   let handlers: PurchaseHandlerRegistry
   let service: PluginPurchaseFulfillmentService
-  let trx: { rawQuery: sinon.SinonStub }
+  let trx: { rawQuery: sinon.SinonStub; after: sinon.SinonStub }
   let existingPurchase: unknown
   let createStub: sinon.SinonStub
 
   group.each.setup(() => {
     handlers = new PluginHandlerRegistry('purchase')
     service = new PluginPurchaseFulfillmentService(handlers)
-    trx = { rawQuery: sandbox.stub().resolves() }
+    trx = { rawQuery: sandbox.stub().resolves(), after: sandbox.stub() }
     existingPurchase = null
 
     sandbox.stub(PluginPurchasablePrice, 'findForWebhook').resolves({
@@ -107,6 +107,11 @@ test.group('PluginPurchaseFulfillmentService', (group) => {
     })
     assert.deepEqual(createStub.firstCall.args[1], { client: trx })
     assert.isTrue(handler.calledOnceWith(PURCHASE_DTO, { tenantDb: trx }))
+    assert.isTrue(
+      (hookRegistry.doAction as sinon.SinonStub).notCalled,
+      'nothing is announced before the webhook transaction commits'
+    )
+    trx.after.withArgs('commit').firstCall.args[1]()
     assert.isTrue(
       (hookRegistry.doAction as sinon.SinonStub).calledWithMatch('billing:purchase_completed', {
         tenantId: 5,

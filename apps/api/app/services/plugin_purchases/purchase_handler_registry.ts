@@ -32,6 +32,10 @@ export class PluginHandlerRegistry<THandler> {
     return this.handlers.get(pluginId) ?? null
   }
 
+  unregister(pluginId: string): void {
+    this.handlers.delete(pluginId)
+  }
+
   clear(): void {
     this.handlers.clear()
   }

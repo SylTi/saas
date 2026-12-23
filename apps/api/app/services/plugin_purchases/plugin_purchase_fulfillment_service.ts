@@ -60,7 +60,7 @@ export class PluginPurchaseFulfillmentService {
 
     const record = await this.createRecord(purchase, price, trx)
     await handler(record.toPluginDTO(), { tenantDb: trx })
-    this.emitCompleted(record)
+    trx.after('commit', () => this.emitCompleted(record))
     return 'fulfilled'
   }
 
