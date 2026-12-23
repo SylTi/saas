@@ -112,7 +112,7 @@ export const authApi = {
   },
 
   /**
-   * Verify email
+   * Verify the email of the signed-in user
    */
   async verifyEmail(token: string): Promise<void> {
     await api.get(`/api/v1/auth/verify-email/${encodeURIComponent(token)}`);

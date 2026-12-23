@@ -67,7 +67,6 @@ router
           .post('/forgot-password', [AuthController, 'forgotPassword'])
           .use(forgotPasswordThrottle)
         router.post('/reset-password', [AuthController, 'resetPassword']).use(resetPasswordThrottle)
-        router.get('/verify-email/:token', [AuthController, 'verifyEmail']).use(apiThrottle)
       })
       .prefix('/auth')
 
@@ -79,6 +78,7 @@ router
         router.get('/me', [AuthController, 'me'])
         router.put('/profile', [AuthController, 'updateProfile'])
         router.put('/password', [AuthController, 'changePassword']).use(sensitiveThrottle)
+        router.get('/verify-email/:token', [AuthController, 'verifyEmail'])
         router
           .post('/resend-verification', [AuthController, 'resendVerification'])
           .use(resendVerificationThrottle)

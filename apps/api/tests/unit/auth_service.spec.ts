@@ -1,5 +1,6 @@
 import { test } from '@japa/runner'
 import sinon from 'sinon'
+import { DateTime } from 'luxon'
 import { errors } from '@adonisjs/auth'
 import AuthToken from '#models/auth_token'
 import EmailVerificationToken from '#models/email_verification_token'
@@ -167,5 +168,56 @@ test.group('AuthService resetPassword', (group) => {
 
     assert.isNull(await service.resetPassword('token', 'new-password'))
     assert.isFalse(inTransaction.called)
+  })
+})
+
+test.group('AuthService verifyEmail', (group) => {
+  const sandbox = sinon.createSandbox()
+  group.each.teardown(() => sandbox.restore())
+
+  function createUser(id: number): { user: User; save: sinon.SinonStub } {
+    const user = Object.assign(new User(), { id, emailVerified: false })
+    return { user, save: sandbox.stub(user, 'save').resolves(user) }
+  }
+
+  /** Make every lookup find a token of user 7, and return the stub that deletes it */
+  function stubToken(expiresAt: DateTime): sinon.SinonStub {
+    const token = Object.assign(new EmailVerificationToken(), { userId: 7, expiresAt })
+    sandbox.stub(EmailVerificationToken, 'findByPlainToken').resolves(token)
+    return sandbox.stub(EmailVerificationToken, 'deleteByPlainToken').resolves()
+  }
+
+  test('verifies the account that the token was sent for', async ({ assert }) => {
+    const { user, save } = createUser(7)
+    const deleteToken = stubToken(DateTime.now().plus({ hours: 1 }))
+
+    assert.isTrue(await new AuthService().verifyEmail('token', user))
+    assert.isTrue(user.emailVerified)
+    assert.exists(user.emailVerifiedAt)
+    assert.isTrue(save.calledOnce)
+    assert.isTrue(deleteToken.calledOnceWithExactly('token'))
+  })
+
+  for (const [name, userId, hours] of [
+    ['another account', 8, 1],
+    ['the account once it has expired', 7, -1],
+  ] as const) {
+    test(`refuses a token for ${name}, and keeps it`, async ({ assert }) => {
+      const { user, save } = createUser(userId)
+      const deleteToken = stubToken(DateTime.now().plus({ hours }))
+
+      assert.isFalse(await new AuthService().verifyEmail('token', user))
+      assert.isFalse(user.emailVerified)
+      assert.isFalse(save.called)
+      assert.isFalse(deleteToken.called)
+    })
+  }
+
+  test('refuses an unknown token', async ({ assert }) => {
+    const { user, save } = createUser(7)
+    sandbox.stub(EmailVerificationToken, 'findByPlainToken').resolves(null)
+
+    assert.isFalse(await new AuthService().verifyEmail('token', user))
+    assert.isFalse(save.called)
   })
 })

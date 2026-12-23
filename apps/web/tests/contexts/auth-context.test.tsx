@@ -3,6 +3,7 @@ import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AuthProvider, useAuth } from '@/contexts/auth-context'
 import { ApiError } from '@/lib/api'
+import { pendingVerification } from '@/lib/pending-verification'
 
 const { me, logout } = vi.hoisted(() => ({ me: vi.fn(), logout: vi.fn() }))
 
@@ -84,6 +85,22 @@ describe('AuthProvider', () => {
     })
 
     expect(result.current.user).toBeNull()
+  })
+
+  it('forgets a pending email verification on logout, not while signed out', async () => {
+    pendingVerification.store('secret-token')
+    // Signed out: the token waits for the sign-in
+    me.mockResolvedValue(null)
+    const { result } = renderHook(() => useAuth(), { wrapper })
+    await waitFor(() => expect(result.current.isLoading).toBe(false))
+    expect(pendingVerification.read()).toBe('secret-token')
+
+    logout.mockResolvedValue(undefined)
+    await act(async () => {
+      await result.current.logout()
+    })
+
+    expect(pendingVerification.read()).toBeNull()
   })
 
   it('stays signed in when logout fails for another reason', async () => {

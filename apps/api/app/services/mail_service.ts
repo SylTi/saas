@@ -99,6 +99,7 @@ export default class MailService {
     userName?: string
   ): Promise<SendResult> {
     const verifyUrl = `${this.frontendUrl}/verify-email?token=${token}`
+    const resetUrl = `${this.frontendUrl}/forgot-password`
     const name = escapeHtml(userName || 'there')
 
     const html = `
@@ -115,14 +116,14 @@ export default class MailService {
   </div>
   <div style="background: #f9f9f9; padding: 30px; border-radius: 0 0 10px 10px; border: 1px solid #eee; border-top: none;">
     <p>Hi ${name},</p>
-    <p>Thank you for signing up! Please verify your email address by clicking the button below:</p>
+    <p>Thank you for signing up! Please verify your email address by clicking the button below. If you are not signed in, you will be asked to sign in to your account first.</p>
     <div style="text-align: center; margin: 30px 0;">
       <a href="${verifyUrl}" style="background: #667eea; color: white; padding: 14px 28px; text-decoration: none; border-radius: 6px; font-weight: 600; display: inline-block;">Verify Email Address</a>
     </div>
     <p style="color: #666; font-size: 14px;">Or copy and paste this link into your browser:</p>
     <p style="color: #667eea; word-break: break-all; font-size: 14px;">${verifyUrl}</p>
     <hr style="border: none; border-top: 1px solid #eee; margin: 30px 0;">
-    <p style="color: #999; font-size: 12px;">This link will expire in 24 hours. If you didn't create an account, you can safely ignore this email.</p>
+    <p style="color: #999; font-size: 12px;">This link will expire in 24 hours. If you didn't create an account, you can safely ignore this email. To use this address yourself, <a href="${resetUrl}">reset the password</a>.</p>
   </div>
 </body>
 </html>`
@@ -135,9 +136,12 @@ Thank you for signing up for ${this.fromName}!
 Please verify your email address by visiting:
 ${verifyUrl}
 
+If you are not signed in, you will be asked to sign in to your account first.
+
 This link will expire in 24 hours.
 
 If you didn't create an account, you can safely ignore this email.
+To use this address yourself, reset the password: ${resetUrl}
 `
 
     return this.send({

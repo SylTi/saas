@@ -46,4 +46,18 @@ test.group('MailService', (group) => {
     assert.include(output, 'Body: [redacted]')
     assert.isFalse(output.includes(token))
   })
+
+  test('the verification mail says that signing in is needed', async ({ assert }) => {
+    const service = new MailService()
+    const send = sandbox.stub(service, 'send').resolves({ success: true })
+
+    await service.sendVerificationEmail('user@example.com', 'token-1')
+
+    const { html, text } = send.firstCall.args[0]
+    for (const body of [html, text ?? '']) {
+      assert.include(body, '/verify-email?token=token-1')
+      assert.include(body, 'you will be asked to sign in to your account first')
+      assert.include(body, '/forgot-password')
+    }
+  })
 })

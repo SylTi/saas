@@ -1,58 +1,102 @@
 'use client'
 
-import { useState, useEffect, Suspense } from 'react'
-import { useSearchParams } from 'next/navigation'
+import { useState, useEffect, useRef, Suspense } from 'react'
+import { useRouter, useSearchParams } from 'next/navigation'
 import Link from 'next/link'
 import { Loader2, CheckCircle, XCircle } from 'lucide-react'
 import { Button } from '@saas/ui/button'
+import { useAuth } from '@/contexts/auth-context'
 import { useI18n } from '@/contexts/i18n-context'
 import { authApi } from '@/lib/auth'
 import { ApiError } from '@/lib/api'
+import { pendingVerification } from '@/lib/pending-verification'
 
-type VerificationState = 'loading' | 'success' | 'error' | 'no-token'
+const LOGIN_URL = `/login?${new URLSearchParams({ returnTo: '/verify-email' })}`
+
+type VerificationResult = 'verified' | 'refused' | 'failed'
 
 function VerifyEmailContent(): React.ReactElement {
   const { t } = useI18n('skeleton')
+  const router = useRouter()
   const searchParams = useSearchParams()
-  const token = searchParams.get('token')
-  const [state, setState] = useState<VerificationState>(() => (token ? 'loading' : 'no-token'))
+  const { user, isLoading, logout, refreshUser } = useAuth()
+  // Back from the login page, the token is no longer in the URL
+  const [token] = useState(() => searchParams.get('token') || pendingVerification.read())
+  const [result, setResult] = useState<VerificationResult | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const hasStarted = useRef(false)
+
+  const userId = user?.id
+  const isVerified = result === 'verified'
 
   useEffect(() => {
-    if (!token) {
+    if (!token || isLoading || isVerified) {
       return
     }
+
+    // The link only works in a session of the account being verified
+    if (!userId) {
+      pendingVerification.store(token)
+      router.replace(LOGIN_URL)
+      return
+    }
+
+    // The token works once
+    if (hasStarted.current) {
+      return
+    }
+    hasStarted.current = true
 
     const verifyEmail = async (): Promise<void> => {
       try {
         await authApi.verifyEmail(token)
-        setState('success')
+        pendingVerification.clear()
+        setResult('verified')
+        await refreshUser()
       } catch (err) {
-        setState('error')
-        if (err instanceof ApiError) {
-          setError(err.message)
+        if (err instanceof ApiError && err.statusCode === 401) {
+          // The session has ended: once the user is cleared, this page asks to sign in
+          await refreshUser()
         } else {
-          setError(t('common.unexpectedError'))
+          pendingVerification.clear()
         }
+        if (err instanceof ApiError && err.error === 'InvalidToken') {
+          setResult('refused')
+          return
+        }
+        setResult('failed')
+        setError(err instanceof ApiError ? err.message : t('common.unexpectedError'))
       }
     }
 
     verifyEmail()
-  }, [token, t])
+  }, [token, isLoading, isVerified, userId, router, refreshUser, t])
 
-  if (state === 'loading') {
+  const handleSignOut = async (): Promise<void> => {
+    try {
+      // Without a user, the effect above asks to sign in and keeps the token
+      await logout()
+    } catch {
+      setError(t('common.unexpectedError'))
+    }
+  }
+
+  if (isVerified) {
     return (
       <div className="text-center">
-        <Loader2 className="mx-auto h-12 w-12 animate-spin text-primary" />
-        <h2 className="mt-4 text-2xl font-bold tracking-tight text-foreground">
-          {t('auth.verify.verifyingTitle')}
-        </h2>
-        <p className="mt-2 text-muted-foreground">{t('auth.verify.verifyingMessage')}</p>
+        <CheckCircle className="mx-auto h-12 w-12 text-primary" />
+        <h2 className="mt-4 text-2xl font-bold tracking-tight text-foreground">{t('auth.verify.successTitle')}</h2>
+        <p className="mt-2 text-muted-foreground">
+          {t('auth.verify.successMessage')}
+        </p>
+        <Link href="/dashboard">
+          <Button className="mt-6">{t('common.goToDashboard')}</Button>
+        </Link>
       </div>
     )
   }
 
-  if (state === 'no-token') {
+  if (!token && !isLoading) {
     return (
       <div className="text-center">
         <XCircle className="mx-auto h-12 w-12 text-destructive" />
@@ -67,19 +111,30 @@ function VerifyEmailContent(): React.ReactElement {
     )
   }
 
-  if (state === 'error') {
+  if (user && result) {
     return (
       <div className="text-center">
         <XCircle className="mx-auto h-12 w-12 text-destructive" />
         <h2 className="mt-4 text-2xl font-bold tracking-tight text-foreground">
           {t('auth.verify.failedTitle')}
         </h2>
-        <p className="mt-2 text-muted-foreground">
-          {error || t('auth.verify.failedFallback')}
-        </p>
+        {result === 'refused' && (
+          <>
+            <p className="mt-2 text-muted-foreground">
+              {t('auth.verify.refusedMessage', { email: user.email })}
+            </p>
+            <p className="mt-2 text-muted-foreground">{t('auth.verify.switchAccountHint')}</p>
+          </>
+        )}
+        {error && (
+          <p role="alert" className="mt-2 text-muted-foreground">
+            {error}
+          </p>
+        )}
         <div className="mt-6 space-x-4">
-          <Link href="/login">
-            <Button variant="outline">{t('common.goToLogin')}</Button>
+          {result === 'refused' && <Button onClick={handleSignOut}>{t('auth.verify.signOut')}</Button>}
+          <Link href="/dashboard">
+            <Button variant="outline">{t('common.goToDashboard')}</Button>
           </Link>
         </div>
       </div>
@@ -88,14 +143,11 @@ function VerifyEmailContent(): React.ReactElement {
 
   return (
     <div className="text-center">
-      <CheckCircle className="mx-auto h-12 w-12 text-primary" />
-      <h2 className="mt-4 text-2xl font-bold tracking-tight text-foreground">{t('auth.verify.successTitle')}</h2>
-      <p className="mt-2 text-muted-foreground">
-        {t('auth.verify.successMessage')}
-      </p>
-      <Link href="/login">
-        <Button className="mt-6">{t('auth.verify.continueToLogin')}</Button>
-      </Link>
+      <Loader2 className="mx-auto h-12 w-12 animate-spin text-primary" />
+      <h2 className="mt-4 text-2xl font-bold tracking-tight text-foreground">
+        {t('auth.verify.verifyingTitle')}
+      </h2>
+      <p className="mt-2 text-muted-foreground">{t('auth.verify.verifyingMessage')}</p>
     </div>
   )
 }

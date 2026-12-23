@@ -43,7 +43,7 @@ for that token and scope.
 | Method and path | Access and behavior |
 | --- | --- |
 | `POST /api/v1/auth/register` | Public. Accepts `email`, `password`, and optional `fullName`. An optional `invitationToken` joins a matching pending invitation and selects its workspace. Ordinary registration returns a generic acknowledgement. |
-| `GET /api/v1/auth/verify-email/{token}` | Public. Redeems the token sent by email. |
+| `GET /api/v1/auth/verify-email/{token}` | Session of the account being verified required. Redeems the token sent by email. A token of another account is refused like an invalid one. |
 | `GET /api/v1/invitations/{token}` | Public. Describes a pending workspace invitation. Treat the URL as sensitive. |
 | `POST /api/v1/invitations/{token}/accept` | Session required. The signed-in email must match the invitation. |
 | `GET /api/v1/billing/tiers` | Public. Lists available plans and prices. |

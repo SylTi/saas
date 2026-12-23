@@ -242,18 +242,27 @@ export default class AuthService {
   }
 
   /**
-   * Verify email using token
+   * Verify the email of the signed-in user
    * Accepts the plaintext token, hashes it internally for lookup
-   * Returns the user, or null when the token is invalid
+   *
+   * The token only proves control of the mailbox. Anyone can register an address they do
+   * not own, so the person must also hold the credentials of the account: a token of
+   * another account is refused like an invalid one, and stays usable.
+   *
+   * @param user - Owner of the authenticated session
+   * @returns false when the token is invalid for this user
    */
-  async verifyEmail(token: string): Promise<User | null> {
+  async verifyEmail(token: string, user: User): Promise<boolean> {
     const verificationToken = await EmailVerificationToken.findByPlainToken(token)
 
-    if (!verificationToken || verificationToken.isExpired()) {
-      return null
+    if (
+      !verificationToken ||
+      verificationToken.userId !== user.id ||
+      verificationToken.isExpired()
+    ) {
+      return false
     }
 
-    const user = verificationToken.user
     user.emailVerified = true
     user.emailVerifiedAt = DateTime.now()
     await user.save()
@@ -261,7 +270,7 @@ export default class AuthService {
     // Delete the used token (hash it for lookup)
     await EmailVerificationToken.deleteByPlainToken(token)
 
-    return user
+    return true
   }
 
   /**

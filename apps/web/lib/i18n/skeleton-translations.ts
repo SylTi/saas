@@ -95,7 +95,7 @@ export const SKELETON_TRANSLATIONS: PluginTranslations = {
     'auth.register.createAccountButton': 'Create account',
     'auth.register.checkEmailTitle': 'Check your email',
     'auth.register.checkEmailMessage':
-      "We've sent you a verification link. Please check your email to verify your account.",
+      "We've sent you a verification link. Open it and sign in with this account to verify your email.",
     'auth.forgot.title': 'Forgot password?',
     'auth.forgot.subtitle':
       "Enter your email address and we'll send you a link to reset your password.",
@@ -123,12 +123,14 @@ export const SKELETON_TRANSLATIONS: PluginTranslations = {
     'auth.verify.invalidLinkMessage':
       'This verification link is invalid. Please check your email for the correct link.',
     'auth.verify.failedTitle': 'Verification failed',
-    'auth.verify.failedFallback':
-      'This verification link may have expired or already been used.',
+    'auth.verify.refusedMessage':
+      'You are signed in as {email}, and this link does not work for that account. It belongs to another account, has expired or was already used.',
+    'auth.verify.switchAccountHint':
+      'If it belongs to another account, sign out and sign in with that account. We will then finish the verification.',
+    'auth.verify.signOut': 'Sign out and switch account',
     'auth.verify.successTitle': 'Email verified!',
     'auth.verify.successMessage':
       'Your email address has been successfully verified. You can now access all features.',
-    'auth.verify.continueToLogin': 'Continue to Login',
     'auth.verify.loading': 'Loading...',
     'auth.oauth.failedTitle': 'Authentication Failed',
     'auth.oauth.backToLogin': 'Back to Login',

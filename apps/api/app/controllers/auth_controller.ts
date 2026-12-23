@@ -602,17 +602,15 @@ export default class AuthController {
   }
 
   /**
-   * Verify email using token
+   * Verify the email of the signed-in user, using the token sent to that address
    * GET /api/v1/auth/verify-email/:token
    */
   async verifyEmail(ctx: HttpContext): Promise<void> {
-    const { params, response } = ctx
+    const { params, response, auth } = ctx
     const audit = new AuditContext(ctx)
-    const { token } = params
+    const user = auth.user!
 
-    const user = await this.authService.verifyEmail(token)
-
-    if (!user) {
+    if (!(await this.authService.verifyEmail(params.token, user))) {
       response.badRequest({
         error: 'InvalidToken',
         message: 'Invalid or expired verification token',

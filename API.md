@@ -15,7 +15,6 @@ Base URL: `/api/v1`
 | POST | `/auth/mfa/challenge` | Finish an OAuth sign-in with an MFA code | Yes |
 | POST | `/auth/forgot-password` | Request password reset email | Yes |
 | POST | `/auth/reset-password` | Reset password with token | Yes |
-| GET | `/auth/verify-email/:token` | Verify email address | Yes |
 
 ### Protected Auth Routes (requires auth)
 
@@ -26,6 +25,7 @@ Base URL: `/api/v1`
 | GET | `/auth/me` | Get current user info + tenant |
 | PUT | `/auth/profile` | Update user profile |
 | PUT | `/auth/password` | Change password |
+| GET | `/auth/verify-email/:token` | Verify the email address of the signed-in user |
 | POST | `/auth/resend-verification` | Resend email verification |
 | GET | `/auth/login-history` | Get login history |
 

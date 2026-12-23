@@ -4,6 +4,7 @@ import { createContext, useContext, useEffect, useState, useCallback, useMemo, t
 import type { UserDTO } from '@saas/shared'
 import { authApi } from '@/lib/auth'
 import { ApiError, setTenantId } from '@/lib/api'
+import { pendingVerification } from '@/lib/pending-verification'
 
 const SYNC_INTERVAL_MS = 60_000
 const RETRY_INTERVAL_MS = 10_000
@@ -125,6 +126,7 @@ export function AuthProvider({
         throw error
       }
     }
+    pendingVerification.clear()
     clearAuthState()
   }, [clearAuthState])
 

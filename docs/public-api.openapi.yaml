@@ -65,15 +65,16 @@ paths:
   /auth/verify-email/{token}:
     get:
       operationId: verifyEmail
-      summary: Redeem an email verification token
-      security: []
+      summary: Redeem the email verification token of the signed-in user
       parameters:
         - $ref: '#/components/parameters/TokenPath'
       responses:
         '200':
           description: The email address is verified.
         '400':
-          description: The token could not be redeemed.
+          description: The token is invalid, expired or belongs to another account.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
   /invitations/{token}:
     get:
       operationId: getWorkspaceInvitation
