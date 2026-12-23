@@ -38,6 +38,7 @@ server.use([
 router.use([
   () => import('#middleware/raw_body_middleware'),
   () => import('@adonisjs/session/session_middleware'),
+  () => import('#middleware/keep_browser_session_middleware'),
   () => import('@adonisjs/auth/initialize_auth_middleware'),
   () => import('#middleware/initialize_bouncer_middleware'),
   () => import('@adonisjs/shield/shield_middleware'),
