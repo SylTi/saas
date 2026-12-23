@@ -1,7 +1,11 @@
 "use client"
 
-import { useCallback, useEffect, useState } from "react"
-import { adminCouponsApi, ApiError } from "@/lib/api"
+import { useState } from "react"
+import { adminCouponsApi } from "@/lib/api"
+import { getErrorMessage, toastApiError } from "@/lib/api-error"
+import { formatDate, formatMoney } from "@/lib/format"
+import { useLoad } from "@/lib/use-load"
+import { LoadError } from "@/components/load-error"
 import { formatExpiryDay, toExpiryDateInput, toExpiryDateTime } from "@/lib/expiry-date"
 import { useI18n } from "@/contexts/i18n-context"
 import type { CouponDTO, UpdateCouponDTO } from "@saas/shared"
@@ -35,10 +39,12 @@ import {
 import { Loader2, Plus, Pencil, Trash2 } from "lucide-react"
 import { toast } from "sonner"
 
+/** Same rule as the API; codes of existing coupons can be shorter */
+const MIN_NEW_CODE_LENGTH = 6
+
 export default function AdminCouponsPage(): React.ReactElement {
   const { locale, t } = useI18n("skeleton")
-  const [coupons, setCoupons] = useState<CouponDTO[]>([])
-  const [isLoading, setIsLoading] = useState(true)
+  const { data: coupons, error: loadError, isLoading, reload } = useLoad("coupons", () => adminCouponsApi.list())
   const [actionLoading, setActionLoading] = useState<number | null>(null)
   const [isDialogOpen, setIsDialogOpen] = useState(false)
   const [editingCoupon, setEditingCoupon] = useState<CouponDTO | null>(null)
@@ -50,23 +56,6 @@ export default function AdminCouponsPage(): React.ReactElement {
     expiresAt: "",
     isActive: true,
   })
-
-  const fetchCoupons = useCallback(async (): Promise<void> => {
-    try {
-      const data = await adminCouponsApi.list()
-      setCoupons(data)
-    } catch (error) {
-      if (error instanceof ApiError) {
-        toast.error(error.message)
-      }
-    } finally {
-      setIsLoading(false)
-    }
-  }, [])
-
-  useEffect(() => {
-    fetchCoupons()
-  }, [fetchCoupons])
 
   const resetForm = (): void => {
     setFormData({
@@ -103,6 +92,10 @@ export default function AdminCouponsPage(): React.ReactElement {
   }
 
   const handleSubmit = async (): Promise<void> => {
+    if (!editingCoupon && formData.code.trim().length < MIN_NEW_CODE_LENGTH) {
+      toast.error(t("adminCoupons.codeTooShort"))
+      return
+    }
     try {
       setActionLoading(-1)
       const payload = {
@@ -130,11 +123,9 @@ export default function AdminCouponsPage(): React.ReactElement {
 
       setIsDialogOpen(false)
       resetForm()
-      fetchCoupons()
+      void reload()
     } catch (error) {
-      if (error instanceof ApiError) {
-        toast.error(error.message)
-      }
+      toastApiError(error, t("adminCoupons.saveError"))
     } finally {
       setActionLoading(null)
     }
@@ -149,11 +140,9 @@ export default function AdminCouponsPage(): React.ReactElement {
       setActionLoading(id)
       await adminCouponsApi.delete(id)
       toast.success(t("adminCoupons.deleteSuccess"))
-      fetchCoupons()
+      void reload()
     } catch (error) {
-      if (error instanceof ApiError) {
-        toast.error(error.message)
-      }
+      toastApiError(error, t("adminCoupons.deleteError"))
     } finally {
       setActionLoading(null)
     }
@@ -170,31 +159,17 @@ export default function AdminCouponsPage(): React.ReactElement {
       toast.success(
         t(coupon.isActive ? "adminCoupons.disabledSuccess" : "adminCoupons.enabledSuccess"),
       )
-      fetchCoupons()
+      void reload()
     } catch (error) {
-      if (error instanceof ApiError) {
-        toast.error(error.message)
-      }
+      toastApiError(error, t("adminCoupons.updateError"))
     } finally {
       setActionLoading(null)
     }
   }
 
-  const formatDate = (dateString: string | null): string => {
-    if (!dateString) return t("adminCoupons.notAvailable")
-    return new Date(dateString).toLocaleDateString(locale)
-  }
-
   const formatExpiryDate = (expiresAt: string | null): string => {
     if (!expiresAt) return t("adminCoupons.notAvailable")
     return formatExpiryDay(expiresAt, locale)
-  }
-
-  const formatAmount = (amount: number, currency: string | undefined): string => {
-    return new Intl.NumberFormat(locale, {
-      style: "currency",
-      currency: (currency || "usd").toUpperCase(),
-    }).format(amount / 100)
   }
 
   const getCouponStatus = (coupon: CouponDTO): { label: string; variant: "default" | "secondary" | "destructive" } => {
@@ -215,6 +190,15 @@ export default function AdminCouponsPage(): React.ReactElement {
       <div className="flex items-center justify-center h-64">
         <Loader2 className="h-8 w-8 animate-spin text-primary" />
       </div>
+    )
+  }
+
+  if (!coupons) {
+    return (
+      <LoadError
+        message={getErrorMessage(loadError, t("adminCoupons.fetchError"))}
+        onRetry={reload}
+      />
     )
   }
 
@@ -257,7 +241,7 @@ export default function AdminCouponsPage(): React.ReactElement {
                 </TableCell>
                 <TableCell>
                   <Badge variant="outline">
-                    {formatAmount(coupon.creditAmount, coupon.currency)}
+                    {formatMoney(coupon.creditAmount, coupon.currency || "usd", locale)}
                   </Badge>
                 </TableCell>
                 <TableCell>{formatExpiryDate(coupon.expiresAt)}</TableCell>
@@ -268,7 +252,9 @@ export default function AdminCouponsPage(): React.ReactElement {
                   {coupon.redeemedByUserEmail ? (
                     <div className="text-sm">
                       <p>{coupon.redeemedByUserEmail}</p>
-                      <p className="text-muted-foreground">{formatDate(coupon.redeemedAt)}</p>
+                      <p className="text-muted-foreground">{coupon.redeemedAt
+                          ? formatDate(coupon.redeemedAt, locale)
+                          : t("adminCoupons.notAvailable")}</p>
                     </div>
                   ) : (
                     t("adminCoupons.notAvailable")
@@ -281,6 +267,7 @@ export default function AdminCouponsPage(): React.ReactElement {
                       size="sm"
                       onClick={() => openEditDialog(coupon)}
                       disabled={actionLoading === coupon.id || coupon.redeemedByUserId !== null}
+                      aria-label={t("adminCoupons.editNamed", { code: coupon.code })}
                     >
                       <Pencil className="h-4 w-4" />
                     </Button>
@@ -305,6 +292,7 @@ export default function AdminCouponsPage(): React.ReactElement {
                       size="sm"
                       onClick={() => handleDelete(coupon.id)}
                       disabled={actionLoading === coupon.id}
+                      aria-label={t("adminCoupons.deleteNamed", { code: coupon.code })}
                     >
                       <Trash2 className="h-4 w-4 text-destructive" />
                     </Button>
@@ -377,7 +365,7 @@ export default function AdminCouponsPage(): React.ReactElement {
                   value={formData.currency}
                   onValueChange={(v) => setFormData({ ...formData, currency: v })}
                 >
-                  <SelectTrigger>
+                  <SelectTrigger id="currency">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>

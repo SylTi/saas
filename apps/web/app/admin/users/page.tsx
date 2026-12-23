@@ -1,10 +1,15 @@
 "use client"
 
-import { useEffect, useState, useCallback } from "react"
-import { useRouter } from "next/navigation"
+import { useState } from "react"
 import { useAuth } from "@/contexts/auth-context"
 import { useI18n } from "@/contexts/i18n-context"
-import { api, ApiError } from "@/lib/api"
+import { adminUsersApi, api } from "@/lib/api"
+import { getErrorMessage, toastApiError } from "@/lib/api-error"
+import { formatDateTime } from "@/lib/format"
+import { useLeaveAdminWhenRefused } from "@/lib/use-leave-admin"
+import { useLoad } from "@/lib/use-load"
+import { LoadError } from "@/components/load-error"
+import { PaginationControls } from "@/components/pagination-controls"
 import { Button } from "@saas/ui/button"
 import { Badge } from "@saas/ui/badge"
 import {
@@ -31,14 +36,15 @@ import {
   DialogTitle,
 } from "@saas/ui/dialog"
 import { toast } from "sonner"
-import { type AdminUserDTO } from "@saas/shared"
 
 export default function AdminUsersPage(): React.ReactElement {
   const { locale, t } = useI18n("skeleton")
-  const router = useRouter()
   const { user } = useAuth()
-  const [users, setUsers] = useState<AdminUserDTO[]>([])
-  const [isLoading, setIsLoading] = useState(true)
+  const [page, setPage] = useState(1)
+  const { data, error: loadError, isLoading, reload } = useLoad(page, () =>
+    adminUsersApi.listPage(page),
+  )
+  useLeaveAdminWhenRefused(loadError)
   const [actionLoading, setActionLoading] = useState<number | null>(null)
   const [deleteDialog, setDeleteDialog] = useState<{
     open: boolean;
@@ -50,44 +56,14 @@ export default function AdminUsersPage(): React.ReactElement {
     email: "",
   })
 
-  const fetchData = useCallback(async (): Promise<void> => {
-    try {
-      const usersResponse = await api.get<AdminUserDTO[]>(
-        "/api/v1/admin/users",
-      )
-      if (usersResponse.data) {
-        setUsers(usersResponse.data)
-      }
-    } catch (error) {
-      if (error instanceof ApiError) {
-        toast.error(error.message)
-        if (error.statusCode === 401 || error.statusCode === 403) {
-          router.push("/dashboard")
-        }
-      } else {
-        toast.error(t("adminUsers.fetchError"))
-      }
-    } finally {
-      setIsLoading(false)
-    }
-  }, [router, t])
-
-  useEffect(() => {
-    fetchData()
-  }, [fetchData])
-
   async function handleVerifyEmail(userId: number): Promise<void> {
     setActionLoading(userId)
     try {
       await api.post(`/api/v1/admin/users/${userId}/verify-email`)
       toast.success(t("adminUsers.verifyEmailSuccess"))
-      fetchData()
+      void reload()
     } catch (error) {
-      if (error instanceof ApiError) {
-        toast.error(error.message)
-      } else {
-        toast.error(t("adminUsers.verifyEmailError"))
-      }
+      toastApiError(error, t("adminUsers.verifyEmailError"))
     } finally {
       setActionLoading(null)
     }
@@ -98,13 +74,9 @@ export default function AdminUsersPage(): React.ReactElement {
     try {
       await api.post(`/api/v1/admin/users/${userId}/unverify-email`)
       toast.success(t("adminUsers.unverifyEmailSuccess"))
-      fetchData()
+      void reload()
     } catch (error) {
-      if (error instanceof ApiError) {
-        toast.error(error.message)
-      } else {
-        toast.error(t("adminUsers.unverifyEmailError"))
-      }
+      toastApiError(error, t("adminUsers.unverifyEmailError"))
     } finally {
       setActionLoading(null)
     }
@@ -126,13 +98,9 @@ export default function AdminUsersPage(): React.ReactElement {
       await api.delete(`/api/v1/admin/users/${deleteDialog.userId}`)
       toast.success(t("adminUsers.deleteSuccess"))
       closeDeleteDialog()
-      fetchData()
+      void reload()
     } catch (error) {
-      if (error instanceof ApiError) {
-        toast.error(error.message)
-      } else {
-        toast.error(t("adminUsers.deleteError"))
-      }
+      toastApiError(error, t("adminUsers.deleteError"))
     } finally {
       setActionLoading(null)
     }
@@ -146,17 +114,6 @@ export default function AdminUsersPage(): React.ReactElement {
     return "outline"
   }
 
-  function formatDate(dateString: string | null): string {
-    if (!dateString) return t("adminUsers.notAvailable")
-    return new Date(dateString).toLocaleDateString(locale, {
-      year: "numeric",
-      month: "short",
-      day: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-    })
-  }
-
   if (isLoading) {
     return (
       <div className="animate-pulse space-y-4">
@@ -165,6 +122,14 @@ export default function AdminUsersPage(): React.ReactElement {
       </div>
     )
   }
+
+  if (!data) {
+    return (
+      <LoadError message={getErrorMessage(loadError, t("adminUsers.fetchError"))} onRetry={reload} />
+    )
+  }
+
+  const { data: users, meta } = data
 
   return (
     <>
@@ -249,7 +214,7 @@ export default function AdminUsersPage(): React.ReactElement {
                       )}
                     </TableCell>
                     <TableCell className="text-sm text-muted-foreground">
-                      {formatDate(u.createdAt)}
+                      {formatDateTime(u.createdAt, locale)}
                     </TableCell>
                     <TableCell className="text-right">
                       <div className="flex justify-end gap-2">
@@ -289,6 +254,7 @@ export default function AdminUsersPage(): React.ReactElement {
               )}
             </TableBody>
           </Table>
+          <PaginationControls meta={meta} onPageChange={setPage} />
         </CardContent>
       </Card>
 

@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { toast } from 'sonner'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import AdminDiscountCodesPage from '@/app/admin/discount-codes/page'
 
@@ -109,4 +110,32 @@ describe('admin discount codes', () => {
       )
     }
   )
+
+  it('offers a retry instead of an empty list after a network failure', async () => {
+    codes.list
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockResolvedValueOnce([discountCode('SAVE10', '2099-12-31T23:59:59.000+00:00')])
+    render(<AdminDiscountCodesPage />)
+    expect(await screen.findByRole('alert')).toHaveTextContent('adminDiscountCodes.fetchError')
+    fireEvent.click(screen.getByRole('button', { name: 'common.tryAgain' }))
+    expect(await screen.findByText('SAVE10')).toBeInTheDocument()
+  })
+
+  it('says so when a change could not be saved', async () => {
+    codes.list.mockResolvedValue([discountCode('SAVE10', '2099-12-31T23:59:59.000+00:00')])
+    codes.update.mockRejectedValue(new TypeError('Failed to fetch'))
+    render(<AdminDiscountCodesPage />)
+    await openEdit('SAVE10')
+    fireEvent.click(screen.getByRole('button', { name: 'adminDiscountCodes.update' }))
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('adminDiscountCodes.saveError'))
+  })
+
+  it('names the icon buttons and the selects', async () => {
+    codes.list.mockResolvedValue([discountCode('SAVE10', '2099-12-31T23:59:59.000+00:00')])
+    render(<AdminDiscountCodesPage />)
+    expect(await screen.findByRole('button', { name: 'adminDiscountCodes.editNamed' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'adminDiscountCodes.deleteNamed' })).toBeInTheDocument()
+    await openEdit('SAVE10')
+    expect(screen.getByRole('combobox', { name: 'adminDiscountCodes.fieldType' })).toBeInTheDocument()
+  })
 })

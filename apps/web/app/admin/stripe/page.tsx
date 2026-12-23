@@ -1,12 +1,15 @@
 "use client"
 
-import { useCallback, useEffect, useState } from "react"
+import { useState } from "react"
 import {
   adminBillingApi,
-  ApiError,
   type StripeProductDTO,
   type StripePriceDTO,
 } from "@/lib/api"
+import { getErrorMessage, toastApiError } from "@/lib/api-error"
+import { formatMoney } from "@/lib/format"
+import { useLoad } from "@/lib/use-load"
+import { LoadError } from "@/components/load-error"
 import { useI18n } from "@/contexts/i18n-context"
 import type { SubscriptionTierDTO } from "@saas/shared"
 import {
@@ -85,13 +88,25 @@ const defaultPriceForm: PriceFormState = {
   isActive: true,
 }
 
+interface StripeCatalog {
+  products: StripeProductDTO[]
+  prices: StripePriceDTO[]
+  tiers: SubscriptionTierDTO[]
+}
+
+async function loadCatalog(): Promise<StripeCatalog> {
+  const [products, prices, tiers] = await Promise.all([
+    adminBillingApi.listProducts(),
+    adminBillingApi.listPrices() as Promise<StripePriceDTO[]>,
+    adminBillingApi.listTiers(),
+  ])
+  return { products, prices, tiers }
+}
+
 export default function AdminStripePage(): React.ReactElement {
   const { locale, t } = useI18n("skeleton")
   // Data state
-  const [products, setProducts] = useState<StripeProductDTO[]>([])
-  const [prices, setPrices] = useState<StripePriceDTO[]>([])
-  const [tiers, setTiers] = useState<SubscriptionTierDTO[]>([])
-  const [isLoading, setIsLoading] = useState(true)
+  const { data, error: loadError, isLoading, reload } = useLoad("catalog", loadCatalog)
   const [actionLoading, setActionLoading] = useState(false)
 
   // Product dialog state
@@ -107,30 +122,21 @@ export default function AdminStripePage(): React.ReactElement {
   const [editingPrice, setEditingPrice] = useState<StripePriceDTO | null>(null)
   const [priceForm, setPriceForm] = useState<PriceFormState>(defaultPriceForm)
 
-  const fetchData = useCallback(async (): Promise<void> => {
-    try {
-      const [productsData, pricesData, tiersData] = await Promise.all([
-        adminBillingApi.listProducts(),
-        adminBillingApi.listPrices() as Promise<StripePriceDTO[]>,
-        adminBillingApi.listTiers(),
-      ])
-      setProducts(productsData)
-      setPrices(pricesData)
-      setTiers(tiersData)
-    } catch (error) {
-      if (error instanceof ApiError) {
-        toast.error(error.message)
-      } else {
-        toast.error(t("adminStripe.fetchError"))
-      }
-    } finally {
-      setIsLoading(false)
-    }
-  }, [t])
+  if (isLoading) {
+    return (
+      <div className="flex items-center justify-center h-64">
+        <Loader2 className="h-8 w-8 animate-spin text-primary" />
+      </div>
+    )
+  }
 
-  useEffect(() => {
-    fetchData()
-  }, [fetchData])
+  if (!data) {
+    return (
+      <LoadError message={getErrorMessage(loadError, t("adminStripe.fetchError"))} onRetry={reload} />
+    )
+  }
+
+  const { products, prices, tiers } = data
 
   // The API identifies a product's tier by id; the names come from the loaded tier list.
   const getTier = (product: StripeProductDTO): SubscriptionTierDTO | undefined =>
@@ -177,13 +183,9 @@ export default function AdminStripePage(): React.ReactElement {
         toast.success(t("adminStripe.productCreateSuccess"))
       }
       setIsProductDialogOpen(false)
-      fetchData()
+      void reload()
     } catch (error) {
-      if (error instanceof ApiError) {
-        toast.error(error.message)
-      } else {
-        toast.error(t("adminStripe.productSaveError"))
-      }
+      toastApiError(error, t("adminStripe.productSaveError"))
     } finally {
       setActionLoading(false)
     }
@@ -206,13 +208,9 @@ export default function AdminStripePage(): React.ReactElement {
       setActionLoading(true)
       await adminBillingApi.deleteProduct(product.id)
       toast.success(t("adminStripe.productDeleteSuccess"))
-      fetchData()
+      void reload()
     } catch (error) {
-      if (error instanceof ApiError) {
-        toast.error(error.message)
-      } else {
-        toast.error(t("adminStripe.productDeleteError"))
-      }
+      toastApiError(error, t("adminStripe.productDeleteError"))
     } finally {
       setActionLoading(false)
     }
@@ -258,13 +256,9 @@ export default function AdminStripePage(): React.ReactElement {
         toast.success(t("adminStripe.priceCreateSuccess"))
       }
       setIsPriceDialogOpen(false)
-      fetchData()
+      void reload()
     } catch (error) {
-      if (error instanceof ApiError) {
-        toast.error(error.message)
-      } else {
-        toast.error(t("adminStripe.priceSaveError"))
-      }
+      toastApiError(error, t("adminStripe.priceSaveError"))
     } finally {
       setActionLoading(false)
     }
@@ -281,13 +275,9 @@ export default function AdminStripePage(): React.ReactElement {
       toast.success(
         t(price.isActive ? "adminStripe.priceDisabledSuccess" : "adminStripe.priceEnabledSuccess")
       )
-      fetchData()
+      void reload()
     } catch (error) {
-      if (error instanceof ApiError) {
-        toast.error(error.message)
-      } else {
-        toast.error(t("adminStripe.priceUpdateError"))
-      }
+      toastApiError(error, t("adminStripe.priceUpdateError"))
     } finally {
       setActionLoading(false)
     }
@@ -302,26 +292,15 @@ export default function AdminStripePage(): React.ReactElement {
       setActionLoading(true)
       await adminBillingApi.deletePrice(price.id)
       toast.success(t("adminStripe.priceDeleteSuccess"))
-      fetchData()
+      void reload()
     } catch (error) {
-      if (error instanceof ApiError) {
-        toast.error(error.message)
-      } else {
-        toast.error(t("adminStripe.priceDeleteError"))
-      }
+      toastApiError(error, t("adminStripe.priceDeleteError"))
     } finally {
       setActionLoading(false)
     }
   }
 
   // Helpers
-  const formatAmount = (amount: number, currency: string): string => {
-    return new Intl.NumberFormat(locale, {
-      style: "currency",
-      currency: currency.toUpperCase(),
-    }).format(amount / 100)
-  }
-
   const getProductName = (productId: number): string => {
     const product = products.find((p) => p.id === productId)
     return product ? getTierName(product) : t("adminStripe.unknown")
@@ -331,14 +310,6 @@ export default function AdminStripePage(): React.ReactElement {
   const availableTiers = tiers.filter(
     (t) => !products.some((p) => p.tierId === t.id) && t.slug !== "free",
   )
-
-  if (isLoading) {
-    return (
-      <div className="flex items-center justify-center h-64">
-        <Loader2 className="h-8 w-8 animate-spin text-primary" />
-      </div>
-    )
-  }
 
   return (
     <div className="space-y-8">
@@ -457,6 +428,7 @@ export default function AdminStripePage(): React.ReactElement {
                             size="sm"
                             onClick={() => openEditProductDialog(product)}
                             disabled={actionLoading}
+                            aria-label={t("adminStripe.editProductNamed", { name: getTierName(product) })}
                           >
                             <Pencil className="h-4 w-4" />
                           </Button>
@@ -465,6 +437,7 @@ export default function AdminStripePage(): React.ReactElement {
                             size="sm"
                             onClick={() => handleDeleteProduct(product)}
                             disabled={actionLoading}
+                            aria-label={t("adminStripe.deleteProductNamed", { name: getTierName(product) })}
                           >
                             <Trash2 className="h-4 w-4 text-red-500" />
                           </Button>
@@ -538,7 +511,7 @@ export default function AdminStripePage(): React.ReactElement {
                       <Badge variant="secondary">{price.interval}</Badge>
                     </TableCell>
                     <TableCell>
-                      {formatAmount(price.unitAmount, price.currency)}
+                      {formatMoney(price.unitAmount, price.currency, locale)}
                     </TableCell>
                     <TableCell className="text-sm text-muted-foreground">
                       {price.taxBehavior}
@@ -563,6 +536,7 @@ export default function AdminStripePage(): React.ReactElement {
                           size="sm"
                           onClick={() => handleDeletePrice(price)}
                           disabled={actionLoading}
+                          aria-label={t("adminStripe.deletePriceNamed", { id: price.providerPriceId })}
                         >
                           <Trash2 className="h-4 w-4 text-red-500" />
                         </Button>

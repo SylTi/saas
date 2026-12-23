@@ -1,7 +1,5 @@
 "use client"
 
-import { useEffect, useState, useCallback } from "react"
-import { useRouter } from "next/navigation"
 import Link from "next/link"
 import {
   Card,
@@ -12,9 +10,12 @@ import {
 } from "@saas/ui/card"
 import { Button } from "@saas/ui/button"
 import { Badge } from "@saas/ui/badge"
-import { api, ApiError } from "@/lib/api"
+import { api } from "@/lib/api"
+import { getErrorMessage } from "@/lib/api-error"
+import { useLeaveAdminWhenRefused } from "@/lib/use-leave-admin"
+import { useLoad } from "@/lib/use-load"
+import { LoadError } from "@/components/load-error"
 import { useI18n } from "@/contexts/i18n-context"
-import { toast } from "sonner"
 import {
   Users,
   UserCheck,
@@ -33,35 +34,18 @@ interface AdminStats {
   usersByRole: Array<{ role: string; count: number }>;
 }
 
+async function loadStats(): Promise<AdminStats> {
+  const response = await api.get<AdminStats>("/api/v1/admin/stats")
+  if (!response.data) {
+    throw new Error("Failed to get stats")
+  }
+  return response.data
+}
+
 export default function AdminDashboardPage(): React.ReactElement {
   const { t } = useI18n("skeleton")
-  const router = useRouter()
-  const [stats, setStats] = useState<AdminStats | null>(null)
-  const [isLoading, setIsLoading] = useState(true)
-
-  const fetchStats = useCallback(async (): Promise<void> => {
-    try {
-      const response = await api.get<AdminStats>("/api/v1/admin/stats")
-      if (response.data) {
-        setStats(response.data)
-      }
-    } catch (error) {
-      if (error instanceof ApiError) {
-        toast.error(error.message)
-        if (error.statusCode === 401 || error.statusCode === 403) {
-          router.push("/dashboard")
-        }
-      } else {
-        toast.error(t("adminDashboard.fetchError"))
-      }
-    } finally {
-      setIsLoading(false)
-    }
-  }, [router, t])
-
-  useEffect(() => {
-    fetchStats()
-  }, [fetchStats])
+  const { data: stats, error, isLoading, reload } = useLoad("stats", loadStats)
+  useLeaveAdminWhenRefused(error)
 
   if (isLoading) {
     return (
@@ -81,8 +65,11 @@ export default function AdminDashboardPage(): React.ReactElement {
   if (!stats) {
     return (
       <Card>
-        <CardContent className="py-8 text-center text-muted-foreground">
-          {t("adminDashboard.loadStatsError")}
+        <CardContent>
+          <LoadError
+            message={getErrorMessage(error, t("adminDashboard.loadStatsError"))}
+            onRetry={reload}
+          />
         </CardContent>
       </Card>
     )

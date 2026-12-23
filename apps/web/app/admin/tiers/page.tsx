@@ -1,7 +1,10 @@
 "use client"
 
-import { useCallback, useEffect, useState } from "react"
-import { adminBillingApi, ApiError } from "@/lib/api"
+import { useState } from "react"
+import { adminBillingApi } from "@/lib/api"
+import { getErrorMessage, toastApiError } from "@/lib/api-error"
+import { useLoad } from "@/lib/use-load"
+import { LoadError } from "@/components/load-error"
 import { useI18n } from "@/contexts/i18n-context"
 import type { SubscriptionTierDTO } from "@saas/shared"
 import {
@@ -83,31 +86,13 @@ function parseQuotaInput(
 
 export default function AdminTiersPage(): React.ReactElement {
   const { t } = useI18n("skeleton")
-  const [tiers, setTiers] = useState<SubscriptionTierDTO[]>([])
-  const [isLoading, setIsLoading] = useState(true)
+  const { data: tiers, error: loadError, isLoading, reload } = useLoad("tiers", () =>
+    adminBillingApi.listTiers(),
+  )
   const [actionLoading, setActionLoading] = useState(false)
   const [isDialogOpen, setIsDialogOpen] = useState(false)
   const [editingTier, setEditingTier] = useState<SubscriptionTierDTO | null>(null)
   const [formData, setFormData] = useState<TierFormState>(defaultFormState)
-
-  const fetchTiers = useCallback(async (): Promise<void> => {
-    try {
-      const data = await adminBillingApi.listTiers()
-      setTiers(data)
-    } catch (error) {
-      if (error instanceof ApiError) {
-        toast.error(error.message)
-      } else {
-        toast.error(t("adminTiers.fetchError"))
-      }
-    } finally {
-      setIsLoading(false)
-    }
-  }, [t])
-
-  useEffect(() => {
-    fetchTiers()
-  }, [fetchTiers])
 
   const resetForm = (): void => {
     setFormData(defaultFormState)
@@ -298,13 +283,9 @@ export default function AdminTiersPage(): React.ReactElement {
       }
       setIsDialogOpen(false)
       resetForm()
-      fetchTiers()
+      void reload()
     } catch (error) {
-      if (error instanceof ApiError) {
-        toast.error(error.message)
-      } else {
-        toast.error(t("adminTiers.saveError"))
-      }
+      toastApiError(error, t("adminTiers.saveError"))
     } finally {
       setActionLoading(false)
     }
@@ -317,13 +298,9 @@ export default function AdminTiersPage(): React.ReactElement {
       toast.success(
         t(tier.isActive ? "adminTiers.disabledSuccess" : "adminTiers.enabledSuccess"),
       )
-      fetchTiers()
+      void reload()
     } catch (error) {
-      if (error instanceof ApiError) {
-        toast.error(error.message)
-      } else {
-        toast.error(t("adminTiers.updateError"))
-      }
+      toastApiError(error, t("adminTiers.updateError"))
     } finally {
       setActionLoading(false)
     }
@@ -338,13 +315,9 @@ export default function AdminTiersPage(): React.ReactElement {
       setActionLoading(true)
       await adminBillingApi.deleteTier(tier.id)
       toast.success(t("adminTiers.deleteSuccess"))
-      fetchTiers()
+      void reload()
     } catch (error) {
-      if (error instanceof ApiError) {
-        toast.error(error.message)
-      } else {
-        toast.error(t("adminTiers.deleteError"))
-      }
+      toastApiError(error, t("adminTiers.deleteError"))
     } finally {
       setActionLoading(false)
     }
@@ -355,6 +328,15 @@ export default function AdminTiersPage(): React.ReactElement {
       <div className="flex items-center justify-center h-64">
         <Loader2 className="h-8 w-8 animate-spin text-primary" />
       </div>
+    )
+  }
+
+  if (!tiers) {
+    return (
+      <LoadError
+        message={getErrorMessage(loadError, t("adminTiers.fetchError"))}
+        onRetry={reload}
+      />
     )
   }
 

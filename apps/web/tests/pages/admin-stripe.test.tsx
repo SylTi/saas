@@ -83,4 +83,19 @@ describe('admin stripe products', () => {
     expect(confirmDelete).toHaveBeenCalledWith('adminStripe.confirmDeleteProduct:Pro')
     await waitFor(() => expect(billing.deleteProduct).toHaveBeenCalledWith(12))
   })
+
+  it('offers a retry instead of an empty list after a network failure', async () => {
+    billing.listTiers.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    render(<AdminStripePage />)
+    expect(await screen.findByRole('alert')).toHaveTextContent('adminStripe.fetchError')
+    fireEvent.click(screen.getByRole('button', { name: 'common.tryAgain' }))
+    expect(await screen.findByText('prod_12')).toBeInTheDocument()
+  })
+
+  it('names the icon buttons', async () => {
+    render(<AdminStripePage />)
+    expect(await screen.findByRole('button', { name: 'adminStripe.editProductNamed:Pro' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'adminStripe.deleteProductNamed:Pro' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'adminStripe.deletePriceNamed' })).toBeInTheDocument()
+  })
 })

@@ -1,8 +1,15 @@
 "use client"
 
-import { useEffect, useState, useCallback } from "react"
+import { useState } from "react"
 import { useRouter } from "next/navigation"
 import { adminTenantsApi, adminBillingApi, ApiError } from "@/lib/api"
+import { getErrorMessage, toastApiError } from "@/lib/api-error"
+import { formatDateTime, formatMoney } from "@/lib/format"
+import { useLeaveAdminWhenRefused } from "@/lib/use-leave-admin"
+import { useLoad } from "@/lib/use-load"
+import { LoadError } from "@/components/load-error"
+import { ConfirmDialog } from "@/components/confirm-dialog"
+import { PaginationControls } from "@/components/pagination-controls"
 import { useAuth } from "@/contexts/auth-context"
 import { useI18n } from "@/contexts/i18n-context"
 import { Badge } from "@saas/ui/badge"
@@ -43,17 +50,35 @@ import { toast } from "sonner"
 import type {
   AdminTenantDTO,
   AdminTenantQuotasDTO,
+  PaginatedResponse,
   SubscriptionTierDTO,
 } from "@saas/shared"
 import { Loader2, SlidersHorizontal } from "lucide-react"
+
+interface TenantsPageData {
+  tenants: PaginatedResponse<AdminTenantDTO>
+  tiers: SubscriptionTierDTO[]
+}
+
+async function loadTenantsPage(page: number): Promise<TenantsPageData> {
+  const [tenants, tiers] = await Promise.all([
+    adminTenantsApi.listPage(page),
+    adminBillingApi.listTiers(),
+  ])
+  return { tenants, tiers }
+}
 
 export default function AdminTenantsPage(): React.ReactElement {
   const { locale, t } = useI18n("skeleton")
   const router = useRouter()
   const { user, refreshUser } = useAuth()
-  const [tenants, setTenants] = useState<AdminTenantDTO[]>([])
-  const [tiers, setTiers] = useState<SubscriptionTierDTO[]>([])
-  const [isLoading, setIsLoading] = useState(true)
+  const [page, setPage] = useState(1)
+  const { data, error: loadError, isLoading, reload } = useLoad(page, () => loadTenantsPage(page))
+  useLeaveAdminWhenRefused(loadError)
+  const [tierChange, setTierChange] = useState<{
+    tenant: AdminTenantDTO
+    tier: SubscriptionTierDTO
+  } | null>(null)
   const [actionLoading, setActionLoading] = useState<number | null>(null)
   const [quotaDialogOpen, setQuotaDialogOpen] = useState(false)
   const [quotaLoading, setQuotaLoading] = useState(false)
@@ -68,38 +93,12 @@ export default function AdminTenantsPage(): React.ReactElement {
     maxAuthTokensPerUser: "",
   })
 
-  const fetchData = useCallback(async (): Promise<void> => {
-    try {
-      const [tenantsData, tiersData] = await Promise.all([
-        adminTenantsApi.list(),
-        adminBillingApi.listTiers(),
-      ])
-      setTenants(tenantsData)
-      setTiers(tiersData)
-    } catch (error) {
-      if (error instanceof ApiError) {
-        toast.error(error.message)
-        if (error.statusCode === 401 || error.statusCode === 403) {
-          router.push("/dashboard")
-        }
-      } else {
-        toast.error(t("adminTenants.fetchError"))
-      }
-    } finally {
-      setIsLoading(false)
-    }
-  }, [router, t])
-
-  useEffect(() => {
-    fetchData()
-  }, [fetchData])
-
   async function handleUpdateTier(tenantId: number, tier: string): Promise<void> {
     setActionLoading(tenantId)
     try {
       await adminTenantsApi.updateTier(tenantId, { subscriptionTier: tier })
       toast.success(t("adminTenants.tierUpdateSuccess"))
-      await fetchData()
+      await reload()
 
       // Keep the current session in sync if its active tenant tier changed.
       if (user?.currentTenantId === tenantId) {
@@ -107,11 +106,7 @@ export default function AdminTenantsPage(): React.ReactElement {
         router.refresh()
       }
     } catch (error) {
-      if (error instanceof ApiError) {
-        toast.error(error.message)
-      } else {
-        toast.error(t("adminTenants.tierUpdateError"))
-      }
+      toastApiError(error, t("adminTenants.tierUpdateError"))
     } finally {
       setActionLoading(null)
     }
@@ -136,11 +131,7 @@ export default function AdminTenantsPage(): React.ReactElement {
           quotaData.quotaOverrides.maxAuthTokensPerUser?.toString() ?? "",
       })
     } catch (error) {
-      if (error instanceof ApiError) {
-        toast.error(error.message)
-      } else {
-        toast.error(t("adminTenants.loadQuotasError"))
-      }
+      toastApiError(error, t("adminTenants.loadQuotasError"))
       setQuotaDialogOpen(false)
       setSelectedTenant(null)
     } finally {
@@ -164,17 +155,7 @@ export default function AdminTenantsPage(): React.ReactElement {
 
       const updated = await adminTenantsApi.updateQuotas(selectedTenant.id, payload)
       setSelectedTenantQuotas(updated)
-      setTenants((current) =>
-        current.map((tenant) =>
-          tenant.id === selectedTenant.id
-            ? {
-                ...tenant,
-                maxMembers: updated.maxMembers,
-                quotaOverrides: updated.quotaOverrides,
-              }
-            : tenant,
-        ),
-      )
+      void reload()
       toast.success(t("adminTenants.quotasUpdateSuccess"))
     } catch (error) {
       if (error instanceof ApiError) {
@@ -203,26 +184,8 @@ export default function AdminTenantsPage(): React.ReactElement {
     return type === "personal" ? "outline" : "secondary"
   }
 
-  function getTierBySlug(slug: string): SubscriptionTierDTO | undefined {
-    return tiers.find((tier) => tier.slug === slug)
-  }
-
-  function formatDate(dateString: string | null): string {
-    if (!dateString) return t("adminTenants.notAvailable")
-    return new Date(dateString).toLocaleDateString(locale, {
-      year: "numeric",
-      month: "short",
-      day: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-    })
-  }
-
-  function formatBalance(amount: number, currency: string): string {
-    return new Intl.NumberFormat(locale, {
-      style: "currency",
-      currency: currency.toUpperCase(),
-    }).format(amount / 100)
+  function formatOptionalDate(value: string | null): string {
+    return value ? formatDateTime(value, locale) : t("adminTenants.notAvailable")
   }
 
   function normalizeLimitInput(value: string): number | null {
@@ -244,8 +207,6 @@ export default function AdminTenantsPage(): React.ReactElement {
     return String(limit)
   }
 
-  const tierOptions = [...tiers].sort((a, b) => a.level - b.level)
-
   if (isLoading) {
     return (
       <div className="animate-pulse space-y-4">
@@ -253,6 +214,22 @@ export default function AdminTenantsPage(): React.ReactElement {
         <div className="h-64 bg-muted rounded" />
       </div>
     )
+  }
+
+  if (!data) {
+    return (
+      <LoadError
+        message={getErrorMessage(loadError, t("adminTenants.fetchError"))}
+        onRetry={reload}
+      />
+    )
+  }
+
+  const { data: tenants, meta } = data.tenants
+  const tierOptions = [...data.tiers].sort((a, b) => a.level - b.level)
+
+  function getTierBySlug(slug: string): SubscriptionTierDTO | undefined {
+    return tierOptions.find((tier) => tier.slug === slug)
   }
 
   return (
@@ -312,14 +289,18 @@ export default function AdminTenantsPage(): React.ReactElement {
                   <TableCell>
                     <Select
                       value={tenant.subscriptionTier}
-                      onValueChange={(value: string) =>
-                        handleUpdateTier(tenant.id, value)
-                      }
+                      onValueChange={(value: string) => {
+                        const tier = getTierBySlug(value)
+                        if (tier) setTierChange({ tenant, tier })
+                      }}
                       disabled={
                         actionLoading === tenant.id || tierOptions.length === 0
                       }
                     >
-                      <SelectTrigger className="w-[140px]">
+                      <SelectTrigger
+                        className="w-[140px]"
+                        aria-label={t("adminTenants.tierOf", { tenant: tenant.name })}
+                      >
                         <SelectValue>
                           {(() => {
                             const tier = getTierBySlug(tenant.subscriptionTier)
@@ -356,17 +337,17 @@ export default function AdminTenantsPage(): React.ReactElement {
                   <TableCell>
                     {tenant.balance > 0 ? (
                       <Badge variant="secondary">
-                        {formatBalance(tenant.balance, tenant.balanceCurrency)}
+                        {formatMoney(tenant.balance, tenant.balanceCurrency, locale)}
                       </Badge>
                     ) : (
                       <span className="text-muted-foreground">{t("adminTenants.notAvailable")}</span>
                     )}
                   </TableCell>
                   <TableCell className="text-sm text-muted-foreground">
-                    {formatDate(tenant.subscriptionExpiresAt)}
+                    {formatOptionalDate(tenant.subscriptionExpiresAt)}
                   </TableCell>
                   <TableCell className="text-sm text-muted-foreground">
-                    {formatDate(tenant.createdAt)}
+                    {formatOptionalDate(tenant.createdAt)}
                   </TableCell>
                   <TableCell>
                     <div className="text-xs text-muted-foreground space-y-1">
@@ -404,8 +385,23 @@ export default function AdminTenantsPage(): React.ReactElement {
               )}
             </TableBody>
           </Table>
+          <PaginationControls meta={meta} onPageChange={setPage} />
         </CardContent>
       </Card>
+
+      <ConfirmDialog
+        open={tierChange !== null}
+        title={t("adminTenants.tierConfirmTitle")}
+        description={t("adminTenants.tierConfirmDescription", {
+          tenant: tierChange?.tenant.name ?? "",
+          tier: tierChange?.tier.name ?? "",
+        })}
+        confirmLabel={t("adminTenants.tierConfirmAction")}
+        onConfirm={() =>
+          tierChange && void handleUpdateTier(tierChange.tenant.id, tierChange.tier.slug)
+        }
+        onClose={() => setTierChange(null)}
+      />
 
       <Dialog
         open={quotaDialogOpen}

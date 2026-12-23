@@ -62,4 +62,12 @@ describe('admin tiers', () => {
     expect(billing.deleteTier).toHaveBeenCalledWith(1)
     expect(screen.getByText('Pro')).toBeInTheDocument()
   })
+
+  it('offers a retry instead of an empty list after a network failure', async () => {
+    billing.listTiers.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    render(<AdminTiersPage />)
+    expect(await screen.findByRole('alert')).toHaveTextContent('adminTiers.fetchError')
+    fireEvent.click(screen.getByRole('button', { name: 'common.tryAgain' }))
+    expect(await screen.findByText('Pro')).toBeInTheDocument()
+  })
 })

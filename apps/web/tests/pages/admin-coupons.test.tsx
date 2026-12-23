@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { toast } from 'sonner'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import AdminCouponsPage from '@/app/admin/coupons/page'
 
@@ -63,7 +64,7 @@ describe('admin coupons', () => {
     render(<AdminCouponsPage />)
     fireEvent.click(await screen.findByRole('button', { name: 'adminCoupons.addCoupon' }))
 
-    fireEvent.change(screen.getByLabelText('adminCoupons.fieldCode'), { target: { value: 'today' } })
+    fireEvent.change(screen.getByLabelText('adminCoupons.fieldCode'), { target: { value: 'today1' } })
     fireEvent.change(screen.getByLabelText('adminCoupons.fieldCreditAmount'), { target: { value: '500' } })
     fireEvent.change(screen.getByLabelText('adminCoupons.fieldExpirationDate'), {
       target: { value: '2099-12-31' },
@@ -72,7 +73,7 @@ describe('admin coupons', () => {
 
     await waitFor(() => expect(coupons.create).toHaveBeenCalledTimes(1))
     const payload = coupons.create.mock.calls[0][0]
-    expect(payload).toMatchObject({ code: 'TODAY', expiresAt: '2099-12-31 23:59:59' })
+    expect(payload).toMatchObject({ code: 'TODAY1', expiresAt: '2099-12-31 23:59:59' })
     expect(payload.description).toBeUndefined()
   })
 
@@ -95,4 +96,43 @@ describe('admin coupons', () => {
       )
     }
   )
+
+  it('offers a retry instead of an empty list after a network failure', async () => {
+    coupons.list
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockResolvedValueOnce([coupon('CREDIT5', null)])
+    render(<AdminCouponsPage />)
+    expect(await screen.findByRole('alert')).toHaveTextContent('adminCoupons.fetchError')
+    fireEvent.click(screen.getByRole('button', { name: 'common.tryAgain' }))
+    expect(await screen.findByText('CREDIT5')).toBeInTheDocument()
+  })
+
+  it('says so when a change could not be saved', async () => {
+    coupons.list.mockResolvedValue([coupon('CREDIT5', null)])
+    coupons.update.mockRejectedValue(new TypeError('Failed to fetch'))
+    render(<AdminCouponsPage />)
+    await openEdit('CREDIT5')
+    fireEvent.click(screen.getByRole('button', { name: 'adminCoupons.update' }))
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('adminCoupons.saveError'))
+  })
+
+  it('asks for a longer code before creating a coupon', async () => {
+    coupons.list.mockResolvedValue([])
+    render(<AdminCouponsPage />)
+    fireEvent.click(await screen.findByRole('button', { name: 'adminCoupons.addCoupon' }))
+    fireEvent.change(screen.getByLabelText('adminCoupons.fieldCode'), { target: { value: 'GIFT5' } })
+    fireEvent.click(screen.getByRole('button', { name: 'adminCoupons.create' }))
+
+    expect(toast.error).toHaveBeenCalledWith('adminCoupons.codeTooShort')
+    expect(coupons.create).not.toHaveBeenCalled()
+  })
+
+  it('names the icon buttons and the selects', async () => {
+    coupons.list.mockResolvedValue([coupon('CREDIT5', null)])
+    render(<AdminCouponsPage />)
+    expect(await screen.findByRole('button', { name: 'adminCoupons.editNamed' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'adminCoupons.deleteNamed' })).toBeInTheDocument()
+    await openEdit('CREDIT5')
+    expect(screen.getByRole('combobox', { name: 'adminCoupons.fieldCurrency' })).toBeInTheDocument()
+  })
 })
