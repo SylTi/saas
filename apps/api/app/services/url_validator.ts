@@ -23,32 +23,68 @@
 
 import { URL } from 'node:url'
 import dns from 'node:dns/promises'
-import { isIP } from 'node:net'
+import { BlockList, isIP } from 'node:net'
 import logger from '@adonisjs/core/services/logger'
 
 /**
- * IP ranges that should be blocked to prevent SSRF attacks
+ * IPv4 ranges that should be blocked to prevent SSRF attacks
  */
-const BLOCKED_IP_PATTERNS = [
-  // IPv4 patterns
-  /^127\./, // Loopback (127.0.0.0/8)
-  /^10\./, // Private Class A (10.0.0.0/8)
-  /^172\.(1[6-9]|2\d|3[01])\./, // Private Class B (172.16.0.0/12)
-  /^192\.168\./, // Private Class C (192.168.0.0/16)
-  /^169\.254\./, // Link-local (169.254.0.0/16)
-  /^0\./, // Current network (0.0.0.0/8)
-  /^224\./, // Multicast (224.0.0.0/4)
-  /^240\./, // Reserved (240.0.0.0/4)
-  /^255\./, // Broadcast
-  /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./, // Carrier-grade NAT (100.64.0.0/10)
-
-  // IPv6 patterns
-  /^::1$/i, // IPv6 loopback
-  /^fe80:/i, // IPv6 link-local
-  /^fc00:/i, // IPv6 unique local address
-  /^fd[0-9a-f]{2}:/i, // IPv6 unique local address
-  /^::ffff:(?:10\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.|127\.)/i, // IPv4-mapped IPv6
+const BLOCKED_IPV4_SUBNETS: ReadonlyArray<[network: string, prefix: number]> = [
+  ['0.0.0.0', 8], // Current network
+  ['10.0.0.0', 8], // Private Class A
+  ['100.64.0.0', 10], // Carrier-grade NAT (includes Alibaba metadata 100.100.100.200)
+  ['127.0.0.0', 8], // Loopback
+  ['168.63.129.16', 32], // Azure platform endpoint
+  ['169.254.0.0', 16], // Link-local (includes cloud metadata 169.254.169.254)
+  ['172.16.0.0', 12], // Private Class B
+  ['192.0.0.0', 24], // IETF protocol assignments
+  ['192.0.2.0', 24], // Documentation (TEST-NET-1)
+  ['192.168.0.0', 16], // Private Class C
+  ['198.18.0.0', 15], // Benchmarking
+  ['198.51.100.0', 24], // Documentation (TEST-NET-2)
+  ['203.0.113.0', 24], // Documentation (TEST-NET-3)
+  ['224.0.0.0', 4], // Multicast
+  ['240.0.0.0', 4], // Reserved and broadcast
 ]
+
+/**
+ * IPv6 ranges that should be blocked to prevent SSRF attacks
+ */
+const BLOCKED_IPV6_SUBNETS: ReadonlyArray<[network: string, prefix: number]> = [
+  ['::', 96], // Unspecified, loopback and IPv4-compatible
+  ['::ffff:0:0:0', 96], // IPv4-translated
+  ['64:ff9b:1::', 48], // Local-use NAT64
+  ['100::', 64], // Discard-only
+  ['2001::', 32], // Teredo
+  ['2001:db8::', 32], // Documentation
+  ['2002::', 16], // 6to4
+  ['fc00::', 7], // Unique local
+  ['fe80::', 10], // Link-local
+  ['fec0::', 10], // Site-local (deprecated)
+  ['ff00::', 8], // Multicast
+]
+
+/**
+ * BlockList matches IPv4-mapped IPv6 addresses (::ffff:a.b.c.d) against the IPv4 rules.
+ * NAT64 (64:ff9b::/96) is checked per embedded IPv4 range instead of being blocked
+ * entirely, because DNS64 networks return it for ordinary public hosts.
+ */
+function buildBlockedAddresses(): BlockList {
+  const blockList = new BlockList()
+
+  for (const [network, prefix] of BLOCKED_IPV4_SUBNETS) {
+    blockList.addSubnet(network, prefix, 'ipv4')
+    blockList.addSubnet(`64:ff9b::${network}`, 96 + prefix, 'ipv6')
+  }
+
+  for (const [network, prefix] of BLOCKED_IPV6_SUBNETS) {
+    blockList.addSubnet(network, prefix, 'ipv6')
+  }
+
+  return blockList
+}
+
+const BLOCKED_ADDRESSES = buildBlockedAddresses()
 
 /**
  * Hostnames that should be blocked
@@ -66,10 +102,10 @@ const BLOCKED_HOSTNAMES = [
 ]
 
 /**
- * Check if an IP address matches any blocked pattern
+ * Check if an IP address is in a blocked range
  */
-function isBlockedIp(ip: string): boolean {
-  return BLOCKED_IP_PATTERNS.some((pattern) => pattern.test(ip))
+export function isBlockedIp(ip: string): boolean {
+  return BLOCKED_ADDRESSES.check(ip, isIP(ip) === 6 ? 'ipv6' : 'ipv4')
 }
 
 /**
