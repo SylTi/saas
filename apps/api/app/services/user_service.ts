@@ -76,20 +76,6 @@ export default class UserService {
   }
 
   /**
-   * Delete a user by ID
-   */
-  async deleteUser(userId: number): Promise<boolean> {
-    const user = await User.find(userId)
-
-    if (!user) {
-      return false
-    }
-
-    await user.delete()
-    return true
-  }
-
-  /**
    * Find a user by ID
    */
   async findUserById(userId: number): Promise<User | null> {

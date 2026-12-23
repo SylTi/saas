@@ -22,6 +22,12 @@ import {
 import { AuditContext } from '#services/audit_context'
 import { AUDIT_EVENT_TYPES } from '#constants/audit_events'
 import { tenantQuotaService } from '#services/tenant_quota_service'
+import {
+  userDeletionService,
+  UserDeletionBlockedError,
+  type DeletedTenant,
+} from '#services/user_deletion_service'
+import { hookRegistry } from '@saas/plugins-core'
 
 export default class AdminController {
   /**
@@ -209,7 +215,7 @@ export default class AdminController {
   }
 
   /**
-   * Delete a user
+   * Delete a user and their personal tenants
    */
   async deleteUser(ctx: HttpContext): Promise<void> {
     const { params, auth, response } = ctx
@@ -224,12 +230,28 @@ export default class AdminController {
       })
     }
 
-    const deletedUserId = user.id
+    let deletedTenants: DeletedTenant[]
+    try {
+      deletedTenants = await userDeletionService.deleteUser(user.id)
+    } catch (error) {
+      if (error instanceof UserDeletionBlockedError) {
+        return response.conflict({ error: 'ConflictError', message: error.message })
+      }
+      throw error
+    }
 
-    // Emit audit event before deletion
-    audit.emit(AUDIT_EVENT_TYPES.ADMIN_USER_DELETE, { type: 'user', id: deletedUserId })
+    audit.emit(
+      AUDIT_EVENT_TYPES.ADMIN_USER_DELETE,
+      { type: 'user', id: user.id },
+      { deletedTenantIds: deletedTenants.map((tenant) => tenant.id) }
+    )
 
-    await user.delete()
+    // Emit plugin hook for the personal tenants removed with the user
+    for (const tenant of deletedTenants) {
+      hookRegistry
+        .doAction('team:deleted', { tenantId: tenant.id, tenantName: tenant.name })
+        .catch(() => {})
+    }
 
     response.json({
       message: 'User has been deleted successfully',
