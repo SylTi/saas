@@ -128,4 +128,48 @@ describe('proxy auth verification', () => {
     expect(response.headers.get('location')).toContain('/login?returnTo=%2Fdashboard')
     expect(global.fetch).not.toHaveBeenCalled()
   })
+
+  it('redirects to login when the API answers 401', async () => {
+    vi.mocked(global.fetch).mockResolvedValue(new Response('{}', { status: 401 }))
+
+    const response = await proxy(
+      createRequest('/dashboard', { cookies: [{ name: 'adonis-session', value: 'expired' }] })
+    )
+
+    expect(response.headers.get('location')).toContain('/login?returnTo=%2Fdashboard')
+  })
+
+  it.each([
+    ['rate limiting', () => Promise.resolve(new Response('{}', { status: 429 }))],
+    ['a server error', () => Promise.resolve(new Response('<html></html>', { status: 502 }))],
+    ['a network failure', () => Promise.reject(new Error('ECONNREFUSED'))],
+    ['a malformed answer', () => Promise.resolve(new Response('{"data":{}}', { status: 200 }))],
+  ])('returns 503 without redirecting on %s', async (_name, answer) => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.mocked(global.fetch).mockImplementation(answer)
+
+    const response = await proxy(
+      createRequest('/admin', { cookies: [{ name: 'adonis-session', value: 'session-id' }] })
+    )
+
+    expect(response.status).toBe(503)
+    expect(response.headers.get('retry-after')).toBe('5')
+    expect(response.headers.get('location')).toBeNull()
+  })
+
+  it.each([
+    ['/auth/callback', '?error=access_denied'],
+    ['/p/apps/forms/abc', ''],
+  ])('serves %s to visitors without a session', async (path, search) => {
+    const response = await proxy(createRequest(path, { search }))
+
+    expect(response.status).toBe(200)
+    expect(global.fetch).not.toHaveBeenCalled()
+  })
+
+  it('does not treat other paths starting with p as public', async () => {
+    const response = await proxy(createRequest('/profile'))
+
+    expect(response.headers.get('location')).toContain('/login?returnTo=%2Fprofile')
+  })
 })

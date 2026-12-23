@@ -4,7 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
-    "build": "API_URL=http://localhost:3333 NEXT_PUBLIC_API_URL=http://localhost:3333 next build",
+    "build": "API_URL=${API_URL:-http://localhost:3333} NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL:-http://localhost:3333} next build",
     "start": "next start",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",

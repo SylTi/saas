@@ -3,6 +3,7 @@
   "tasks": {
     "build": {
       "dependsOn": ["^build"],
+      "env": ["API_URL", "NEXT_PUBLIC_API_URL", "TRUST_UNLISTED_API_ORIGINS"],
       "outputs": ["dist/**", ".next/**", "build/**", "*.js", "*.d.ts", "!*.config.js"],
       "cache": true
     },
