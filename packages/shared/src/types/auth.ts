@@ -47,8 +47,6 @@ export interface ChangePasswordRequestDTO {
 // MFA Enable
 export interface MfaEnableRequestDTO {
   code: string
-  secret: string
-  backupCodes: string[]
 }
 
 // MFA Verify

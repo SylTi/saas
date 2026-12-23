@@ -7,7 +7,7 @@ export interface UserInfoPayload {
   role: string;
 }
 
-const secret = process.env.USER_COOKIE_SECRET ?? process.env.APP_KEY
+const secret = process.env.USER_COOKIE_SECRET || process.env.APP_KEY
 const encodedKey = secret ? new TextEncoder().encode(secret) : null
 
 /**

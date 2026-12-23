@@ -103,6 +103,25 @@ describe('security page two-factor status', () => {
     expect(await screen.findByText(DISABLED_MESSAGE)).toBeInTheDocument()
   })
 
+  it('sends only the code to enable MFA', async () => {
+    mfaApi.status.mockResolvedValue({ mfaEnabled: false, backupCodesRemaining: 0 })
+    mfaApi.setup.mockResolvedValue({
+      secret: 'SAMPLESECRET',
+      qrCode: 'data:image/png;base64,AAAA',
+      backupCodes: ['ACDEF-GHJKM'],
+    })
+    mfaApi.enable.mockResolvedValue(undefined)
+
+    render(<SecurityPage />)
+    fireEvent.click(await screen.findByRole('button', SETUP_BUTTON))
+    fireEvent.change(await screen.findByLabelText('security.step3Label'), {
+      target: { value: '123456' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'security.enable2fa' }))
+
+    await waitFor(() => expect(mfaApi.enable).toHaveBeenCalledWith({ code: '123456' }))
+  })
+
   it('still requires a 6-digit code to enable MFA', async () => {
     mfaApi.status.mockResolvedValue({ mfaEnabled: false, backupCodesRemaining: 0 })
     mfaApi.setup.mockResolvedValue({

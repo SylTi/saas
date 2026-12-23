@@ -10,6 +10,7 @@ import type {
   RegisterResponseDTO,
   MfaSetupDTO,
   MfaStatusDTO,
+  MfaEnableRequestDTO,
   LoginHistoryDTO,
   OAuthAccountDTO,
 } from "@saas/shared";
@@ -114,7 +115,7 @@ export const authApi = {
    * Verify email
    */
   async verifyEmail(token: string): Promise<void> {
-    await api.get(`/api/v1/auth/verify-email/${token}`);
+    await api.get(`/api/v1/auth/verify-email/${encodeURIComponent(token)}`);
   },
 
   /**
@@ -148,12 +149,15 @@ export const mfaApi = {
   /**
    * Enable MFA
    */
-  async enable(data: {
-    code: string;
-    secret: string;
-    backupCodes: string[];
-  }): Promise<void> {
+  async enable(data: MfaEnableRequestDTO): Promise<void> {
     await api.post("/api/v1/auth/mfa/enable", data);
+  },
+
+  /**
+   * Finish a provider sign-in that is waiting for the second factor
+   */
+  async challenge(code: string): Promise<void> {
+    await api.post("/api/v1/auth/mfa/challenge", { code });
   },
 
   /**

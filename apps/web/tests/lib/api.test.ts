@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { api, ApiError, billingApi, setTenantId } from '@/lib/api'
+import { api, ApiError, billingApi, invitationsApi, setTenantId } from '@/lib/api'
 
 const mockFetch = vi.fn()
 const originalFetch = globalThis.fetch
@@ -123,5 +123,26 @@ describe('api client essentials', () => {
       'http://localhost:3333/api/v1/users/1',
       expect.objectContaining({ method: 'DELETE' })
     )
+  })
+
+  it('keeps the status code when an error response is not JSON', async () => {
+    mockFetch.mockResolvedValue(new Response('<html>Bad Gateway</html>', { status: 502 }))
+
+    await expect(api.get('/api/v1/auth/me')).rejects.toMatchObject({
+      name: 'ApiError',
+      statusCode: 502,
+      message: 'An error occurred',
+    })
+  })
+
+  it('encodes invitation tokens in every invitation path', async () => {
+    mockFetch.mockImplementation(async () => new Response('{"data":{}}', { status: 200 }))
+
+    await invitationsApi.getByToken('../x?y')
+    await invitationsApi.accept('../x?y')
+    await invitationsApi.decline('../x?y')
+
+    const base = 'http://localhost:3333/api/v1/invitations/..%2Fx%3Fy'
+    expect(mockFetch.mock.calls.map(([url]) => url)).toEqual([base, `${base}/accept`, `${base}/decline`])
   })
 })

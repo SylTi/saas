@@ -62,6 +62,8 @@ export const SKELETON_TRANSLATIONS: PluginTranslations = {
     'notifications.daysAgo': '{count}d ago',
     'admin.shell.title': 'Admin Panel',
     'admin.shell.subtitle': 'Manage your application',
+    'auth.session.unavailable':
+      'We could not reach the server to verify your session. You are still signed in; retrying...',
     'auth.login.pageTitle': 'Sign In | SaaS',
     'auth.login.title': 'Sign in to your account',
     'auth.login.createAccountPrefix': 'Or',
@@ -823,6 +825,8 @@ export const SKELETON_TRANSLATIONS: PluginTranslations = {
     'user.logout': 'Déconnexion',
     'common.loading': 'Chargement...',
     'common.unexpectedError': "Une erreur inattendue s'est produite",
+    'auth.session.unavailable':
+      'Impossible de joindre le serveur pour vérifier votre session. Vous êtes toujours connecté ; nouvelle tentative...',
     'settings.loadError': 'Impossible de charger les paramètres',
     'settings.accountUnlinked': 'Compte {provider} dissocié',
     'settings.unlinkError': 'Impossible de dissocier le compte',

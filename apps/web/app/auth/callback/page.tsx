@@ -14,10 +14,11 @@ function OAuthCallbackContent(): React.ReactElement {
   const router = useRouter()
   const searchParams = useSearchParams()
   const { refreshUser } = useAuth()
-  const [refreshError, setRefreshError] = useState<string | null>(null)
+  const [hasRefreshFailed, setHasRefreshFailed] = useState(false)
 
   const success = searchParams.get('success')
-  const error = searchParams.get('error')
+  // The query string can be written by anyone, so the error itself is never displayed
+  const hasError = searchParams.has('error')
   const isNewUser = searchParams.get('isNewUser') === 'true'
   const callbackUrl = searchParams.get('callbackUrl')
 
@@ -28,22 +29,28 @@ function OAuthCallbackContent(): React.ReactElement {
     if (success === 'true') {
       // Refresh user data and redirect to callback URL
       refreshUser()
-        .then(() => {
+        .then((user) => {
+          if (!user) {
+            setHasRefreshFailed(true)
+            return
+          }
           router.push(redirectUrl)
         })
         .catch((err) => {
           console.error('[OAuthCallback] Failed to refresh user:', err)
-          setRefreshError(t('auth.oauth.refreshError'))
+          setHasRefreshFailed(true)
         })
     }
-  }, [success, redirectUrl, router, refreshUser, t])
+  }, [success, redirectUrl, router, refreshUser])
 
   // Show error from URL params, refresh failure, or invalid callback status
-  const invalidCallback = success !== 'true' && !error
+  const invalidCallback = success !== 'true' && !hasError
   const displayError =
-    error ||
-    refreshError ||
-    (invalidCallback ? t('auth.oauth.invalidCallback') : null)
+    hasError || hasRefreshFailed
+      ? t('auth.oauth.refreshError')
+      : invalidCallback
+        ? t('auth.oauth.invalidCallback')
+        : null
   if (displayError) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-gray-50 py-12 px-4">

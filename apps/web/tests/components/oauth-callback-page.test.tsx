@@ -1,4 +1,4 @@
-import { render, waitFor } from '@testing-library/react'
+import { render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import OAuthCallbackPage from '@/app/auth/callback/page'
 
@@ -39,5 +39,25 @@ describe('OAuth callback redirect', () => {
 
     await waitFor(() => expect(router.push).toHaveBeenCalledWith(destination))
     expect(router.push).toHaveBeenCalledTimes(1)
+  })
+
+  it('reports a failure without showing text from the URL', () => {
+    navigation.query = new URLSearchParams('error=injected-text')
+
+    render(<OAuthCallbackPage />)
+
+    expect(screen.getByText('auth.oauth.refreshError')).toBeInTheDocument()
+    expect(screen.queryByText(/injected/)).not.toBeInTheDocument()
+    expect(refreshUser).not.toHaveBeenCalled()
+  })
+
+  it('reports a session that could not be loaded instead of redirecting', async () => {
+    navigation.query = new URLSearchParams('success=true')
+    refreshUser.mockResolvedValue(null)
+
+    render(<OAuthCallbackPage />)
+
+    expect(await screen.findByText('auth.oauth.refreshError')).toBeInTheDocument()
+    expect(router.push).not.toHaveBeenCalled()
   })
 })

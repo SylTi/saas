@@ -105,11 +105,7 @@ export default function SecurityPage(): React.ReactElement {
 
     try {
       setError(null)
-      await mfaApi.enable({
-        code: data.code,
-        secret: setupData.secret,
-        backupCodes: setupData.backupCodes,
-      })
+      await mfaApi.enable({ code: data.code })
       await refreshUser()
       setMfaStatus({ mfaEnabled: true, backupCodesRemaining: setupData.backupCodes.length })
       setShowSetup(false)

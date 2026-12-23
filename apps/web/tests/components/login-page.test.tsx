@@ -1,8 +1,10 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import LoginPage from '@/app/(auth)/login/page'
+import { ApiError } from '@/lib/api'
 
-const { auth, router, query } = vi.hoisted(() => ({
+const { auth, router, query, apiPost } = vi.hoisted(() => ({
+  apiPost: vi.fn(),
   auth: {
     login: vi.fn(),
     refreshUser: vi.fn(),
@@ -27,8 +29,14 @@ vi.mock('@/contexts/i18n-context', () => {
   return { useI18n: () => ({ t }) }
 })
 
-vi.mock('@/lib/auth', () => ({
+vi.mock('@/lib/auth', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/auth')>()),
   oauthApi: { getRedirectUrl: vi.fn() },
+}))
+
+vi.mock('@/lib/api', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/api')>()),
+  api: { post: apiPost },
 }))
 
 function submit(): void {
@@ -49,6 +57,10 @@ describe('login page', () => {
   beforeEach(() => {
     query.delete('callbackUrl')
     query.delete('returnTo')
+    query.delete('error')
+    query.delete('error_description')
+    query.delete('mfaRequired')
+    apiPost.mockReset()
     auth.isAuthenticated = false
     auth.login.mockReset()
     auth.refreshUser.mockReset().mockResolvedValue({ id: 1 })
@@ -119,5 +131,46 @@ describe('login page', () => {
     submitCredentials()
 
     await waitFor(() => expect(router.replace).toHaveBeenCalledWith('/tenant/invite?token=abc'))
+  })
+
+  it('reports a failed provider sign-in without showing text from the URL', () => {
+    query.set('error', 'injected-code')
+    query.set('error_description', 'injected-description')
+
+    render(<LoginPage />)
+
+    expect(screen.getByText('auth.oauth.refreshError')).toBeInTheDocument()
+    expect(screen.queryByText(/injected/)).not.toBeInTheDocument()
+  })
+
+  it('completes a provider sign-in with the second factor only', async () => {
+    query.set('mfaRequired', 'true')
+    query.set('callbackUrl', '/apps/notes')
+    apiPost.mockResolvedValueOnce({})
+
+    render(<LoginPage />)
+    expect(screen.queryByLabelText('auth.login.passwordLabel')).not.toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('auth.login.mfaLabel'), {
+      target: { value: '123456' },
+    })
+    submit()
+
+    await waitFor(() => expect(router.replace).toHaveBeenCalledWith('/apps/notes'))
+    expect(apiPost).toHaveBeenCalledWith('/api/v1/auth/mfa/challenge', { code: '123456' })
+    expect(auth.login).not.toHaveBeenCalled()
+  })
+
+  it('stays on the second factor step when the code is refused', async () => {
+    query.set('mfaRequired', 'true')
+    apiPost.mockRejectedValueOnce(new ApiError(401, 'InvalidMfaCode', 'Invalid MFA code'))
+
+    render(<LoginPage />)
+    fireEvent.change(screen.getByLabelText('auth.login.mfaLabel'), {
+      target: { value: '123456' },
+    })
+    submit()
+
+    expect(await screen.findByText('Invalid MFA code')).toBeInTheDocument()
+    expect(router.replace).not.toHaveBeenCalled()
   })
 })

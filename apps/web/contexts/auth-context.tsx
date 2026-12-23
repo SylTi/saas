@@ -3,12 +3,18 @@
 import { createContext, useContext, useEffect, useState, useCallback, useMemo, type ReactNode } from 'react'
 import type { UserDTO } from '@saas/shared'
 import { authApi } from '@/lib/auth'
-import { setTenantId } from '@/lib/api'
+import { ApiError, setTenantId } from '@/lib/api'
+
+const SYNC_INTERVAL_MS = 60_000
+const RETRY_INTERVAL_MS = 10_000
 
 interface AuthContextType {
   user: UserDTO | null
+  /** True until the session state is known, including while the API cannot answer for a signed-in browser */
   isLoading: boolean
   isAuthenticated: boolean
+  /** Why the last session check got no answer. The session itself is kept. */
+  sessionError: Error | null
   hasUserInfoCookie: boolean
   userRole: UserDTO['role'] | null
   login: (email: string, password: string, mfaCode?: string) => Promise<{ requiresMfa?: boolean }>
@@ -28,21 +34,14 @@ export function AuthProvider({
   initialUserRole?: UserDTO['role'] | null
 }): React.ReactElement {
   const [user, setUser] = useState<UserDTO | null>(null)
-  const [isLoading, setIsLoading] = useState(true)
+  const [isInitializing, setIsInitializing] = useState(true)
+  const [sessionError, setSessionError] = useState<Error | null>(null)
   const [hasUserInfoCookie, setHasUserInfoCookie] = useState(initialHasUserInfoCookie)
   const [userRole, setUserRole] = useState<UserDTO['role'] | null>(initialUserRole)
 
-  const clearUserInfoCookie = useCallback((): void => {
-    if (typeof document === 'undefined') {
-      return
-    }
-    document.cookie = 'user-info=; Max-Age=0; path=/'
-    setHasUserInfoCookie(false)
-    setUserRole(null)
-  }, [])
-
   const applyUser = useCallback((userData: UserDTO): void => {
     setUser(userData)
+    setSessionError(null)
     setHasUserInfoCookie(true)
     setUserRole(userData.role)
 
@@ -56,9 +55,11 @@ export function AuthProvider({
 
   const clearAuthState = useCallback((): void => {
     setUser(null)
-    clearUserInfoCookie()
+    setSessionError(null)
+    setHasUserInfoCookie(false)
+    setUserRole(null)
     setTenantId(null)
-  }, [clearUserInfoCookie])
+  }, [])
 
   const refreshUser = useCallback(async () => {
     try {
@@ -69,8 +70,9 @@ export function AuthProvider({
       }
       clearAuthState()
       return null
-    } catch {
-      clearAuthState()
+    } catch (error) {
+      // authApi.me() returns null for a 401. Anything thrown is a failure to get an answer.
+      setSessionError(error instanceof Error ? error : new Error(String(error)))
       return null
     }
   }, [applyUser, clearAuthState])
@@ -80,7 +82,7 @@ export function AuthProvider({
       try {
         await refreshUser()
       } finally {
-        setIsLoading(false)
+        setIsInitializing(false)
       }
     }
 
@@ -115,44 +117,39 @@ export function AuthProvider({
   )
 
   const logout = useCallback(async () => {
-    await authApi.logout()
+    try {
+      await authApi.logout()
+    } catch (error) {
+      // 401: the session has already expired, so there is nothing left to end on the server
+      if (!(error instanceof ApiError && error.statusCode === 401)) {
+        throw error
+      }
+    }
     clearAuthState()
   }, [clearAuthState])
 
+  const hasSessionError = sessionError !== null
+  const isLoading = isInitializing || (!user && hasUserInfoCookie && hasSessionError)
+
   useEffect(() => {
-    if (isLoading || !user) {
+    if (isInitializing || (!user && !hasSessionError)) {
       return
     }
 
-    const syncUser = (): void => {
-      void refreshUser()
-    }
-
-    const handleFocus = (): void => {
-      syncUser()
-    }
-
-    const handleVisibilityChange = (): void => {
+    const syncWhenVisible = (): void => {
       if (document.visibilityState === 'visible') {
-        syncUser()
+        void refreshUser()
       }
     }
 
-    const intervalId = window.setInterval(() => {
-      if (document.visibilityState === 'visible') {
-        syncUser()
-      }
-    }, 60_000)
-
-    window.addEventListener('focus', handleFocus)
-    document.addEventListener('visibilitychange', handleVisibilityChange)
+    const intervalId = window.setInterval(syncWhenVisible, user ? SYNC_INTERVAL_MS : RETRY_INTERVAL_MS)
+    document.addEventListener('visibilitychange', syncWhenVisible)
 
     return () => {
       window.clearInterval(intervalId)
-      window.removeEventListener('focus', handleFocus)
-      document.removeEventListener('visibilitychange', handleVisibilityChange)
+      document.removeEventListener('visibilitychange', syncWhenVisible)
     }
-  }, [isLoading, refreshUser, user, user?.id, user?.currentTenantId])
+  }, [isInitializing, hasSessionError, refreshUser, user])
 
   // Memoize context value to prevent unnecessary re-renders of consumers
   // Without this, every AuthProvider render creates a new value object,
@@ -162,13 +159,14 @@ export function AuthProvider({
       user,
       isLoading,
       isAuthenticated: !!user,
+      sessionError,
       hasUserInfoCookie,
       userRole,
       login,
       logout,
       refreshUser,
     }),
-    [user, isLoading, hasUserInfoCookie, userRole, login, logout, refreshUser]
+    [user, isLoading, sessionError, hasUserInfoCookie, userRole, login, logout, refreshUser]
   )
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>

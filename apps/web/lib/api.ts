@@ -113,18 +113,18 @@ async function handleResponse<T>(response: Response): Promise<ApiResponse<T>> {
     return {} as ApiResponse<T>
   }
 
-  const data = await response.json()
-
   if (!response.ok) {
+    // A reverse proxy can answer with HTML, so the body may not be JSON
+    const data = await response.json().catch(() => null)
     throw new ApiError(
       response.status,
-      data.error || "UnknownError",
-      data.message || "An error occurred",
-      data.errors,
+      data?.error || "UnknownError",
+      data?.message || "An error occurred",
+      data?.errors,
     )
   }
 
-  return data
+  return response.json()
 }
 
 export const api = {
@@ -297,16 +297,6 @@ export const tenantsApi = {
   },
 
   /**
-   * Add a member to a tenant
-   */
-  async addMember(
-    tenantId: number,
-    data: { email: string; role?: TenantRole },
-  ): Promise<void> {
-    await api.post(`/api/v1/tenants/${tenantId}/members`, data)
-  },
-
-  /**
    * Update a member role
    */
   async updateMemberRole(
@@ -388,36 +378,6 @@ export const tenantsApi = {
     return response.data
   },
 
-  /**
-   * Update tenant quota overrides
-   */
-  async updateQuotas(
-    tenantId: number,
-    data: {
-      maxMembers?: number | null;
-      maxPendingInvitations?: number | null;
-      maxAuthTokensPerTenant?: number | null;
-      maxAuthTokensPerUser?: number | null;
-    },
-  ): Promise<{
-    tenantId: number;
-    maxMembers: number | null;
-    quotaOverrides: TenantQuotaOverridesDTO;
-    quotas: TenantQuotaSnapshotDTO;
-  }> {
-    const response = await api.put<{
-      tenantId: number;
-      maxMembers: number | null;
-      quotaOverrides: TenantQuotaOverridesDTO;
-      quotas: TenantQuotaSnapshotDTO;
-    }>(`/api/v1/tenants/${tenantId}/quotas`, data)
-
-    if (!response.data) {
-      throw new Error("Failed to update tenant quotas")
-    }
-
-    return response.data
-  },
 }
 
 /**
@@ -429,7 +389,7 @@ export const invitationsApi = {
    */
   async getByToken(token: string): Promise<InvitationDetailsDTO> {
     const response = await api.get<InvitationDetailsDTO>(
-      `/api/v1/invitations/${token}`,
+      `/api/v1/invitations/${encodeURIComponent(token)}`,
     )
     if (!response.data) {
       throw new Error("Failed to get invitation")
@@ -442,7 +402,7 @@ export const invitationsApi = {
    */
   async accept(token: string): Promise<AcceptInvitationResponseDTO> {
     const response = await api.post<AcceptInvitationResponseDTO>(
-      `/api/v1/invitations/${token}/accept`,
+      `/api/v1/invitations/${encodeURIComponent(token)}/accept`,
     )
     if (!response.data) {
       throw new Error("Failed to accept invitation")
@@ -454,7 +414,7 @@ export const invitationsApi = {
    * Decline an invitation
    */
   async decline(token: string): Promise<void> {
-    await api.post(`/api/v1/invitations/${token}/decline`)
+    await api.post(`/api/v1/invitations/${encodeURIComponent(token)}/decline`)
   },
 }
 

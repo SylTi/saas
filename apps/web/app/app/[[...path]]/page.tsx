@@ -5,10 +5,10 @@
  * Main-app plugin pages use /app paths.
  */
 
-import { notFound, redirect } from 'next/navigation'
+import { notFound } from 'next/navigation'
 import { Suspense } from 'react'
 import { getMainAppPluginId, loadClientPluginManifest, hasClientEntrypoint, clientPluginLoaders } from '@saas/config/plugins/client'
-import { verifyUserFromApi } from '@/lib/server/auth'
+import { requireSessionUser } from '@/lib/server/require-session'
 import { getServerI18n } from '@/lib/i18n/server'
 
 interface MainAppDispatcherPageProps {
@@ -37,10 +37,7 @@ export default async function MainAppDispatcherPage({
 
   const { path = [] } = await params
   const callbackPath = path.length > 0 ? `/app/${path.join('/')}` : '/app'
-  const currentUser = await verifyUserFromApi()
-  if (!currentUser) {
-    redirect(`/login?callbackUrl=${encodeURIComponent(callbackPath)}`)
-  }
+  const currentUser = await requireSessionUser(callbackPath)
 
   const workspaceKey = `${currentUser.id}:${currentUser.currentTenantId ?? 'none'}`
   const pluginId = getMainAppPluginId()
