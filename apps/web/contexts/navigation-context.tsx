@@ -11,9 +11,10 @@ import {
 } from 'react'
 import type { NavContext } from '@saas/plugins-core'
 import type { NavModelWithIcons, NavSectionWithIcons } from '@/lib/nav/types'
-import { createMinimalNavModel, toNavModelWithIcons } from '@/lib/nav/build-nav-model'
+import { createMinimalNavModel, toNavModelWithIcons, translateNavModel } from '@/lib/nav/build-nav-model'
 import { buildNavigationServerSide, type SerializableNavContext } from '@/lib/nav/actions'
 import { useAuth } from './auth-context'
+import { useLocale } from './i18n-context'
 
 /**
  * Navigation context value.
@@ -77,7 +78,8 @@ export function NavigationProvider({
   onClickHandlers,
 }: NavigationProviderProps): React.ReactElement {
   const { user, logout } = useAuth()
-  const [nav, setNav] = useState<NavModelWithIcons>({ main: [], admin: [], userMenu: [] })
+  const { locale, catalogRevision } = useLocale()
+  const [untranslatedNav, setNav] = useState<NavModelWithIcons>({ main: [], admin: [], userMenu: [] })
   const [isLoading, setIsLoading] = useState(true)
   const [error, setError] = useState<string | undefined>()
   // Boot-fatal errors are stored here and thrown during render
@@ -185,6 +187,14 @@ export function NavigationProvider({
   if (fatalError) {
     throw fatalError
   }
+
+  // Labels are resolved at render time so that a locale change or a plugin catalog
+  // registered after the nav was fetched updates them without another request
+  const nav = useMemo(
+    () => translateNavModel(untranslatedNav, locale),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- catalogRevision: the catalogs live outside React
+    [untranslatedNav, locale, catalogRevision]
+  )
 
   // Memoize context value to prevent unnecessary re-renders of consumers
   const value = useMemo<NavigationContextType>(

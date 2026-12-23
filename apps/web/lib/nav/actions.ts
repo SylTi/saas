@@ -41,6 +41,7 @@ import { loadMainAppDesign } from '@saas/config/main-app'
 import { createDefaultNavModel } from './build-nav-model'
 import { verifyUserFromApi, buildNavContextFromUser } from '@/lib/server/auth'
 import { cookies } from 'next/headers'
+import { getApiBaseUrl } from '@/lib/server/api-base-url'
 import { buildAuthCookieHeader } from '@/lib/server/auth-cookies'
 
 /**
@@ -116,84 +117,6 @@ async function ensureDesignRegistered(): Promise<void> {
       designRegistry.register(design)
     }
   }
-}
-
-/**
- * Trusted API origins for cookie forwarding.
- * SECURITY: Cookies will only be sent to these exact origins unless
- * TRUST_UNLISTED_API_ORIGINS=true is explicitly set.
- */
-const TRUSTED_API_ORIGINS = new Set([
-  'http://localhost:3333',
-  'http://127.0.0.1:3333',
-  // Add production origins here
-])
-
-/**
- * Check if a URL is a trusted API origin.
- */
-function isTrustedOrigin(url: string): boolean {
-  try {
-    const parsed = new URL(url)
-    const origin = `${parsed.protocol}//${parsed.host}`
-    return TRUSTED_API_ORIGINS.has(origin)
-  } catch {
-    return false
-  }
-}
-
-/**
- * Validate URL format.
- * @throws Error if URL is malformed
- */
-function validateUrlFormat(url: string, source: string): void {
-  try {
-    new URL(url)
-  } catch {
-    throw new Error(`${source} is not a valid URL: ${url}`)
-  }
-}
-
-/**
- * Get the API base URL for server-side requests.
- *
- * SECURITY:
- * - Production REQUIRES explicit API_URL env var
- * - URL format is validated to prevent malformed URLs
- * - URL must be in TRUSTED_API_ORIGINS, or TRUST_UNLISTED_API_ORIGINS=true
- */
-function getApiBaseUrl(): string {
-  const isProduction = process.env.NODE_ENV === 'production'
-
-  if (isProduction) {
-    const apiUrl = process.env.API_URL
-    if (!apiUrl) {
-      throw new Error('API_URL environment variable is required in production')
-    }
-
-    // Validate URL format
-    validateUrlFormat(apiUrl, 'API_URL')
-
-    // Strict origin enforcement in production
-    if (!isTrustedOrigin(apiUrl)) {
-      const trustUnlisted = process.env.TRUST_UNLISTED_API_ORIGINS === 'true'
-      if (!trustUnlisted) {
-        console.error(
-          `[nav] FATAL: API_URL "${apiUrl}" is not in TRUSTED_API_ORIGINS. ` +
-            'Add this origin to TRUSTED_API_ORIGINS or set TRUST_UNLISTED_API_ORIGINS=true.'
-        )
-        throw new Error('API_URL origin is not trusted')
-      }
-      console.warn(`[nav] API_URL "${apiUrl}" is not in TRUSTED_API_ORIGINS but allowed via override`)
-    }
-
-    return apiUrl
-  }
-
-  // Development: prefer API_URL, fall back to localhost
-  const url = process.env.API_URL ?? process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:3333'
-  validateUrlFormat(url, 'API URL')
-  return url
 }
 
 /**

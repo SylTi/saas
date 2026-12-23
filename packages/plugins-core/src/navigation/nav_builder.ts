@@ -452,9 +452,11 @@ function cloneSections(sections: NavSection[]): NavSection[] {
   return sections.map((section) => ({
     ...section,
     requires: section.requires && { ...section.requires },
+    labelKey: section.labelKey && { ...section.labelKey },
     items: section.items.map((item) => ({
       ...item,
       requires: item.requires && { ...item.requires },
+      labelKey: item.labelKey && { ...item.labelKey },
     })),
   }))
 }

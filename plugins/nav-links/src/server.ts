@@ -13,15 +13,7 @@ import { navLinksText } from './translations.js'
  * Default configuration.
  */
 const defaultConfig: NavLinksConfig = {
-  links: [
-    {
-      id: 'custom-docs',
-      label: navLinksText('defaults.documentation'),
-      href: '/docs',
-      icon: 'book',
-      order: 100,
-    },
-  ],
+  links: [],
   position: 'end',
 }
 
@@ -51,6 +43,7 @@ function toNavItem(link: NavLinksConfig['links'][0]): CoreNavItem {
     href: link.href,
     icon: link.icon,
     order: link.order,
+    external: link.external,
   }
 }
 
@@ -87,6 +80,7 @@ export function navItemsFilter(
     mainSection = {
       id: 'core.main',
       label: navLinksText('nav.mainSection'),
+      labelKey: { namespace: 'nav-links', key: 'nav.mainSection' },
       order: 100,
       items: [],
     }

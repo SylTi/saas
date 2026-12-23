@@ -1,7 +1,6 @@
 import { translatePlugin, type PluginTranslations } from '@saas/plugins-core'
 
 const NAV_LINKS_EN_CATALOG = {
-  'defaults.documentation': 'Documentation',
   'nav.mainSection': 'Main',
 } as const
 
@@ -10,7 +9,6 @@ type NavLinksTranslationKey = keyof typeof NAV_LINKS_EN_CATALOG
 export const translations: PluginTranslations = {
   en: NAV_LINKS_EN_CATALOG,
   fr: {
-    'defaults.documentation': 'Documentation',
     'nav.mainSection': 'Principal',
   },
 }
