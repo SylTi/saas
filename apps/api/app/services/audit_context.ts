@@ -144,13 +144,7 @@ export class AuditContext {
       return auditEventEmitter.createUserActor(userId, this.requestContext)
     }
 
-    // Anonymous actor for unauthenticated requests
-    return {
-      type: 'user',
-      id: null,
-      ip: this.requestContext.ip ?? null,
-      userAgent: this.requestContext.userAgent ?? null,
-    }
+    return auditEventEmitter.createAnonymousActor(this.requestContext)
   }
 
   /**

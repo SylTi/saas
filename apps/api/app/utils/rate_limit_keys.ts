@@ -1,24 +1,9 @@
 import { createHash } from 'node:crypto'
-import { isIP } from 'node:net'
 import type { HttpContext } from '@adonisjs/core/http'
+import { clientNetwork } from '#utils/client_network'
 import { canonicalizeEmail } from '#utils/email'
 import { loginValidator } from '#validators/auth'
 import { getPendingMfa } from '#utils/pending_mfa'
-
-/**
- * Expand an IPv6 address into its 8 groups, in canonical lowercase hex.
- */
-function expandIpv6(address: string): string[] {
-  // The URL parser gives the canonical compressed form, embedded IPv4 included
-  const canonical = new URL(`http://[${address}]`).hostname.slice(1, -1)
-  const [head, tail] = canonical.split('::').map((part) => (part === '' ? [] : part.split(':')))
-
-  if (tail === undefined) {
-    return head
-  }
-  const zeros = Array.from({ length: 8 - head.length - tail.length }, () => '0')
-  return [...head, ...zeros, ...tail]
-}
 
 /**
  * Rate limit key for a client address.
@@ -27,25 +12,11 @@ function expandIpv6(address: string): string[] {
  * address. An IPv4-mapped address counts as its IPv4 address.
  */
 export function clientIpKey(ip: string | undefined): string {
-  const address = ip?.split('%')[0] ?? ''
-  const version = isIP(address)
-
-  if (version === 0) {
+  const network = clientNetwork(ip)
+  if (network === null) {
     return 'unknown'
   }
-  if (version === 4) {
-    return address
-  }
-
-  const groups = expandIpv6(address)
-  if (groups.slice(0, 6).join(':') === '0:0:0:0:0:ffff') {
-    return groups
-      .slice(6)
-      .map((group) => Number.parseInt(group, 16))
-      .flatMap((value) => [value >> 8, value & 0xff])
-      .join('.')
-  }
-  return `${groups.slice(0, 4).join(':')}::/64`
+  return network.includes(':') ? `${network}/64` : network
 }
 
 /**
