@@ -12,8 +12,15 @@ import { paymentWebhooks } from '#constants/payment_webhooks'
 import { middleware } from '#start/kernel'
 import {
   loginThrottle,
+  loginAccountThrottle,
+  mfaChallengeThrottle,
   registerThrottle,
   forgotPasswordThrottle,
+  resetPasswordThrottle,
+  sensitiveThrottle,
+  resendVerificationThrottle,
+  billingCodeThrottle,
+  checkoutCodeThrottle,
   adminThrottle,
   apiThrottle,
 } from '#start/limiter'
@@ -51,14 +58,16 @@ router
     router
       .group(() => {
         router.post('/register', [AuthController, 'register']).use(registerThrottle)
-        router.post('/login', [AuthController, 'login']).use(loginThrottle)
+        // Per IP first: requests it rejects must not count against the account
+        router.post('/login', [AuthController, 'login']).use([loginThrottle, loginAccountThrottle])
+        router
+          .post('/mfa/challenge', [AuthController, 'mfaChallenge'])
+          .use([loginThrottle, mfaChallengeThrottle])
         router
           .post('/forgot-password', [AuthController, 'forgotPassword'])
           .use(forgotPasswordThrottle)
-        router
-          .post('/reset-password', [AuthController, 'resetPassword'])
-          .use(forgotPasswordThrottle)
-        router.get('/verify-email/:token', [AuthController, 'verifyEmail'])
+        router.post('/reset-password', [AuthController, 'resetPassword']).use(resetPasswordThrottle)
+        router.get('/verify-email/:token', [AuthController, 'verifyEmail']).use(apiThrottle)
       })
       .prefix('/auth')
 
@@ -66,10 +75,13 @@ router
     router
       .group(() => {
         router.post('/logout', [AuthController, 'logout'])
+        router.post('/logout-all', [AuthController, 'logoutAll'])
         router.get('/me', [AuthController, 'me'])
         router.put('/profile', [AuthController, 'updateProfile'])
-        router.put('/password', [AuthController, 'changePassword'])
-        router.post('/resend-verification', [AuthController, 'resendVerification'])
+        router.put('/password', [AuthController, 'changePassword']).use(sensitiveThrottle)
+        router
+          .post('/resend-verification', [AuthController, 'resendVerification'])
+          .use(resendVerificationThrottle)
         router.get('/login-history', [AuthController, 'loginHistory'])
       })
       .prefix('/auth')
@@ -80,9 +92,11 @@ router
       .group(() => {
         router.post('/setup', [MfaController, 'setup'])
         router.post('/enable', [MfaController, 'enable'])
-        router.post('/disable', [MfaController, 'disable'])
+        router.post('/disable', [MfaController, 'disable']).use(sensitiveThrottle)
         router.get('/status', [MfaController, 'status'])
-        router.post('/regenerate-backup-codes', [MfaController, 'regenerateBackupCodes'])
+        router
+          .post('/regenerate-backup-codes', [MfaController, 'regenerateBackupCodes'])
+          .use(sensitiveThrottle)
       })
       .prefix('/auth/mfa')
       .use([middleware.auth(), middleware.authContext(), apiThrottle])
@@ -94,6 +108,7 @@ router
         router.get('/:provider/callback', [OAuthController, 'callback'])
       })
       .prefix('/auth/oauth')
+      .use(apiThrottle)
 
     // OAuth - Protected routes (linking/unlinking)
     router
@@ -190,7 +205,7 @@ router
       .group(() => {
         router.get('/', [AuthTokensController, 'index'])
         router.post('/', [AuthTokensController, 'store'])
-        router.delete('/:id', [AuthTokensController, 'destroy'])
+        router.delete('/:id', [AuthTokensController, 'destroy']).where('id', router.matchers.uuid())
       })
       .prefix('/auth-tokens')
       .use([middleware.auth(), middleware.tenant(), apiThrottle])
@@ -238,11 +253,14 @@ router
         router.get('/:id/invitations', [TenantsController, 'listInvitations'])
         router.delete('/:id/invitations/:invitationId', [TenantsController, 'cancelInvitation'])
       })
+      .where('id', router.matchers.number())
+      .where('userId', router.matchers.number())
+      .where('invitationId', router.matchers.number())
       .prefix('/tenants')
       .use([middleware.auth(), middleware.authContext(), apiThrottle])
 
     // Invitations - Public route (get invitation details by token)
-    router.get('/invitations/:token', [TenantsController, 'getInvitationByToken'])
+    router.get('/invitations/:token', [TenantsController, 'getInvitationByToken']).use(apiThrottle)
 
     // Invitations - Protected routes (accept/decline)
     router
@@ -254,7 +272,7 @@ router
       .use([middleware.auth(), middleware.authContext(), apiThrottle])
 
     // Billing - Public routes (pricing page)
-    router.get('/billing/tiers', [PaymentController, 'getTiers'])
+    router.get('/billing/tiers', [PaymentController, 'getTiers']).use(apiThrottle)
 
     // Billing - Protected routes
     // Note: Billing is tenant-specific. tenant() middleware verifies membership,
@@ -262,13 +280,15 @@ router
     // and requires X-Tenant-ID header (or tenant_id cookie).
     router
       .group(() => {
-        router.post('/checkout', [PaymentController, 'createCheckout'])
+        router.post('/checkout', [PaymentController, 'createCheckout']).use(checkoutCodeThrottle)
         router.post('/portal', [PaymentController, 'createPortal'])
         router.get('/subscription', [PaymentController, 'getSubscription'])
         router.post('/cancel', [PaymentController, 'cancelSubscription'])
         // Discount codes and coupons
-        router.post('/validate-discount-code', [DiscountCodesController, 'validate'])
-        router.post('/redeem-coupon', [CouponsController, 'redeem'])
+        router
+          .post('/validate-discount-code', [DiscountCodesController, 'validate'])
+          .use(billingCodeThrottle)
+        router.post('/redeem-coupon', [CouponsController, 'redeem']).use(billingCodeThrottle)
         router.get('/balance', [CouponsController, 'getBalance'])
       })
       .prefix('/billing')
@@ -284,4 +304,4 @@ for (const [path, action] of Object.entries(paymentWebhooks)) {
 await import('#start/routes_enterprise_all').catch(() => {})
 
 // Plugin system routes
-await import('#start/routes_plugins').catch(() => {})
+await import('#start/routes_plugins')
