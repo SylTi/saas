@@ -3,6 +3,7 @@ import db from '@adonisjs/lucid/services/db'
 import User from '#models/user'
 import Tenant from '#models/tenant'
 import TenantMembership from '#models/tenant_membership'
+import type Notification from '#models/notification'
 import NotificationService from '#services/notifications/notification_service'
 import { systemOps } from '#services/system_operation_service'
 import { truncateAllTables } from '../bootstrap.js'
@@ -49,6 +50,14 @@ async function createTenantMember(): Promise<{ user: User; tenant: Tenant }> {
 
 test.group('NotificationService', (group) => {
   const service = new NotificationService()
+
+  async function create(...args: Parameters<typeof service.send>): Promise<Notification> {
+    const notification = await service.send(...args)
+    if (!notification) {
+      throw new Error('The notification was suppressed')
+    }
+    return notification
+  }
 
   group.each.setup(async () => {
     await truncateAllTables()
@@ -162,7 +171,7 @@ test.group('NotificationService', (group) => {
     await systemOps.withTenantContext(
       tenant.id,
       async (trx) => {
-        const first = await service.send(
+        const first = await create(
           {
             tenantId: tenant.id,
             recipientId: user.id,
@@ -174,7 +183,7 @@ test.group('NotificationService', (group) => {
         )
         firstId = first.id
 
-        const second = await service.send(
+        const second = await create(
           {
             tenantId: tenant.id,
             recipientId: user.id,
@@ -186,7 +195,7 @@ test.group('NotificationService', (group) => {
         )
         secondId = second.id
 
-        const third = await service.send(
+        const third = await create(
           {
             tenantId: tenant.id,
             recipientId: otherUser.id,
@@ -245,7 +254,7 @@ test.group('NotificationService', (group) => {
     await systemOps.withTenantContext(
       tenant.id,
       async (trx) => {
-        const notification = await service.send(
+        const notification = await create(
           {
             tenantId: tenant.id,
             recipientId: user.id,
@@ -316,7 +325,7 @@ test.group('NotificationService', (group) => {
           },
           trx
         )
-        const read = await service.send(
+        const read = await create(
           {
             tenantId: tenant.id,
             recipientId: user.id,
@@ -396,7 +405,7 @@ test.group('NotificationService', (group) => {
           },
           trx
         )
-        const alreadyRead = await service.send(
+        const alreadyRead = await create(
           {
             tenantId: tenant.id,
             recipientId: user.id,

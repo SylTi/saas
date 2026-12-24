@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { HookRegistry } from '../src/registry/hook_registry.js'
 import { HOOK_PRIORITY, type HookTenantGate } from '../src/types/hooks.js'
 
@@ -156,7 +156,8 @@ describe('HookRegistry', () => {
 
     await registry.dispatchAction('x:created', 'item', 'actor', 3)
 
-    expect(pluginListener).toHaveBeenCalledWith('item', 'actor', 3)
+    // The context of a plugin listener follows the arguments
+    expect(pluginListener).toHaveBeenCalledWith('item', 'actor', 3, {})
     expect(coreListener).toHaveBeenCalledWith('item', 'actor', 3)
   })
 
@@ -199,6 +200,97 @@ describe('HookRegistry', () => {
     registry.setActionTracker(null)
     await registry.doAction('x:created', {})
     expect(tracked).toHaveLength(1)
+  })
+
+  describe('connector', () => {
+    /** Gives every listener a client named after its plugin, and records what it is asked */
+    function connect(commitFails = false): { dispatches: unknown[]; outcomes: string[] } {
+      const dispatches: unknown[] = []
+      const outcomes: string[] = []
+      registry.setConnector(async ({ hookName, tenantId, listeners }, run) => {
+        dispatches.push([hookName, tenantId, listeners.map(({ pluginId }) => pluginId)])
+        const result = await run(async ({ pluginId }, call) => {
+          try {
+            const value = await call({ tenantDb: `client of ${pluginId}` })
+            outcomes.push(`${pluginId} kept`)
+            return value
+          } catch (error) {
+            outcomes.push(`${pluginId} undone`)
+            throw error
+          }
+        })
+        if (commitFails) throw new Error('commit failed')
+        return result
+      })
+      return { dispatches, outcomes }
+    }
+
+    beforeEach(() => {
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+    })
+    afterEach(() => {
+      vi.restoreAllMocks()
+    })
+
+    it('gives plugin listeners a client after the arguments, and the core nothing', async () => {
+      const { dispatches, outcomes } = connect()
+      const core = vi.fn()
+      const plugin = vi.fn()
+      registry.registerAction('x:created', core)
+      registry.addAction('x:created', 'plugin-a', plugin)
+      registry.addAction('x:created', 'plugin-b', () => {
+        throw new Error('boom')
+      })
+
+      const result = await registry.dispatchAction('x:created', { tenantId: 7 }, 'extra')
+      await registry.doAction('x:created', { tenantId: 7 })
+
+      expect(result).toEqual({ succeeded: 2, failed: 1 })
+      expect(core.mock.calls).toEqual([[{ tenantId: 7 }, 'extra'], [{ tenantId: 7 }]])
+      const context = { tenantDb: 'client of plugin-a' }
+      expect(plugin.mock.calls).toEqual([
+        [{ tenantId: 7 }, 'extra', context],
+        [{ tenantId: 7 }, context],
+      ])
+      expect(dispatches[0]).toEqual(['x:created', 7, ['plugin-a', 'plugin-b']])
+      expect(outcomes.slice(0, 2)).toEqual(['plugin-a kept', 'plugin-b undone'])
+    })
+
+    it('is not used when only the core listens', async () => {
+      const { dispatches } = connect()
+      registry.registerAction('x:created', () => {})
+
+      await registry.dispatchAction('x:created')
+
+      expect(dispatches).toEqual([])
+    })
+
+    it('undoes the work of a filter whose result is refused', async () => {
+      const { outcomes } = connect()
+      const good = vi.fn((value: unknown) => value === 'initial')
+      registry.addFilter('x:allowed', 'bad', () => 'not a boolean')
+      registry.addFilter('x:allowed', 'good', good)
+
+      const result = await registry.applyValidatedFilters<boolean>(
+        'x:allowed',
+        true,
+        { clone: (value) => value, isValid: (value) => typeof value === 'boolean' },
+        { tenantId: 7 }
+      )
+
+      expect(result).toBe(false)
+      expect(good).toHaveBeenCalledWith(true, { tenantId: 7 }, { tenantDb: 'client of good' })
+      expect(outcomes).toEqual(['bad undone', 'good kept'])
+    })
+
+    it('reports a failure of every handler when their work could not be kept', async () => {
+      connect(true)
+      registry.addAction('x:created', 'plugin-a', () => {})
+      registry.addFilter('x:render', 'plugin-a', () => 'changed')
+
+      expect(await registry.dispatchAction('x:created')).toEqual({ succeeded: 0, failed: 1 })
+      expect(await registry.applyFilters('x:render', 'initial')).toBe('initial')
+    })
   })
 
   describe('tenant gate', () => {

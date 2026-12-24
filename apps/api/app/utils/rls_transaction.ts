@@ -11,6 +11,8 @@ interface RlsScope {
   root?: TransactionClientContract
   /** True for work that must not join the transaction of the HTTP request */
   detached: boolean
+  /** Tenant that `trx` is bound to, when plugin hooks may use it */
+  tenantId?: number
 }
 
 const rlsScope = new AsyncLocalStorage<RlsScope>()
@@ -46,6 +48,91 @@ function outermostTransaction(): TransactionClientContract | undefined {
 }
 
 /**
+ * The open transaction the running code shares with plugin hooks of this tenant: the one of
+ * runOnTenantTransaction() or, in a request, `ctx.tenantDb`. Reading through it changes no RLS
+ * context, so it is safe even for a plugin that does not await its dispatch.
+ */
+export function currentTenantTransaction(tenantId: number): TransactionClientContract | undefined {
+  const trx = currentRlsTransaction()
+  const scope = rlsScope.getStore()
+  if (trx && trx === scope?.trx) {
+    return scope.tenantId === tenantId ? trx : undefined
+  }
+
+  const ctx = HttpContext.get()
+  const requestTenantId = ctx?.tenant?.id ?? ctx?.plugin?.tenantId
+  return trx && trx === ctx?.tenantDb && requestTenantId === tenantId ? trx : undefined
+}
+
+/**
+ * Run a callback on an open transaction that is already bound to the tenant, so that the core
+ * services and hooks it calls use this connection.
+ */
+export function runOnTenantTransaction<T>(
+  trx: TransactionClientContract,
+  tenantId: number,
+  callback: () => T
+): T {
+  const scope = rlsScope.getStore()
+  const root = ifOpen(scope?.root) ?? trx
+  return rlsScope.run({ trx, root, detached: scope?.detached ?? false, tenantId }, callback)
+}
+
+/**
+ * Let the core follow the nested transactions a plugin opens on its client. Savepoints with the
+ * same parent wait for each other: a core service or hook that is called inside one must nest
+ * in it, not in the parent, or neither would finish. Only works with the callback form.
+ */
+export function followNestedTransactions(trx: TransactionClientContract, tenantId: number): void {
+  const open = trx.transaction.bind(trx) as (
+    callback?: unknown,
+    options?: unknown
+  ) => Promise<unknown>
+  const follow = (callback?: unknown, options?: unknown): Promise<unknown> => {
+    if (typeof callback !== 'function') {
+      return open(callback, options)
+    }
+    return open((nested: TransactionClientContract) => {
+      followNestedTransactions(nested, tenantId)
+      return runOnTenantTransaction(nested, tenantId, () => callback(nested))
+    }, options)
+  }
+  trx.transaction = follow as TransactionClientContract['transaction']
+}
+
+/**
+ * Run a callback in a savepoint of a transaction that is bound to the tenant. When it throws,
+ * or leaves a failed query behind, only its own work is undone and this rejects.
+ */
+export async function runInTenantSavepoint<T>(
+  parent: TransactionClientContract,
+  tenantId: number,
+  callback: (trx: TransactionClientContract) => Promise<T>
+): Promise<T> {
+  return runInSavepoint(parent, (trx) => {
+    followNestedTransactions(trx, tenantId)
+    return runOnTenantTransaction(trx, tenantId, () => callback(trx))
+  })
+}
+
+/**
+ * Run a callback in a savepoint, then put the RLS context back. That query also fails when a
+ * failed one was ignored, which rolls back to the savepoint instead of leaving the whole
+ * transaction aborted.
+ */
+async function runInSavepoint<T>(
+  parent: TransactionClientContract,
+  callback: (trx: TransactionClientContract) => Promise<T>
+): Promise<T> {
+  return parent.transaction(async (trx) => {
+    const previous = await readRlsSettings(trx)
+    const result = await callback(trx)
+    await restoreRlsSettings(trx, previous)
+    return result
+  })
+}
+
+/**
  * Run a callback in a transaction whose RLS context is set by `applyContext`.
  *
  * When a transaction is already open for the running code, a savepoint of it is used instead
@@ -73,12 +160,9 @@ export async function runInRlsTransaction<T>(
   }
 
   const root = outermostTransaction()
-  return parent.transaction(async (trx) => {
-    const previous = await readRlsSettings(trx)
+  return runInSavepoint(parent, async (trx) => {
     await applyContext(trx)
-    const result = await rlsScope.run({ trx, root, detached }, () => callback(trx))
-    await restoreRlsSettings(trx, previous)
-    return result
+    return rlsScope.run({ trx, root, detached }, () => callback(trx))
   })
 }
 

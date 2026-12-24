@@ -11,8 +11,10 @@
 import type {
   FilterCallback,
   ActionCallback,
+  HookConnector,
   HookDispatchResult,
   HookHandler,
+  HookListenerRunner,
   HookRegistrationOptions,
   HookTenantGate,
 } from '../types/hooks.js'
@@ -39,6 +41,32 @@ function findTenantId(candidates: unknown[]): number | null {
   return null
 }
 
+/** Without a connector, listeners get an empty context */
+const runWithoutConnector: HookListenerRunner = (_listener, call) => call({})
+
+/**
+ * Call a handler. Plugin listeners get their context after the arguments of the dispatch.
+ */
+async function callHandler(
+  handler: HookHandler<unknown>,
+  args: unknown[],
+  runListener: HookListenerRunner,
+  check: (result: unknown) => void = () => {}
+): Promise<unknown> {
+  const callback = handler.callback as (...args: unknown[]) => unknown
+  if (handler.pluginId === CORE_HANDLER_ID) {
+    const result = await callback(...args)
+    check(result)
+    return result
+  }
+  return runListener(handler, async (context) => {
+    const result = await callback(...args, context)
+    // In here, so that a refused result also undoes what the listener wrote
+    check(result)
+    return result
+  })
+}
+
 function resolveOptions(
   options: number | HookRegistrationOptions = {}
 ): Pick<HookHandler, 'priority' | 'tenantless'> {
@@ -54,6 +82,7 @@ export class HookRegistry {
   private actions: Map<string, HookHandler<unknown>[]> = new Map()
   private registrationCounter: number = 0
   private tenantGate: HookTenantGate | null = null
+  private connector: HookConnector | null = null
   private actionTracker: ((dispatch: Promise<HookDispatchResult>) => void) | null = null
 
   /**
@@ -62,6 +91,13 @@ export class HookRegistry {
    */
   setTenantGate(gate: HookTenantGate | null): void {
     this.tenantGate = gate
+  }
+
+  /**
+   * Install the function that gives plugin listeners their context, a database client included.
+   */
+  setConnector(connector: HookConnector | null): void {
+    this.connector = connector
   }
 
   /**
@@ -207,9 +243,7 @@ export class HookRegistry {
     value: T,
     ...args: unknown[]
   ): Promise<T> {
-    return this.runFilters(hookName, tenantId, value, async (callback, current) => {
-      return (await callback(current, ...args)) as T
-    })
+    return this.runFilters(hookName, tenantId, value, args)
   }
 
   /**
@@ -223,13 +257,7 @@ export class HookRegistry {
     contract: { clone: (value: T) => T; isValid: (value: unknown) => value is T },
     ...args: unknown[]
   ): Promise<T> {
-    return this.runFilters(hookName, findTenantId(args), value, async (callback, current) => {
-      const next = await callback(contract.clone(current), ...args)
-      if (!contract.isValid(next)) {
-        throw new Error('Filter returned an invalid value; its result was discarded')
-      }
-      return next
-    })
+    return this.runFilters(hookName, findTenantId(args), value, args, contract)
   }
 
   /**
@@ -239,24 +267,55 @@ export class HookRegistry {
     hookName: string,
     tenantId: number | null,
     value: T,
-    runFilter: (callback: (...args: unknown[]) => unknown, current: T) => Promise<T>
+    args: unknown[],
+    contract?: { clone: (value: T) => T; isValid: (value: unknown) => value is T }
   ): Promise<T> {
     const handlers = await this.selectHandlers(this.filters, hookName, tenantId)
-
-    let result = value
-    for (const handler of handlers) {
-      try {
-        result = await runFilter(handler.callback as (...args: unknown[]) => unknown, result)
-      } catch (error) {
-        // Log error but continue with other filters (error isolation)
-        console.error(
-          `[HookRegistry] Filter error in plugin "${handler.pluginId}" for hook "${hookName}":`,
-          error
-        )
+    const check = (result: unknown): void => {
+      if (contract && !contract.isValid(result)) {
+        throw new Error('Filter returned an invalid value; its result was discarded')
       }
     }
 
-    return result
+    const filterAll = async (runListener: HookListenerRunner): Promise<T> => {
+      let result = value
+      for (const handler of handlers) {
+        try {
+          const current = contract ? contract.clone(result) : result
+          result = (await callHandler(handler, [current, ...args], runListener, check)) as T
+        } catch (error) {
+          // Log error but continue with other filters (error isolation)
+          console.error(
+            `[HookRegistry] Filter error in plugin "${handler.pluginId}" for hook "${hookName}":`,
+            error
+          )
+        }
+      }
+      return result
+    }
+
+    try {
+      return await this.connect(hookName, tenantId, handlers, filterAll)
+    } catch (error) {
+      console.error(`[HookRegistry] Filters of hook "${hookName}" discarded:`, error)
+      return value
+    }
+  }
+
+  /**
+   * Run the handlers through the connector. Rejects when it cannot keep their work.
+   */
+  private async connect<T>(
+    hookName: string,
+    tenantId: number | null,
+    handlers: HookHandler<unknown>[],
+    run: (runListener: HookListenerRunner) => Promise<T>
+  ): Promise<T> {
+    const listeners = handlers.filter((h) => h.pluginId !== CORE_HANDLER_ID)
+    if (!this.connector || listeners.length === 0) {
+      return run(runWithoutConnector)
+    }
+    return this.connector({ hookName, tenantId, listeners }, run)
   }
 
   /**
@@ -267,7 +326,8 @@ export class HookRegistry {
    * Do not await a core action inside a transaction: its plugin handlers wait for the commit.
    */
   async doAction<T>(hookName: string, data: T, context?: Record<string, unknown>): Promise<void> {
-    await this.dispatchAction(hookName, data, context)
+    // Not passed when absent: the context of a plugin listener comes right after the arguments
+    await this.dispatchAction(hookName, data, ...(context === undefined ? [] : [context]))
   }
 
   /**
@@ -297,24 +357,32 @@ export class HookRegistry {
     hookName: string,
     args: unknown[]
   ): Promise<HookDispatchResult> {
-    const result: HookDispatchResult = { succeeded: 0, failed: 0 }
+    const handlers = await this.selectHandlers(this.actions, hookName, tenantId)
 
-    for (const handler of await this.selectHandlers(this.actions, hookName, tenantId)) {
-      try {
-        const callback = handler.callback as (...args: unknown[]) => void | Promise<void>
-        await callback(...args)
-        result.succeeded++
-      } catch (error) {
-        result.failed++
-        // Log error but continue with other actions (error isolation)
-        console.error(
-          `[HookRegistry] Action error in plugin "${handler.pluginId}" for hook "${hookName}":`,
-          error
-        )
+    const runAll = async (runListener: HookListenerRunner): Promise<HookDispatchResult> => {
+      const result: HookDispatchResult = { succeeded: 0, failed: 0 }
+      for (const handler of handlers) {
+        try {
+          await callHandler(handler, args, runListener)
+          result.succeeded++
+        } catch (error) {
+          result.failed++
+          // Log error but continue with other actions (error isolation)
+          console.error(
+            `[HookRegistry] Action error in plugin "${handler.pluginId}" for hook "${hookName}":`,
+            error
+          )
+        }
       }
+      return result
     }
 
-    return result
+    try {
+      return await this.connect(hookName, tenantId, handlers, runAll)
+    } catch (error) {
+      console.error(`[HookRegistry] Actions of hook "${hookName}" discarded:`, error)
+      return { succeeded: 0, failed: handlers.length }
+    }
   }
 
   /**

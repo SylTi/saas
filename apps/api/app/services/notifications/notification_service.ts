@@ -1,6 +1,8 @@
 import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
 import { DateTime } from 'luxon'
+import { FILTER_HOOKS, hookRegistry, type NotificationDeliveryRequest } from '@saas/plugins-core'
 import Notification from '#models/notification'
+import { runOnTenantTransaction } from '#utils/rls_transaction'
 
 export type CoreNotificationPayload = {
   tenantId: number
@@ -26,8 +28,49 @@ export type NotificationLookupScope = {
   recipientId: number
 }
 
+const DELIVER_HOOK = FILTER_HOOKS['notification:deliver']
+
 export default class NotificationService {
+  /**
+   * The only place where a notification is created.
+   *
+   * @returns null when a plugin of the tenant suppressed it
+   */
   async send(
+    payload: CoreNotificationPayload,
+    client: TransactionClientContract
+  ): Promise<Notification | null> {
+    if (!hookRegistry.hasFilter(DELIVER_HOOK)) {
+      return this.create(payload, client)
+    }
+
+    // One savepoint for the decision and the row: notifications sent in parallel wait for each
+    // other, so the rollback of a failing listener cannot take another notification with it
+    return client.transaction(async (trx) =>
+      (await this.isDeliverable(payload, trx)) ? this.create(payload, trx) : null
+    )
+  }
+
+  /**
+   * Ask the plugins enabled for the tenant. A listener that fails, or does not answer with a
+   * boolean, is logged and ignored.
+   */
+  private async isDeliverable(
+    { tenantId, recipientId, type }: CoreNotificationPayload,
+    tenantDb: TransactionClientContract
+  ): Promise<boolean> {
+    const request: NotificationDeliveryRequest = { tenantId, recipientId, type }
+    return runOnTenantTransaction(tenantDb, tenantId, () =>
+      hookRegistry.applyValidatedFilters<boolean>(
+        DELIVER_HOOK,
+        true,
+        { clone: (deliver) => deliver, isValid: (value) => typeof value === 'boolean' },
+        request
+      )
+    )
+  }
+
+  private async create(
     payload: CoreNotificationPayload,
     client: TransactionClientContract
   ): Promise<Notification> {
@@ -50,10 +93,12 @@ export default class NotificationService {
   async sendBatch(
     payloads: CoreNotificationPayload[],
     client: TransactionClientContract
-  ): Promise<void> {
+  ): Promise<Array<Notification | null>> {
+    const notifications: Array<Notification | null> = []
     for (const payload of payloads) {
-      await this.send(payload, client)
+      notifications.push(await this.send(payload, client))
     }
+    return notifications
   }
 
   async listForRecipient(

@@ -24,10 +24,12 @@ import {
   createRoutesRegistrar,
   getTrustedPluginRequestScope,
   getTrustedPluginTenantId,
+  resolveHostContext,
   type TrustedPluginRequestScope,
 } from './routes_registrar.js'
 import { pluginCapabilityService } from './plugin_capability_service.js'
-import { assertHookAllowed, detachActionHandler } from './plugin_hook_capabilities.js'
+import { assertHookAllowed } from './plugin_hook_capabilities.js'
+import { settleDispatches } from './plugin_hook_connection.js'
 import { isServerTier } from './plugin_module_registration.js'
 import { createCoreFacadeFactory } from './core_facade_factory.js'
 import { createPluginFeaturePolicyService } from './plugin_feature_policy_service.js'
@@ -59,12 +61,7 @@ function createHooksAdapter(manifest: PluginManifest): HookListenerRegistry {
       options?: number | HookRegistrationOptions
     ) => {
       assertHookAllowed(manifest, hook)
-      return hookRegistry.addAction(
-        hook,
-        pluginId,
-        detachActionHandler(pluginId, hook, handler),
-        options
-      )
+      return hookRegistry.addAction(hook, pluginId, handler, options)
     },
     registerFilter: (
       hook: string,
@@ -431,7 +428,10 @@ export default class PluginRouteMounter {
           jobs: {
             register: (name: string, handler: PluginJobHandler): void => {
               pluginCapabilityService.requireCapability(pluginId, 'app:jobs')
-              pluginJobRegistry.register(pluginId, name, handler)
+              pluginJobRegistry.register(pluginId, name, async (job) => {
+                await handler(job)
+                await settleDispatches(resolveHostContext(job).tenantDb as object)
+              })
             },
           },
           http: createPluginHttpService(pluginId),

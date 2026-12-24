@@ -9,11 +9,14 @@ import {
   type PluginManifest,
   type RequestScopedFacades,
 } from '@saas/plugins-core'
+import Notification from '#models/notification'
 import TenantMembership from '#models/tenant_membership'
 import { auditEventEmitter } from '#services/audit_event_emitter'
 import { authzService } from '#services/authz/authz_service'
 import { notificationService } from '#services/notifications/notification_service'
 import { createCoreFacadeFactory } from '#services/plugins/core_facade_factory'
+import { pluginCapabilityService } from '#services/plugins/plugin_capability_service'
+import { allowEnabledPlugins } from '#services/plugins/plugin_hook_tenant_gate'
 import { pluginPermissionGrantService } from '#services/plugins/plugin_permission_grant_service'
 import { resourceProviderRegistry } from '#services/plugins/resource_provider_registry'
 
@@ -226,8 +229,8 @@ test.group('Core facades', (group) => {
       first: sandbox.stub().resolves({ userId: OTHER_USER_ID }),
     }
     sandbox.stub(TenantMembership, 'query').returns(query as never)
-    const send = sandbox.stub(notificationService, 'send').resolves()
-    const sendBatch = sandbox.stub(notificationService, 'sendBatch').resolves()
+    const send = sandbox.stub(notificationService, 'send').resolves(new Notification())
+    const sendBatch = sandbox.stub(notificationService, 'sendBatch').resolves([new Notification()])
     const emit = sandbox.stub(auditEventEmitter, 'emit').resolves()
     const notifications = createFacades().notifications!
 
@@ -245,6 +248,106 @@ test.group('Core facades', (group) => {
       ]
     )
   })
+
+  const LISTENER_ID = 'preferences'
+  const DELIVERY_CASES = [
+    { name: 'delivered without a listener', delivered: [true, true] },
+    {
+      name: 'delivered when the listener agrees',
+      listener: () => true,
+      delivered: [true, true],
+    },
+    {
+      name: 'suppressed one by one',
+      listener: (_: unknown, { type }: { type: string }) => type !== 'wiki.mention',
+      delivered: [false, true],
+    },
+    {
+      name: 'delivered when the listener throws',
+      listener: () => {
+        throw new Error('preferences unavailable')
+      },
+      delivered: [true, true],
+      logged: true,
+    },
+    {
+      name: 'delivered when the listener answers nothing',
+      listener: () => undefined,
+      delivered: [true, true],
+      logged: true,
+    },
+    {
+      name: 'delivered when the plugin of the listener is not enabled for the tenant',
+      listener: () => false,
+      enabledFor: 8,
+      delivered: [true, true],
+    },
+  ]
+
+  test('notifications are {name}')
+    .with(DELIVERY_CASES)
+    .run(async ({ assert, cleanup }, { listener, enabledFor = 7, delivered, logged = false }) => {
+      sandbox.stub(TenantMembership, 'query').returns({
+        where: sandbox.stub().returnsThis(),
+        whereIn: sandbox.stub().resolves([{ userId: OTHER_USER_ID }]),
+        first: sandbox.stub().resolves({ userId: OTHER_USER_ID }),
+      } as never)
+      const create = sandbox.stub(Notification, 'create').resolves(new Notification())
+      const emit = sandbox.stub(auditEventEmitter, 'emit')
+      const log = sandbox.stub(console, 'error')
+      const rollback = sandbox.stub().resolves()
+      const tenantDb = {
+        rollback,
+        rawQuery: sandbox.stub().resolves({ rows: [{}] }),
+        transaction: async (run?: (trx: unknown) => unknown) => (run ? run(tenantDb) : tenantDb),
+      }
+      const asked = sandbox.spy(listener ?? (() => true))
+      sandbox.stub(pluginCapabilityService, 'canAccessDatabase').returns(true)
+      if (listener) {
+        hookRegistry.addFilter('notification:deliver', LISTENER_ID, asked as never)
+      }
+      hookRegistry.setTenantGate(
+        async ({ tenantId, pluginIds }) => new Set(tenantId === enabledFor ? pluginIds : [])
+      )
+      cleanup(() => {
+        hookRegistry.removeAllPluginHooks(LISTENER_ID)
+        hookRegistry.setTenantGate(allowEnabledPlugins)
+      })
+      const context = createContext({ id: PLUGIN_ID, grantedCapabilities: CAPABILITIES })
+      const notifications = createCoreFacadeFactory({
+        pluginId: PLUGIN_ID,
+        manifest: MANIFEST,
+        deploymentGrantedCapabilities: new Set(CAPABILITIES),
+      }).forRequest({ ...context, tenantDb }).notifications!
+      const batch = [NOTIFICATION, { ...NOTIFICATION, type: 'wiki.reply' }]
+
+      const single = await notifications.send(NOTIFICATION)
+      const results = await notifications.sendBatch(batch)
+
+      const statuses = delivered.map((sent) => ({ status: sent ? 'delivered' : 'suppressed' }))
+      const count = delivered.filter(Boolean).length
+      assert.deepEqual(single, statuses[0])
+      assert.deepEqual(results, statuses)
+      assert.equal(create.callCount, count + Number(delivered[0]))
+      assert.deepEqual(
+        emit.args.map(([{ meta }]) => meta?.event),
+        [...(delivered[0] ? ['plugin.notification.sent'] : []), 'plugin.notification.batch_sent']
+      )
+      assert.equal(emit.lastCall.args[0].meta?.count, count)
+      assert.equal(log.called, logged)
+      // One question per notification
+      assert.equal(asked.callCount, listener && enabledFor === 7 ? 3 : 0)
+      if (asked.called) {
+        const [deliver, request, listenerContext] = asked.firstCall.args as unknown[]
+        assert.isTrue(deliver)
+        assert.deepEqual(request, {
+          tenantId: 7,
+          recipientId: OTHER_USER_ID,
+          type: 'wiki.mention',
+        })
+        assert.deepEqual(listenerContext, { tenantDb })
+      }
+    })
 
   test('notifications refuse a recipient outside the tenant', async ({ assert }) => {
     const query = {
@@ -313,7 +416,7 @@ test.group('Core facades', (group) => {
       .stub(hookRegistry, 'dispatchActionForTenant')
       .resolves({ succeeded: 0, failed: 0 })
     stubMembership({ role: 'member' })
-    const send = sandbox.stub(notificationService, 'send').resolves()
+    const send = sandbox.stub(notificationService, 'send').resolves(new Notification())
     sandbox.stub(auditEventEmitter, 'emit').resolves()
     const { hooks, notifications } = createPublicFacades(9)
 

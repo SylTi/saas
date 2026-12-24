@@ -138,6 +138,7 @@ Plugins are trusted code: they run in the API process and can reach anything it 
 
 The host refuses these uses when the capability is not declared:
 
+- Listening to `notification:deliver` without `app:db:read`.
 - Listening to a navigation or dashboard UI hook without its `ui:filter:*` capability.
 - Registering a job without `app:jobs`.
 - Sending a request through `http` without `app:http`.
@@ -371,7 +372,7 @@ export function register({ jobs }: ServerPluginContext): void {
 }
 ```
 
-A run calls the handler once for each tenant that has the plugin enabled, one after the other. The handler receives a `PluginJobContext`:
+A run calls the handler once for each tenant that has the plugin enabled, for up to 4 tenants at the same time. The handler receives a `PluginJobContext`:
 
 | Property | Content |
 |----------|---------|
@@ -383,10 +384,12 @@ A run calls the handler once for each tenant that has the plugin enabled, one af
 
 `core.forRequest(job)`, `featurePolicy` and `audit` accept the job context like a route context. `billing` and `authTokens` refuse it, because no user is signed in.
 
+- Make the handler idempotent: **the same work can run more than once**. The database work of a call is only kept when the handler returns and its transaction commits. After an error, the time limit, a crash or a deploy it is rolled back, the count of attempts included, but a request already sent stays sent, and the next run sends it again. Give each request an identifier that stays the same when it is repeated, so that the receiver can recognise it, and keep batches small.
+- Calls for different tenants run in parallel in the same process, in random order. Do not keep the state of a call in a module variable, and do not count on another tenant having run before.
 - Let errors propagate. The host rolls back the work for that tenant, logs the error and goes on with the next tenant. If you catch a database error, the transaction is lost without a trace.
-- Two runs of a job do not overlap, even with several servers. There are two rare exceptions: a handler that passed its time limit can still be executing, and a run that loses the database connection of its lock only stops before the next tenant. It can run at any time and more than once a day, so select the work that is due instead of assuming a schedule.
-- Keep each call short: it holds a database transaction.
-- One call may take 2 minutes. After that it counts as failed for that tenant, and the host stops waiting for the handler, closes the connection of its `tenantDb` (its work is rolled back) and goes on with the next tenant. Process large amounts in small batches. The order of the tenants is random. JavaScript cannot stop the handler's own code: whatever else it does, such as sending requests, goes on until the command exits. A handler that never gives control back, such as an endless loop, blocks the command itself, and no limit applies.
+- Two runs of a job do not overlap, even with several servers. There are two rare exceptions: a handler that passed its time limit can still be executing, and a run that loses the database connection of its lock does not interrupt the tenants in progress. It can run at any time and more than once a day, so select the work that is due instead of assuming a schedule.
+- Keep each call short: it holds a database connection and a transaction. The host turns off `idle_in_transaction_session_timeout` for that transaction, so it can wait for an outbound request.
+- One call may take 2 minutes. After that it counts as failed for that tenant, and the host stops waiting for the handler, closes the connection of its `tenantDb` (its work is rolled back) and goes on with the next tenant. Process large amounts in small batches. JavaScript cannot stop the handler's own code: whatever else it does, such as sending requests, goes on until the command exits. A handler that never gives control back, such as an endless loop, blocks the command itself, and no limit applies.
 - The host waits for the hooks and audit events that a handler starts, within the same limit, even if the handler does not await them. It cannot see other promises: await them.
 - A name can be registered once per plugin. A second registration quarantines the plugin.
 - Like the rest of `register()`, jobs need `app:routes` to be granted: the host does not call `register()` without it.
@@ -471,7 +474,7 @@ routes.get('/limits', async (ctx) => {
    })
    ```
 
-   The handler runs inside the payment webhook's transaction, with RLS bound to `purchase.tenantId`. Write through `tenantDb` and let errors propagate. If the handler throws (or no handler is registered), the purchase is not recorded, the webhook fails, and the provider retries. Each payment is fulfilled at most once (unique on provider + payment ID). Do not call external services from the handler, because it can run again after a rollback.
+   The handler runs inside the payment webhook's transaction, with RLS bound to `purchase.tenantId`. There is no acting user, so `tenantDb` has the same limits as on a [public route](#public-tenant-routes). Write through `tenantDb` and let errors propagate. If the handler throws (or no handler is registered), the purchase is not recorded, the webhook fails, and the provider retries. Each payment is fulfilled at most once (unique on provider + payment ID). Do not call external services from the handler, because it can run again after a rollback.
 
 5. Claw back refunds:
 
@@ -635,7 +638,44 @@ Optional language packs can be delivered as separate Tier A plugins that add or 
 
 Action hooks let plugins react to core events (fire-and-forget, side effects only).
 
-Handlers of core events run after the transaction of the request commits, on their own database connection. They do not run when the request is rolled back. An error in a handler is logged and does not affect the request.
+Handlers of core events run after the transaction of the request commits. They do not run when the request is rolled back. An error in a handler is logged and does not affect the request.
+
+### Database access in a listener
+
+Every listener, of an action or a filter, of the core or of another plugin, gets one more argument after those of the hook: its context, `{ tenantDb }`.
+
+```typescript
+import type { HookListenerContext, ServerPluginContext } from '@saas/plugins-core'
+
+export function register({ hooks }: ServerPluginContext): void {
+  hooks.registerAction('chatbot:conversation.escalated', async (payload, context) => {
+    const { tenantDb } = context as HookListenerContext
+    await createTicket(tenantDb as TenantDbClient, payload)
+  })
+}
+```
+
+**Use this client for every query, and never open a transaction of your own** (`db.transaction()`, `db.connection()`). The caller holds a database connection while it waits for you. If you take a second one, as many parallel requests as the pool has connections (10) wait for each other, and the API stops answering, for every tenant, for about a minute.
+
+- The client is bound to the tenant of the event. You do not set `app.tenant_id` or `app.user_id`, and must not change them.
+- **What you write is kept when you return, and undone when you throw.** Each listener has its own savepoint, so a failure touches neither the caller nor the other listeners. If you catch the error of a failed query, PostgreSQL refuses the next ones: you count as failed and your work is undone. To go on after an error, run the query in `tenantDb.transaction(async (trx) => { ... })`, a savepoint on the same connection.
+- For a filter this includes a result that is refused: its writes are undone.
+- Listeners of a hook run one after the other. Be quick, and do not wait for another service: the caller waits, and keeps its connection.
+
+| Hook | `tenantDb` | Acting user |
+|------|------------|-------------|
+| Dispatched by a plugin route or job | Connection of the caller. Your work is committed or rolled back with it | The one of the caller; nobody on public routes and in jobs |
+| Core event (table below) | One short transaction, shared by the listeners of the event. It commits after the last one | Nobody |
+| Navigation filters | Connection of the request | The signed-in user |
+
+`tenantDb` is `undefined`:
+
+- without `app:db:read` or `app:db:write`. The two are not told apart;
+- for an event without a tenant;
+- for a [tenantless listener](#tenantless-listeners), which works for another tenant than the one of the event. It still opens its own transaction, so keep that for events of the core, which no request waits for;
+- for a hook fired through the shared `hookRegistry` for another tenant than the one of the request. Dispatch with `core.forRequest(ctx).hooks` instead.
+
+`app:resources.register` runs at boot and has no such argument.
 
 ### Which tenants a handler runs for
 
@@ -759,6 +799,32 @@ Register through the `hooks` argument: the shared `hookRegistry` skips the capab
 |------|---------|-------|
 | `audit:record` | `{ type, tenantId, actor, resource, meta }` | Mirrors every audit event. Observe only. |
 
+#### Notifications (filter)
+
+| Hook | Value | Argument | Notes |
+|------|-------|----------|-------|
+| `notification:deliver` | `boolean`, initially `true` | `{ tenantId, recipientId, type }` | Runs once per notification, right before it is created. Return `false` to suppress it. Needs `app:db:read`. |
+
+```typescript
+hooks.registerFilter('notification:deliver', async (deliver, { recipientId, type }, { tenantDb }) => {
+  const db = tenantDb as TenantDbClient
+  const { rows } = await db.rawQuery<{ enabled: boolean }>(
+    `SELECT enabled FROM plugin_myplugin_preferences
+      WHERE user_id = ? AND notification_type = ?`,
+    [recipientId, type]
+  )
+  return deliver && (rows[0]?.enabled ?? true)
+})
+```
+
+- Only the plugins enabled for the tenant of the notification are asked. Return `deliver` when you have no opinion: it holds the answer of the listeners that ran before yours.
+- A listener that throws, or returns something else than a boolean, is logged and ignored: the notification is delivered unless another listener refuses it.
+- Query through [`tenantDb`](#database-access-in-a-listener). The acting user is the sender's, if there is one, not the recipient.
+- The sender waits for the answer: keep it to one query.
+- Every notification passes through the filter, none is mandatory. The core creates none by itself, and sends security and billing messages by e-mail.
+
+`notifications.send()` resolves to `{ status: 'delivered' }` or `{ status: 'suppressed' }`, and `sendBatch()` to one such result per notification, in the same order. A suppressed notification is not an error, and is not in the audit events. Await these calls before you run other queries.
+
 ### Example: Analytics plugin
 
 ```typescript
@@ -766,26 +832,26 @@ import type { ServerPluginContext } from '@saas/plugins-core'
 
 export function register({ hooks }: ServerPluginContext): void {
   // DAU/MAU tracking
-  hooks.registerAction('auth:logged_in', async ({ userId, tenantId }) => {
-    await db.query('INSERT INTO plugin_analytics_active_users ...')
+  hooks.registerAction('auth:logged_in', async ({ userId, tenantId }, { tenantDb }) => {
+    await tenantDb.rawQuery('INSERT INTO plugin_analytics_active_users ...')
   })
 
   // MRR tracking
-  hooks.registerAction('billing:subscription_created', async (data) => {
+  hooks.registerAction('billing:subscription_created', async (data, { tenantDb }) => {
     const mrr = data.interval === 'year'
       ? (data.amount ?? 0) / 12
       : (data.amount ?? 0)
-    await db.query('INSERT INTO plugin_analytics_mrr ...')
+    await tenantDb.rawQuery('INSERT INTO plugin_analytics_mrr ...')
   })
 
   // Churn tracking
-  hooks.registerAction('billing:subscription_cancelled', async ({ tenantId }) => {
-    await db.query('UPDATE plugin_analytics_mrr SET churned_at = NOW() ...')
+  hooks.registerAction('billing:subscription_cancelled', async ({ tenantId }, { tenantDb }) => {
+    await tenantDb.rawQuery('UPDATE plugin_analytics_mrr SET churned_at = NOW() ...')
   })
 
   // LTV tracking
-  hooks.registerAction('billing:invoice_paid', async ({ tenantId, amountPaid }) => {
-    await db.query('UPDATE plugin_analytics_ltv SET total = total + $1 ...')
+  hooks.registerAction('billing:invoice_paid', async ({ tenantId, amountPaid }, { tenantDb }) => {
+    await tenantDb.rawQuery('UPDATE plugin_analytics_ltv SET total = total + ? ...')
   })
 }
 ```
@@ -805,7 +871,11 @@ if (outcome && outcome.succeeded > 0) {
 
 `dispatchAction` resolves to `{ succeeded, failed }`, the number of handlers that ran and that threw. Both are `0` when no plugin enabled for the tenant listens and there is no [tenantless listener](#tenantless-listeners). It never rejects because of a handler, and does not tell which plugins ran or why one failed.
 
-A handler that catches its own error counts as succeeded. When you listen to a hook of another plugin, let the error propagate if the work was not done: it is logged, and the other handlers still run.
+**Await the dispatch before you run other queries.** The listeners use your `tenantDb`, each in a savepoint: a query you run at the same time is undone with a listener that fails. The host waits for a dispatch you did not await before it commits. Pass the same number of arguments each time, because the context of a listener comes right after them.
+
+If you dispatch or call a facade inside a nested transaction, open it with a callback, `ctx.tenantDb.transaction(async (trx) => { ... })`. With `const trx = await ctx.tenantDb.transaction()` the core cannot see it, and the two wait for each other forever.
+
+A handler that catches its own error counts as succeeded, unless that error came from a query on its `tenantDb`. When you listen to a hook of another plugin, let the error propagate if the work was not done: it is logged, and the other handlers still run.
 
 ## Registering Your Plugin
 

@@ -2,9 +2,11 @@ import type { HttpContext as AdonisHttpContext } from '@adonisjs/core/http'
 import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
 import type {
   NotificationPayload,
+  NotificationResult,
   NotificationsFacade,
   PluginHttpContext,
 } from '@saas/plugins-core'
+import type Notification from '#models/notification'
 import TenantMembership from '#models/tenant_membership'
 import { auditEventEmitter } from '#services/audit_event_emitter'
 import { AUDIT_EVENT_TYPES } from '@saas/shared'
@@ -55,12 +57,16 @@ function toNotificationInput(
   }
 }
 
+function toResult(notification: Notification | null): NotificationResult {
+  return { status: notification ? 'delivered' : 'suppressed' }
+}
+
 export function createNotificationsFacade(
   pluginId: string,
   boundContext: PluginHttpContext
 ): NotificationsFacade {
   return {
-    async send(notification: NotificationPayload): Promise<void> {
+    async send(notification: NotificationPayload): Promise<NotificationResult> {
       assertFreshContext(pluginId, boundContext)
       ensureNotificationPayload(pluginId, notification)
 
@@ -76,10 +82,15 @@ export function createNotificationsFacade(
         throw new Error('Notification recipient must be a tenant member')
       }
 
-      await notificationService.send(
-        toNotificationInput(pluginId, tenantContext.tenantId, notification),
-        tenantContext.tenantDb as TransactionClient
+      const result = toResult(
+        await notificationService.send(
+          toNotificationInput(pluginId, tenantContext.tenantId, notification),
+          tenantContext.tenantDb as TransactionClient
+        )
       )
+      if (result.status === 'suppressed') {
+        return result
+      }
 
       await auditEventEmitter.emit({
         tenantId: tenantContext.tenantId,
@@ -91,9 +102,10 @@ export function createNotificationsFacade(
           notificationType: notification.type,
         },
       })
+      return result
     },
 
-    async sendBatch(notifications: NotificationPayload[]): Promise<void> {
+    async sendBatch(notifications: NotificationPayload[]): Promise<NotificationResult[]> {
       assertFreshContext(pluginId, boundContext)
 
       if (notifications.length > 100) {
@@ -120,12 +132,17 @@ export function createNotificationsFacade(
         }
       }
 
-      await notificationService.sendBatch(
+      const created = await notificationService.sendBatch(
         notifications.map((notification) =>
           toNotificationInput(pluginId, tenantContext.tenantId, notification)
         ),
         tenantContext.tenantDb as TransactionClient
       )
+      const results = created.map(toResult)
+      const count = results.filter(({ status }) => status === 'delivered').length
+      if (count === 0) {
+        return results
+      }
 
       await auditEventEmitter.emit({
         tenantId: tenantContext.tenantId,
@@ -133,9 +150,10 @@ export function createNotificationsFacade(
         actor: { type: 'plugin', id: pluginId },
         meta: {
           event: 'plugin.notification.batch_sent',
-          count: notifications.length,
+          count,
         },
       })
+      return results
     },
   }
 }

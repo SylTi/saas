@@ -24,6 +24,7 @@ import { loadAllPluginManifests } from '@saas/config/plugins/server'
 import { pluginSchemaChecker } from './plugin_schema_checker.js'
 import { pluginRouteMounter } from './plugin_route_mounter.js'
 import { pluginAbilityRegistry } from './plugin_ability_registry.js'
+import { connectListeners } from './plugin_hook_connection.js'
 import { allowEnabledPlugins } from './plugin_hook_tenant_gate.js'
 import { pluginJobRegistry } from './plugin_job_registry.js'
 import {
@@ -187,6 +188,7 @@ export default class PluginBootService {
     // 6. Register hooks
     console.log('[PluginBootService] Registering hooks...')
     hookRegistry.setTenantGate(allowEnabledPlugins)
+    hookRegistry.setConnector(connectListeners)
     const resourceFailures: ResourceFailure[] = []
     await this.forEachHealthy(registeredManifests, result, (manifest) =>
       registerHooks(manifest, resourceFailures)

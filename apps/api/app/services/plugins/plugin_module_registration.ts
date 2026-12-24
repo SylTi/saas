@@ -8,7 +8,7 @@
 import type { ActionCallback, PluginManifest } from '@saas/plugins-core'
 import { pluginRegistry, hookRegistry, FILTER_HOOKS, ACTION_HOOKS } from '@saas/plugins-core'
 import { serverPluginLoaders } from '@saas/config/plugins/server'
-import { assertHookAllowed, detachActionHandler } from './plugin_hook_capabilities.js'
+import { assertHookAllowed } from './plugin_hook_capabilities.js'
 import { resourceProviderRegistry } from './resource_provider_registry.js'
 import { namespaceRegistry } from '#services/authz/namespace_registry'
 import type { AuthzResolver } from '@saas/shared'
@@ -79,7 +79,7 @@ export async function registerHooks(
         manifest.pluginId,
         hookReg.hook === RESOURCES_HOOK
           ? isolateResourceHandler(manifest.pluginId, handler as ActionCallback, resourceFailures)
-          : detachActionHandler(manifest.pluginId, hookReg.hook, handler as ActionCallback),
+          : (handler as ActionCallback),
         {
           priority: hookReg.priority,
           tenantless: hookReg.tenantless,

@@ -5,6 +5,8 @@
  * Two types: filters (modify data) and actions (side effects).
  */
 
+import type { NotificationDeliveryRequest, TenantScopedDbClient } from './server.js'
+
 /**
  * Priority levels for hook execution.
  * Lower numbers execute first.
@@ -18,6 +20,21 @@ export const HOOK_PRIORITY = {
 } as const
 
 export type HookPriority = (typeof HOOK_PRIORITY)[keyof typeof HOOK_PRIORITY] | number
+
+/**
+ * Last argument of every plugin listener, after the arguments of the dispatch.
+ */
+export interface HookListenerContext {
+  /**
+   * Bound to the tenant of the event. Use it for every query, and never open a transaction:
+   * the caller waits with its connection, so a second one can exhaust the pool. The writes are
+   * kept when the listener returns and undone when it throws.
+   *
+   * Absent when the event has no tenant, when the plugin has no database capability, and for
+   * `tenantless` listeners.
+   */
+  tenantDb?: TenantScopedDbClient
+}
 
 /**
  * Filter callback - receives data and returns modified data.
@@ -79,7 +96,13 @@ export interface HookRegistration {
  * Type maps that plugins can augment for strongly-typed hooks.
  */
 export interface ServerActionHooks {}
-export interface ServerFilterHooks {}
+export interface ServerFilterHooks {
+  'notification:deliver': [
+    deliver: boolean,
+    notification: NotificationDeliveryRequest,
+    context: HookListenerContext,
+  ]
+}
 export interface ClientFilterHooks {}
 
 /**
@@ -156,6 +179,25 @@ export type HookTenantGate = (dispatch: {
   pluginIds: string[]
 }) => Promise<ReadonlySet<string> | null>
 
+/** Calls one plugin listener with its context. Rejects when the listener fails */
+export type HookListenerRunner = <T>(
+  listener: Pick<HookHandler, 'pluginId' | 'tenantless'>,
+  call: (context: HookListenerContext) => Promise<T>
+) => Promise<T>
+
+/**
+ * Gives the plugin listeners of a dispatch their context. Called once per dispatch, with the
+ * listeners that are going to run, one after the other, when `run` is called.
+ */
+export type HookConnector = <T>(
+  dispatch: {
+    hookName: string
+    tenantId: number | null
+    listeners: ReadonlyArray<Pick<HookHandler, 'pluginId' | 'tenantless'>>
+  },
+  run: (runListener: HookListenerRunner) => Promise<T>
+) => Promise<T>
+
 /**
  * Core-internal hook contract with dispatch APIs.
  */
@@ -192,6 +234,9 @@ export const FILTER_HOOKS = {
 
   // API responses (server-side)
   'api:response': 'api:response',
+
+  // Notifications (server-side): false suppresses the notification
+  'notification:deliver': 'notification:deliver',
 } as const
 
 export type FilterHook = (typeof FILTER_HOOKS)[keyof typeof FILTER_HOOKS]

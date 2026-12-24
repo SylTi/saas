@@ -277,9 +277,24 @@ export type NotificationPayload = {
   meta?: Record<string, unknown>
 }
 
+export type NotificationResult = {
+  /** 'suppressed' when a listener of `notification:deliver` refused it: nothing was created */
+  status: 'delivered' | 'suppressed'
+}
+
+/**
+ * The notification a listener of the `notification:deliver` filter decides about.
+ */
+export type NotificationDeliveryRequest = {
+  tenantId: number
+  recipientId: number
+  type: string
+}
+
 export interface NotificationsFacade {
-  send(notification: NotificationPayload): Promise<void>
-  sendBatch(notifications: NotificationPayload[]): Promise<void>
+  send(notification: NotificationPayload): Promise<NotificationResult>
+  /** One result per notification, in the same order */
+  sendBatch(notifications: NotificationPayload[]): Promise<NotificationResult[]>
 }
 
 /**
@@ -384,7 +399,8 @@ export type PluginPurchaseDTO = {
 
 export type PluginPurchaseFulfillmentContext = {
   /**
-   * The webhook transaction, with RLS bound to the purchase tenant.
+   * The webhook transaction, with RLS bound to the purchase tenant and no acting user:
+   * like in a public route, it only reaches rows that belong to the tenant.
    * Write fulfilment (e.g. credits) through it: if the handler throws, the
    * purchase and the webhook are rolled back and the provider retries.
    */

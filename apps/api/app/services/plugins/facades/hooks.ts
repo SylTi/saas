@@ -5,6 +5,7 @@ import type {
   PluginManifest,
 } from '@saas/plugins-core'
 import { hookRegistry } from '@saas/plugins-core'
+import { dispatchForTenant } from '../plugin_hook_connection.js'
 import { assertFreshContext, requireTenantContext } from './context.js'
 
 export function createHooksFacade(
@@ -32,8 +33,10 @@ export function createHooksFacade(
 
       assertDeclaredHook('definedHooks', hook)
 
-      const { tenantId } = requireTenantContext(boundContext)
-      return hookRegistry.dispatchActionForTenant(tenantId, hook, ...args)
+      const context = requireTenantContext(boundContext)
+      return dispatchForTenant(context, () =>
+        hookRegistry.dispatchActionForTenant(context.tenantId, hook, ...args)
+      )
     },
 
     async applyFilters<T>(hook: string, initial: T, ...args: unknown[]): Promise<T> {
@@ -41,8 +44,10 @@ export function createHooksFacade(
 
       assertDeclaredHook('definedFilters', hook)
 
-      const { tenantId } = requireTenantContext(boundContext)
-      return hookRegistry.applyFiltersForTenant(tenantId, hook, initial, ...args)
+      const context = requireTenantContext(boundContext)
+      return dispatchForTenant(context, () =>
+        hookRegistry.applyFiltersForTenant(context.tenantId, hook, initial, ...args)
+      )
     },
   }
 }

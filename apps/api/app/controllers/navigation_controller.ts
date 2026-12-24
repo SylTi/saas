@@ -16,7 +16,9 @@ import logger from '@adonisjs/core/services/logger'
 import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
 import { designRegistry, buildNavModel, type NavContext, type NavModel } from '@saas/plugins-core'
 import TenantMembership from '#models/tenant_membership'
+import { systemOps } from '#services/system_operation_service'
 import { resolveTenantSubscription } from '#services/tenant_subscription_resolver'
+import { runOnTenantTransaction } from '#utils/rls_transaction'
 import { isSafeMode } from '#utils/safe_mode'
 
 /**
@@ -77,13 +79,15 @@ export default class NavigationController {
     try {
       // Build navigation with FULL pipeline including hooks
       // This is the critical difference from web-side building
-      const nav = await buildNavModel({
-        design,
-        context,
-        skipHooks: false, // Run hooks registered in API runtime
-        skipPermissionFilter: false,
-        skipValidation: false, // Boot-fatal collision check
-      })
+      const nav = await this.withHookConnection(user, () =>
+        buildNavModel({
+          design,
+          context,
+          skipHooks: false, // Run hooks registered in API runtime
+          skipPermissionFilter: false,
+          skipValidation: false, // Boot-fatal collision check
+        })
+      )
 
       return response.ok({
         data: {
@@ -102,6 +106,24 @@ export default class NavigationController {
         message: 'Navigation model could not be built. Please contact support if this persists.',
       })
     }
+  }
+
+  /**
+   * Bind the connection of the request to the current tenant while the hooks run: their
+   * tenant check and their listeners would otherwise wait for a second one.
+   */
+  private async withHookConnection<T>(
+    { id, currentTenantId }: NonNullable<HttpContext['auth']['user']>,
+    build: () => Promise<T>
+  ): Promise<T> {
+    if (!currentTenantId) {
+      return build()
+    }
+    return systemOps.withTenantContext(
+      currentTenantId,
+      (trx) => runOnTenantTransaction(trx, currentTenantId, build),
+      id
+    )
   }
 
   /**

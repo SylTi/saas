@@ -2,7 +2,9 @@ import { test } from '@japa/runner'
 import sinon from 'sinon'
 import { HttpContext } from '@adonisjs/core/http'
 import logger from '@adonisjs/core/services/logger'
-import { detachActionHandler } from '#services/plugins/plugin_hook_capabilities'
+import type { PluginManifest } from '@saas/plugins-core'
+import { pluginCapabilityService } from '#services/plugins/plugin_capability_service'
+import { assertHookAllowed, detachActionHandler } from '#services/plugins/plugin_hook_capabilities'
 
 test.group('detachActionHandler', (group) => {
   const sandbox = sinon.createSandbox()
@@ -45,5 +47,19 @@ test.group('detachActionHandler', (group) => {
 
     assert.strictEqual(detachActionHandler('shop', 'shop:order_paid', handler), handler)
     assert.strictEqual(detachActionHandler('shop', 'app:resources.register', handler), handler)
+  })
+})
+
+test.group('notification:deliver listeners', (group) => {
+  const sandbox = sinon.createSandbox()
+  group.each.teardown(() => sandbox.restore())
+
+  test('need the capability to read the database', ({ assert }) => {
+    const manifest = { pluginId: 'preferences', tier: 'B' } as PluginManifest
+    const requireCapability = sandbox.stub(pluginCapabilityService, 'requireCapability')
+
+    assertHookAllowed(manifest, 'notification:deliver')
+
+    assert.deepEqual(requireCapability.args, [['preferences', 'app:db:read']])
   })
 })

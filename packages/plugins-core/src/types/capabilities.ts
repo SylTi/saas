@@ -178,7 +178,7 @@ export function validateCapabilitiesForTier(
 }
 
 /**
- * Capability a plugin must request to register a UI filter hook.
+ * Capability a plugin must request to register a hook.
  * Returns null for hooks that are not tied to a capability.
  */
 export function getRequiredHookCapability(hookName: string): PluginCapability | null {
@@ -192,6 +192,10 @@ export function getRequiredHookCapability(hookName: string): PluginCapability | 
   }
   if (hookName.startsWith('dashboard:')) {
     return PLUGIN_CAPABILITIES['ui:filter:dashboard']
+  }
+  // Its listeners receive a database client
+  if (hookName === 'notification:deliver') {
+    return PLUGIN_CAPABILITIES['app:db:read']
   }
   return null
 }

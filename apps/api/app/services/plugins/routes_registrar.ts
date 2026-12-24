@@ -11,8 +11,11 @@ import logger from '@adonisjs/core/services/logger'
 import type { HttpContext } from '@adonisjs/core/http'
 import type router from '@adonisjs/core/services/router'
 import type { MiddlewareFn } from '@adonisjs/core/types/http'
+import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
 import type { PluginManifest } from '@saas/plugins-core'
+import { followNestedTransactions } from '#utils/rls_transaction'
 import { pluginCapabilityService } from './plugin_capability_service.js'
+import { settleDispatches } from './plugin_hook_connection.js'
 
 // Middleware collection type
 type MiddlewareCollection = Awaited<typeof import('#start/kernel')>['middleware']
@@ -130,8 +133,12 @@ export function resolveHostContext<T extends object>(ctx: T): T {
  * Context handed to a plugin route or job handler. Without a database capability, reading the
  * tenant transaction from it is refused.
  */
-export function createPluginContext<T extends object>(ctx: T, pluginId: string): T {
+export function createPluginContext<T extends { tenantDb?: unknown }>(ctx: T, pluginId: string): T {
   if (pluginCapabilityService.canAccessDatabase(pluginId)) {
+    const tenantId = getTrustedPluginTenantId(ctx)
+    if (tenantId !== null && ctx.tenantDb) {
+      followNestedTransactions(ctx.tenantDb as TransactionClientContract, tenantId)
+    }
     return ctx
   }
 
@@ -379,6 +386,7 @@ export class RoutesRegistrar {
     const wrappedHandler: RouteHandler = async (ctx: HttpContext) => {
       captureTrustedPluginRequestScope(ctx)
       await handler(createPluginContext(ctx, pluginId))
+      await settleDispatches(ctx.tenantDb)
     }
     const route = this.router[method](fullPath, wrappedHandler)
 

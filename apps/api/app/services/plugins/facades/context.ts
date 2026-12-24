@@ -1,6 +1,7 @@
 import { HttpContext } from '@adonisjs/core/http'
 import type { PluginHttpContext } from '@saas/plugins-core'
 import { StaleFacadeUsageError } from '@saas/plugins-core'
+import { currentTenantTransaction } from '#utils/rls_transaction'
 
 export type TenantContext = { tenantId: number; tenantDb: unknown; userId: number | null }
 
@@ -48,7 +49,8 @@ export function getTenantContext(ctx: PluginHttpContext): TenantContext | null {
 
   return {
     tenantId,
-    tenantDb,
+    // Inside a nested transaction of the plugin, the one of the request would wait for its end
+    tenantDb: currentTenantTransaction(tenantId) ?? tenantDb,
     userId: isPublic ? null : (ctx.auth?.user?.id ?? null),
   }
 }

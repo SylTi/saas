@@ -8,6 +8,7 @@ import {
   type ServerPluginContext,
 } from '@saas/plugins-core'
 import type { HttpContext } from '@adonisjs/core/http'
+import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
 import Notification from '#models/notification'
 import type Tenant from '#models/tenant'
 import type User from '#models/user'
@@ -48,7 +49,10 @@ const listenerManifest: PluginManifest = {
   packageName: `@plugins/${LISTENER}`,
   version: '1.0.0',
   tier: 'B',
-  requestedCapabilities: [{ capability: 'app:routes', reason: 'Test' }],
+  requestedCapabilities: [
+    { capability: 'app:routes', reason: 'Test' },
+    { capability: 'app:db:read', reason: 'Test' },
+  ],
 }
 
 /** Payloads the listener plugin received, by hook */
@@ -57,22 +61,30 @@ let listenerFails = false
 /** What the opted-in listener was told about each tenant of `askedTenantIds` */
 let answers: boolean[] = []
 let askedTenantIds: number[] = []
+/** What the listener answers when it is asked whether to deliver a notification */
+let decide: (tenantDb: TransactionClientContract) => Promise<boolean> = async () => true
+let deliveriesAsked: object[] = []
 
 async function submit(ctx: HttpContext, { core }: ServerPluginContext): Promise<void> {
   const { hooks, notifications } = core!.forRequest(ctx)
   const outcome = await hooks!.dispatchAction(SUBMITTED, { formId: 1 })
-  await notifications!.send({
-    recipientId: Number(ctx.request.input('ownerId')),
-    type: `${SENDER}.submitted`,
-    title: 'New answer',
-  })
+  // In parallel, like a plugin that does not wait between two notifications
+  const sent = await Promise.all(
+    Array.from({ length: ctx.request.input('notifications', 1) }, () =>
+      notifications!.send({
+        recipientId: Number(ctx.request.input('ownerId')),
+        type: `${SENDER}.submitted`,
+        title: 'New answer',
+      })
+    )
+  )
   const { rows } = await ctx.tenantDb!.rawQuery(
     "SELECT current_setting('app.tenant_id', true) AS tenant, current_setting('app.user_id', true) AS actor"
   )
   if (ctx.request.input('fail')) {
     throw new Error('submission failed')
   }
-  ctx.response.created({ data: { outcome, ...rows[0] } })
+  ctx.response.created({ data: { outcome, sent, ...rows[0] } })
 }
 
 async function registerSender(context: ServerPluginContext): Promise<void> {
@@ -118,6 +130,10 @@ function registerListener({ hooks, pluginState }: ServerPluginContext): void {
     },
     { tenantless: true, priority: 100 }
   )
+  hooks.registerFilter('notification:deliver', async (_deliver, notification, { tenantDb }) => {
+    deliveriesAsked.push(notification)
+    return decide(tenantDb as TransactionClientContract)
+  })
   for (const hook of [SUBMITTED, 'team:updated', 'team:created']) {
     hooks.registerAction(hook, (payload) => {
       if (listenerFails) {
@@ -141,6 +157,8 @@ test.group('Plugin hooks and public tenant routes', (group) => {
     listenerFails = false
     answers = []
     askedTenantIds = []
+    decide = async () => true
+    deliveriesAsked = []
     ;({ tenant, owner } = await createTenant())
   })
 
@@ -177,10 +195,69 @@ test.group('Plugin hooks and public tenant routes', (group) => {
     assert.equal(response.status, 201)
     assert.deepEqual(response.body.data, {
       outcome: { succeeded: 1, failed: 0 },
+      sent: [{ status: 'delivered' }],
       tenant: String(tenant.id),
       actor: '',
     })
     assert.deepEqual(received, [{ hook: SUBMITTED, payload: { formId: 1 } }])
+    assert.equal(await countNotifications(), 1)
+  })
+
+  test('a listener suppresses a notification', async ({ assert }) => {
+    await setPluginEnabled(tenant, SENDER, true)
+    await setPluginEnabled(tenant, LISTENER, true)
+    let boundTo: unknown
+    decide = async (tenantDb) => {
+      const { rows } = await tenantDb.rawQuery("SELECT current_setting('app.tenant_id') AS tenant")
+      boundTo = rows[0].tenant
+      return false
+    }
+
+    const response = await submitForm()
+
+    assert.equal(response.status, 201)
+    assert.deepEqual(response.body.data.sent, [{ status: 'suppressed' }])
+    assert.equal(await countNotifications(), 0)
+    assert.deepEqual(deliveriesAsked, [
+      { tenantId: tenant.id, recipientId: owner.id, type: `${SENDER}.submitted` },
+    ])
+    assert.equal(boundTo, String(tenant.id))
+  })
+
+  test('a listener whose query fails and that {reaction} the error does not break the sender')
+    .with([
+      { reaction: 'throws', status: 'delivered', created: 3 },
+      { reaction: 'swallows', status: 'delivered', created: 3 },
+    ])
+    .run(async ({ assert }, { reaction, status, created }) => {
+      await setPluginEnabled(tenant, SENDER, true)
+      await setPluginEnabled(tenant, LISTENER, true)
+      decide = async (tenantDb) => {
+        try {
+          await tenantDb.rawQuery('SELECT * FROM plugin_hook_listener_missing')
+        } catch (error) {
+          if (reaction === 'throws') throw error
+        }
+        return false
+      }
+
+      const response = await submitForm({ notifications: 3 })
+
+      assert.equal(response.status, 201)
+      assert.deepEqual(response.body.data.sent, Array(3).fill({ status }))
+      assert.lengthOf(deliveriesAsked, 3)
+      assert.equal(await countNotifications(), created)
+    })
+
+  test('a listener is not asked for a tenant that disabled its plugin', async ({ assert }) => {
+    await setPluginEnabled(tenant, SENDER, true)
+    await setPluginEnabled(tenant, LISTENER, false)
+    decide = async () => false
+
+    const response = await submitForm()
+
+    assert.deepEqual(response.body.data.sent, [{ status: 'delivered' }])
+    assert.deepEqual(deliveriesAsked, [])
     assert.equal(await countNotifications(), 1)
   })
 
