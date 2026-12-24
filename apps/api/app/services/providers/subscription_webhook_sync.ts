@@ -76,6 +76,9 @@ const SUBSCRIPTION_STATUSES: Record<PaymentProviderName, Record<string, Subscrip
   },
 }
 
+/** Logged when an operator has to act */
+const STILL_BILLED = 'A replaced subscription is still billed: cancel it at the payment provider'
+
 export interface NewProviderSubscription {
   provider: PaymentProviderName
   tenantId: number
@@ -98,7 +101,7 @@ export interface ProviderSubscriptionState {
   expiresAt: DateTime | null
   /** The subscription ends at expiresAt instead of renewing */
   cancelAtPeriodEnd: boolean
-  /** The subscription pauses at expiresAt. Only Paddle can schedule that */
+  /** The subscription pauses at expiresAt (only Paddle can schedule that), or is paused now */
   pauseAtPeriodEnd?: boolean
   /** undefined when the event does not name a price we know */
   tierId?: number
@@ -200,9 +203,9 @@ export async function provisionSubscription(
   )
   const status = hasEnded ? 'cancelled' : input.status
   if (status === 'active') {
-    const replacedRows = await findActiveRows(tenantId, trx)
-    await cancelRows(replacedRows)
-    stopBillingAfterCommit(replacedRows, input, trx)
+    const billedRows = await Subscription.getBilledByProvider(tenantId, trx)
+    await cancelRows(await findActiveRows(tenantId, trx))
+    stopBillingAfterCommit(billedRows, input, trx)
   }
 
   const subscription = await Subscription.create(
@@ -225,16 +228,15 @@ export async function provisionSubscription(
 }
 
 /**
- * Two checkouts opened side by side can both be paid. Only the last one stays active here, so the
- * provider must stop billing the others. A failure is logged and does not undo the new
- * subscription.
+ * Two checkouts opened side by side can both be paid, and a tenant can buy another plan while a
+ * subscription is paused. Only the last one stays active here, so the provider must stop billing
+ * the others. A failure is logged and does not undo the new subscription.
  */
 function stopBillingAfterCommit(
-  rows: Subscription[],
+  billedRows: Subscription[],
   { provider, tenantId, cancelAtProvider }: NewProviderSubscription,
   trx: TransactionClientContract
 ): void {
-  const billedRows = rows.filter((row) => row.isProviderManaged())
   if (billedRows.length === 0) return
 
   trx.after('commit', async () => {
@@ -247,10 +249,7 @@ function stopBillingAfterCommit(
         await cancelAtProvider(providerSubscriptionId!)
         logger.info(details, 'Cancelled a replaced subscription at the payment provider')
       } catch (error) {
-        logger.error(
-          { ...details, err: error },
-          'A replaced subscription is still billed: cancel it at the payment provider'
-        )
+        logger.error({ ...details, err: error }, STILL_BILLED)
       }
     }
   })
@@ -272,7 +271,10 @@ export async function applySubscriptionState(
   if (state.status === 'active' && previousStatus !== 'active') {
     const activeRows = await findActiveRows(subscription.tenantId, trx)
     // Another paid subscription replaced this one: it must not come back
-    if (activeRows.some((row) => !row.tier.isFreeTier())) return null
+    if (activeRows.some((row) => !row.tier.isFreeTier())) {
+      await refuseRevival(subscription, state)
+      return null
+    }
     await cancelRows(activeRows)
   }
 
@@ -287,6 +289,24 @@ export async function applySubscriptionState(
     await ensureActiveSubscription(subscription.tenantId, trx)
   }
   return previousStatus
+}
+
+/**
+ * A replaced subscription is active at the provider. That is expected until the end of its paid
+ * period once it is cancelled there; otherwise the tenant pays for two subscriptions.
+ */
+async function refuseRevival(
+  subscription: Subscription,
+  state: ProviderSubscriptionState
+): Promise<void> {
+  if (!state.cancelAtPeriodEnd) {
+    const { tenantId, providerName, providerSubscriptionId } = subscription
+    logger.error({ tenantId, providerName, providerSubscriptionId }, STILL_BILLED)
+    return
+  }
+  subscription.cancelAtPeriodEnd = true
+  subscription.pauseAtPeriodEnd = false
+  await subscription.save()
 }
 
 /**
@@ -317,6 +337,7 @@ async function endSubscription(
   if (subscription.status === 'active' && (await isOutdated(event, trx))) return false
 
   subscription.status = 'cancelled'
+  subscription.pauseAtPeriodEnd = false
   await subscription.save()
   await ensureActiveSubscription(subscription.tenantId, trx)
   return true

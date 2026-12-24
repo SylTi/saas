@@ -1,6 +1,7 @@
 import { test } from '@japa/runner'
 import sinon from 'sinon'
 import { DateTime } from 'luxon'
+import logger from '@adonisjs/core/services/logger'
 import { hookRegistry } from '@saas/plugins-core'
 import DiscountCode from '#models/discount_code'
 import Subscription from '#models/subscription'
@@ -13,6 +14,8 @@ import {
   deliverPaddle,
   DRIVERS,
   lemonSqueezyEvent,
+  lemonSqueezyPaused,
+  paddleSubscriptionEvent,
   paddleTransactionCompleted,
   polarCheckout,
   polarEvent,
@@ -42,6 +45,7 @@ type SubscriptionRow = {
   status: string
   expires_at: Date | null
   cancel_at_period_end: boolean
+  pause_at_period_end: boolean
   provider_subscription_id: string | null
 }
 
@@ -438,6 +442,97 @@ for (const [name, createDriver] of Object.entries(DRIVERS)) {
   })
 }
 
+/** A pause with a resume date, as each provider that has one reports it */
+const PAUSED: Record<string, (input: SubscriptionEventInput) => string> = {
+  paddle: (input) =>
+    paddleSubscriptionEvent('subscription.updated', { ...input, status: 'paused' }, 'resume'),
+  lemonsqueezy: (input) => lemonSqueezyPaused(input, 'void'),
+}
+
+for (const [name, paused] of Object.entries(PAUSED)) {
+  test.group(`Subscription webhooks - ${name} pause`, (group) => {
+    let driver: ProviderDriver
+
+    setupWebhookGroup(group)
+    group.each.setup(() => {
+      driver = DRIVERS[name]()
+    })
+
+    async function createPaused(): Promise<Awaited<ReturnType<typeof createBuyer>>> {
+      const buyer = await createBuyer(name)
+      await driver.deliver(driver.started(buyer.input))
+      await driver.deliver(paused({ ...buyer.input, at: START.plus({ days: 1 }) }))
+      return buyer
+    }
+
+    async function billedIds(tenantId: number): Promise<Array<string | null>> {
+      const rows = await adminDb().transaction((trx) =>
+        Subscription.getBilledByProvider(tenantId, trx)
+      )
+      return rows.map((row) => row.providerSubscriptionId)
+    }
+
+    test('a paused subscription gives no access and can be billed again', async ({ assert }) => {
+      const { input, tenantId, freeTierId } = await createPaused()
+
+      assert.deepEqual(await activeTiers(tenantId), [freeTierId])
+      assert.deepEqual(await billedIds(tenantId), [input.subscriptionId])
+
+      await driver.deliver(driver.updated({ ...input, at: START.plus({ days: 2 }) }))
+
+      assert.deepEqual(await activeProviderIds(tenantId), [input.subscriptionId])
+      const row = await providerRow(input.subscriptionId)
+      assert.isFalse(row.pause_at_period_end)
+    })
+
+    test('a paused subscription that ends is not billed any more', async ({ assert }) => {
+      const { input, tenantId } = await createPaused()
+
+      await driver.deliver(driver.ended({ ...input, at: START.plus({ days: 2 }) }))
+
+      assert.isEmpty(await billedIds(tenantId))
+    })
+
+    test('buying another plan stops the paused subscription', async ({ assert }) => {
+      const { input, tenantId } = await createPaused()
+      const replacement = { ...input, subscriptionId: `sub_${uniqueId()}` }
+
+      await driver.deliver(driver.started({ ...replacement, at: START.plus({ days: 2 }) }))
+
+      assert.deepEqual(cancelledAtProvider, [input.subscriptionId])
+      assert.deepEqual(await activeProviderIds(tenantId), [replacement.subscriptionId])
+    })
+
+    test('a replaced subscription that bills again is reported until it is cancelled', async ({
+      assert,
+    }) => {
+      const { input, tenantId } = await createPaused()
+      const replacement = { ...input, subscriptionId: `sub_${uniqueId()}` }
+      await driver.deliver(driver.started({ ...replacement, at: START.plus({ days: 2 }) }))
+      const logError = sinon.stub(logger, 'error')
+
+      await driver.deliver(driver.updated({ ...input, at: START.plus({ days: 3 }) }))
+
+      assert.isTrue(logError.calledOnce)
+      const [details, message] = logError.firstCall.args as unknown as [unknown, string]
+      assert.deepEqual(details, {
+        tenantId,
+        providerName: name,
+        providerSubscriptionId: input.subscriptionId,
+      })
+      assert.match(message, /still billed/)
+      // Still found when the workspace is deleted
+      assert.includeMembers(await billedIds(tenantId), [input.subscriptionId])
+
+      await driver.deliver(driver.cancellationScheduled({ ...input, at: START.plus({ days: 4 }) }))
+
+      assert.isTrue(logError.calledOnce)
+      assert.deepEqual(await billedIds(tenantId), [replacement.subscriptionId])
+      assert.deepEqual(await activeProviderIds(tenantId), [replacement.subscriptionId])
+    })
+  })
+}
+
 test.group('Subscription webhooks - Stripe invoices', (group) => {
   setupWebhookGroup(group)
 
@@ -544,6 +639,24 @@ test.group('Subscription webhooks - Paddle transactions', (group) => {
     await assert.rejects(() => deliverPaddle(payload, 3600), /Invalid webhook signature/)
     const delayed = await deliverPaddle(payload, 60)
     assert.isTrue(delayed.processed)
+  })
+})
+
+test.group('Subscription webhooks - LemonSqueezy free pause', (group) => {
+  setupWebhookGroup(group)
+
+  test('a pause that only stops the payments keeps the access', async ({ assert }) => {
+    const driver = DRIVERS.lemonsqueezy()
+    const { input, tenantId, tierId } = await createBuyer('lemonsqueezy')
+    await driver.deliver(driver.started(input))
+
+    await driver.deliver(lemonSqueezyPaused({ ...input, at: START.plus({ days: 1 }) }, 'free'))
+
+    const active = await activeRows(tenantId)
+    assert.deepEqual(
+      active.map((row) => [row.provider_subscription_id, row.tier_id, row.pause_at_period_end]),
+      [[input.subscriptionId, tierId, false]]
+    )
   })
 })
 

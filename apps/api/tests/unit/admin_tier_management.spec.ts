@@ -146,6 +146,91 @@ test.group('Tier validators', () => {
   })
 })
 
+test.group('AdminTiersController price and level', (group) => {
+  group.each.setup(() => {
+    sinon.stub(systemOps, 'withSystemContext').callsFake((callback) => callback({} as never))
+    sinon.stub(SubscriptionTier, 'findBySlug').resolves(null)
+  })
+  group.each.teardown(() => sinon.restore())
+
+  function createContext(body: Record<string, unknown>): {
+    ctx: never
+    response: Record<'json' | 'created' | 'badRequest', sinon.SinonStub>
+  } {
+    const response = { json: sinon.stub(), created: sinon.stub(), badRequest: sinon.stub() }
+    const request = { validateUsing: async () => body }
+    return { ctx: { params: { id: 2 }, request, response } as never, response }
+  }
+
+  test('creating at level {0} with price {1}: accepted {2}')
+    .with([
+      [0, 999, false],
+      [0, 0, true],
+      [0, undefined, true],
+      [1, 999, true],
+    ] as Array<[number, number | undefined, boolean]>)
+    .run(async ({ assert }, [level, priceMonthly, accepted]) => {
+      const create = sinon.stub(SubscriptionTier, 'create').resolves(new SubscriptionTier())
+      const { ctx, response } = createContext({ slug: 'pro', name: 'Pro', level, priceMonthly })
+
+      await new AdminTiersController().store(ctx)
+
+      assert.equal(create.called, accepted)
+      assert.equal(response.badRequest.called, !accepted)
+      if (!accepted) {
+        assert.equal(response.badRequest.firstCall.args[0].error, 'ValidationError')
+      }
+    })
+
+  test('updating checks the resulting tier: {0}')
+    .with([
+      ['a paid tier moves to level 0', { level: 1, priceMonthly: '999.00' }, { level: 0 }, false],
+      [
+        'a tier at level 0 gets a price',
+        { level: 0, priceMonthly: null },
+        { priceMonthly: 5 },
+        false,
+      ],
+      [
+        'the price goes with the level',
+        { level: 1, priceMonthly: '999.00' },
+        { level: 0, priceMonthly: null },
+        true,
+      ],
+      [
+        'a tier already priced at level 0 is deactivated',
+        { level: 0, priceMonthly: '999.00' },
+        { isActive: false },
+        true,
+      ],
+      [
+        'a tier already priced at level 0 is saved from the admin form',
+        { level: 0, priceMonthly: '999.00' },
+        { name: 'Basic', level: 0, priceMonthly: 999 },
+        true,
+      ],
+      [
+        'a tier already priced at level 0 gets another price',
+        { level: 0, priceMonthly: '999.00' },
+        { priceMonthly: 1999 },
+        false,
+      ],
+      ['the free tier is renamed', { level: 0, priceMonthly: '0.00' }, { name: 'Basic' }, true],
+    ] as Array<[string, Record<string, unknown>, Record<string, unknown>, boolean]>)
+    .run(async ({ assert }, [, stored, changes, accepted]) => {
+      const tier = Object.assign(new SubscriptionTier(), { id: 2, ...stored })
+      sinon.stub(SubscriptionTier, 'findForUpdateOrFail').resolves(tier)
+      const save = sinon.stub(tier, 'save').resolves(tier)
+      const { ctx, response } = createContext(changes)
+
+      await new AdminTiersController().update(ctx)
+
+      assert.equal(save.called, accepted)
+      assert.equal(response.json.called, accepted)
+      assert.equal(response.badRequest.called, !accepted)
+    })
+})
+
 test.group('AdminTiersController responses', (group) => {
   group.each.teardown(() => sinon.restore())
 

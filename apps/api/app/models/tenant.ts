@@ -95,18 +95,6 @@ export default class Tenant extends BaseModel {
   }
 
   /**
-   * Get the subscriptions a payment provider is still billing for this tenant
-   *
-   * @param trx - Transaction client with RLS context set
-   */
-  async getProviderSubscriptions(trx: TransactionClientContract): Promise<Subscription[]> {
-    return Subscription.query({ client: trx })
-      .where('tenantId', this.id)
-      .where('status', 'active')
-      .whereNotNull('providerSubscriptionId')
-  }
-
-  /**
    * Get the tier of the active, unexpired subscription of this tenant, else the default tier
    *
    * @param trx - Optional transaction client with RLS context set

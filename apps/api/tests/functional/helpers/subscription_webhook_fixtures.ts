@@ -203,9 +203,9 @@ export function paddleEvent(type: string, at: DateTime, data: Record<string, unk
 export function paddleSubscriptionEvent(
   type: string,
   input: SubscriptionEventInput,
-  scheduledAction: 'cancel' | 'pause' | null = null
+  scheduledAction: 'cancel' | 'pause' | 'resume' | null = null
 ): string {
-  const ended = input.status === 'canceled'
+  const hasPeriod = input.status !== 'canceled' && input.status !== 'paused'
   return paddleEvent(type, input.at, {
     id: input.subscriptionId,
     status: input.status,
@@ -216,12 +216,12 @@ export function paddleSubscriptionEvent(
       effective_at: input.periodEnd.toISO(),
       resume_at: null,
     },
-    current_billing_period: ended
-      ? null
-      : {
+    current_billing_period: hasPeriod
+      ? {
           starts_at: input.periodEnd.minus({ months: 1 }).toISO(),
           ends_at: input.periodEnd.toISO(),
-        },
+        }
+      : null,
     items: [{ status: 'active', quantity: 1, price: paddlePrice(input.priceId) }],
   })
 }
@@ -295,7 +295,8 @@ export function lemonSqueezyEvent(
 function lemonSqueezySubscriptionEvent(
   eventName: string,
   input: SubscriptionEventInput,
-  endsAt: DateTime | null = null
+  endsAt: DateTime | null = null,
+  pause: { mode: 'void' | 'free'; resumes_at: string | null } | null = null
 ): string {
   const data = {
     id: input.subscriptionId,
@@ -305,12 +306,24 @@ function lemonSqueezySubscriptionEvent(
       variant_id: Number(input.priceId),
       status: input.status,
       cancelled: endsAt !== null,
+      pause,
       renews_at: input.periodEnd.toISO(),
       ends_at: endsAt?.toISO() ?? null,
       updated_at: input.at.toISO(),
     },
   }
   return lemonSqueezyEvent(eventName, input.tenantId, data, input.metadata)
+}
+
+/** The payments are paused until the end of the period */
+export function lemonSqueezyPaused(input: SubscriptionEventInput, mode: 'void' | 'free'): string {
+  const pause = { mode, resumes_at: input.periodEnd.toISO() }
+  return lemonSqueezySubscriptionEvent(
+    'subscription_updated',
+    { ...input, status: 'paused' },
+    null,
+    pause
+  )
 }
 
 function lemonSqueezyDriver(): ProviderDriver {

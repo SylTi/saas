@@ -341,7 +341,8 @@ export default class PaddleProvider implements PaymentProvider {
 
   /**
    * Cancel a subscription at the end of the paid period. Paddle refuses that while a pause is
-   * scheduled, so the pause is removed first.
+   * scheduled, so the pause is removed first. A paused subscription has no paid period left:
+   * Paddle only cancels it immediately, which also drops a scheduled resume.
    */
   async cancelSubscription(providerSubscriptionId: string): Promise<void> {
     const cancel = (): Promise<unknown> =>
@@ -351,7 +352,14 @@ export default class PaddleProvider implements PaymentProvider {
     try {
       await cancel()
     } catch (error) {
-      const { scheduledChange } = await this.paddle.subscriptions.get(providerSubscriptionId)
+      const { status, scheduledChange } =
+        await this.paddle.subscriptions.get(providerSubscriptionId)
+      if (status === 'paused') {
+        await this.paddle.subscriptions.cancel(providerSubscriptionId, {
+          effectiveFrom: 'immediately',
+        })
+        return
+      }
       if (scheduledChange?.action !== 'pause') throw error
       await this.paddle.subscriptions.update(providerSubscriptionId, { scheduledChange: null })
       await cancel()
@@ -478,7 +486,7 @@ export default class PaddleProvider implements PaymentProvider {
         status,
         expiresAt: parseProviderDate(currentBillingPeriod?.endsAt),
         cancelAtPeriodEnd: scheduledAction(data) === 'cancel',
-        pauseAtPeriodEnd: scheduledAction(data) === 'pause',
+        pauseAtPeriodEnd: paddleStatus === 'paused' || scheduledAction(data) === 'pause',
         tierId: price?.product.tierId,
       },
       event,

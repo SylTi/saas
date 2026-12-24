@@ -1,4 +1,5 @@
 import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
+import Subscription from '#models/subscription'
 import Tenant from '#models/tenant'
 import TenantMembership from '#models/tenant_membership'
 import User from '#models/user'
@@ -90,10 +91,10 @@ export class UserDeletionService {
       }
 
       // Cancelling at the provider cannot be rolled back, so it is left to an explicit action
-      const subscriptions = await tenant.getProviderSubscriptions(trx)
+      const subscriptions = await Subscription.getBilledByProvider(tenant.id, trx)
       if (subscriptions.length > 0) {
         throw new UserDeletionBlockedError(
-          `The personal workspace of this user has an active paid subscription that must be cancelled first: ${describeTenants([tenant])}`
+          `The personal workspace of this user has an active or paused paid subscription that must be cancelled first: ${describeTenants([tenant])}`
         )
       }
     }

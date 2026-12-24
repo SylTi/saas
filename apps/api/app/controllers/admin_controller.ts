@@ -159,19 +159,7 @@ export default class AdminController {
       .filter((id): id is number => id !== null)
 
     // Batch fetch subscriptions for all tenants in one query (avoids N+1)
-    const subscriptions =
-      tenantIds.length > 0
-        ? await Subscription.query()
-            .whereIn('tenantId', tenantIds)
-            .where('status', 'active')
-            .where((q) => {
-              q.whereNull('expiresAt').orWhere('expiresAt', '>', DateTime.now().toSQL())
-            })
-            .preload('tier')
-        : []
-
-    // Create a map for O(1) lookup
-    const subscriptionMap = new Map(subscriptions.map((s) => [s.tenantId, s]))
+    const subscriptionMap = await Subscription.getCurrentByTenant(tenantIds)
 
     const usersData = usersPaginated.all().map((user) => {
       const subscription = user.currentTenantId ? subscriptionMap.get(user.currentTenantId) : null
@@ -403,19 +391,7 @@ export default class AdminController {
     const tenantIds = tenantsPaginated.all().map((t) => t.id)
 
     // Batch fetch active subscriptions for all tenants in one query (avoids N+1)
-    const subscriptions =
-      tenantIds.length > 0
-        ? await Subscription.query()
-            .whereIn('tenantId', tenantIds)
-            .where('status', 'active')
-            .where((q) => {
-              q.whereNull('expiresAt').orWhere('expiresAt', '>', DateTime.now().toSQL())
-            })
-            .preload('tier')
-        : []
-
-    // Create a map for O(1) lookup
-    const subscriptionMap = new Map(subscriptions.map((s) => [s.tenantId, s]))
+    const subscriptionMap = await Subscription.getCurrentByTenant(tenantIds)
 
     const defaultTier = await SubscriptionTier.getDefaultTier()
     const tenantsData = tenantsPaginated.all().map((tenant) => {
@@ -700,6 +676,13 @@ export default class AdminController {
       return response.notFound({
         error: 'NotFoundError',
         message: 'Product not found',
+      })
+    }
+
+    if (product.provider !== data.provider) {
+      return response.badRequest({
+        error: 'ProviderMismatch',
+        message: 'Price provider must match the product provider',
       })
     }
 

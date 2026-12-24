@@ -31,7 +31,10 @@ export default class Subscription extends BaseModel {
   @column()
   declare cancelAtPeriodEnd: boolean
 
-  /** The provider stops billing at the end of the period, and may start again later */
+  /**
+   * The provider pauses this subscription at the end of the period, or has paused it when the
+   * subscription is no longer active. It may start billing again later.
+   */
   @column()
   declare pauseAtPeriodEnd: boolean
 
@@ -138,6 +141,39 @@ export default class Subscription extends BaseModel {
       .preload('tier')
       .orderBy('createdAt', 'desc')
       .first()
+  }
+
+  /**
+   * Get the subscriptions a payment provider bills for a tenant, or can bill again: the active
+   * ones and the paused ones
+   *
+   * @param trx - Transaction client with RLS context set
+   */
+  static async getBilledByProvider(
+    tenantId: number,
+    trx: TransactionClientContract
+  ): Promise<Subscription[]> {
+    return this.query({ client: trx })
+      .where('tenantId', tenantId)
+      .whereNotNull('providerSubscriptionId')
+      .where((query) => {
+        query.where('status', 'active').orWhere('pauseAtPeriodEnd', true)
+      })
+  }
+
+  /**
+   * Get the subscriptions that give access now, by tenant ID. Tenants without one are left out.
+   */
+  static async getCurrentByTenant(tenantIds: number[]): Promise<Map<number, Subscription>> {
+    if (tenantIds.length === 0) return new Map()
+
+    const subscriptions = await this.query()
+      .whereIn('tenantId', tenantIds)
+      .withScopes((scopes) => scopes.active())
+      .preload('tier')
+    return new Map(
+      subscriptions.filter((row) => !row.isExpired()).map((row) => [row.tenantId, row])
+    )
   }
 
   /**

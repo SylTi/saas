@@ -85,6 +85,7 @@ export function recordWebhooks(
   sinon.stub(Subscription, 'query').callsFake((() => {
     const query = {
       where: () => query,
+      whereNotNull: () => query,
       forUpdate: () => query,
       preload: () => query,
       first: async () => {

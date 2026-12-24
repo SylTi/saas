@@ -1,6 +1,7 @@
 import type { HttpContext } from '@adonisjs/core/http'
 import logger from '@adonisjs/core/services/logger'
 import { DateTime } from 'luxon'
+import Subscription from '#models/subscription'
 import Tenant from '#models/tenant'
 import TenantMembership from '#models/tenant_membership'
 import TenantInvitation from '#models/tenant_invitation'
@@ -68,7 +69,7 @@ export default class TenantsController {
   private async cancelProviderSubscriptions(tenant: Tenant, userId: number): Promise<boolean> {
     const subscriptions = await systemOps.withTenantContext(
       tenant.id,
-      (trx) => tenant.getProviderSubscriptions(trx),
+      (trx) => Subscription.getBilledByProvider(tenant.id, trx),
       userId
     )
     if (subscriptions.length === 0) {

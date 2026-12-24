@@ -305,6 +305,31 @@ test.group('Tenants API - deleting a paid tenant', (group) => {
     assert.isNull(member.currentTenantId)
   })
 
+  test('cancels a paused subscription too, which the provider could bill again', async ({
+    assert,
+  }) => {
+    const { owner, tenant } = await createTeam()
+    await subscribe(tenant, 'sub_paused')
+    const subscription = await Subscription.findByOrFail('providerSubscriptionId', 'sub_paused')
+    await subscription.merge({ status: 'cancelled', pauseAtPeriodEnd: true }).save()
+    const cancelSubscription = sinon.stub().resolves()
+    sinon
+      .stub(PaymentService, 'create')
+      .resolves({ cancelSubscription } as unknown as PaymentService)
+    const cookies = await loginAndGetCookie(owner.email, 'password123')
+
+    await request(BASE_URL)
+      .delete(`/api/v1/tenants/${tenant.id}`)
+      .set('Cookie', cookies)
+      .expect(200)
+
+    assert.deepEqual(
+      cancelSubscription.args.map(([row]) => row.providerSubscriptionId),
+      ['sub_paused']
+    )
+    assert.isNull(await Tenant.find(tenant.id))
+  })
+
   test('keeps the tenant when the provider cannot cancel', async ({ assert }) => {
     const { owner, member, tenant } = await createTeam()
     await subscribe(tenant, 'sub_paid')

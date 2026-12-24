@@ -7,7 +7,6 @@ const databaseId = vine.number().withoutDecimals().positive().max(MAX_DATABASE_I
 
 // Longest values that the columns hold
 const tierName = vine.string().trim().minLength(1).maxLength(50)
-const providerName = vine.string().minLength(1).maxLength(20)
 const providerId = vine.string().minLength(1).maxLength(255)
 
 /**
@@ -89,7 +88,7 @@ export const updateTierValidator = vine.compile(
 export const createProductValidator = vine.compile(
   vine.object({
     tierId: databaseId,
-    provider: providerName,
+    provider: vine.enum(paymentProviders),
     providerProductId: providerId,
   })
 )
@@ -118,7 +117,7 @@ export const listPricesValidator = vine.compile(
 export const createPriceValidator = vine.compile(
   vine.object({
     productId: databaseId,
-    provider: providerName,
+    provider: vine.enum(paymentProviders),
     providerPriceId: providerId,
     interval: vine.enum(['month', 'year']),
     currency: vine.string().fixedLength(3),

@@ -69,6 +69,18 @@ async function deleteUnusedTier(id: number): Promise<string | null> {
   }
 }
 
+const PRICED_AT_LEVEL_0 = {
+  error: 'ValidationError',
+  message:
+    'A tier with a price needs a level of 1 or more. Level 0 is for tenants that do not pay.',
+}
+
+/** Level 0 means "does not pay" to the API, the web app and the plugins */
+function isPricedAtLevel0(level: number, priceMonthly: number | null): boolean {
+  // PostgreSQL returns numeric columns as strings
+  return level === 0 && Number(priceMonthly) > 0
+}
+
 export default class AdminTiersController {
   /**
    * List all available subscription tiers
@@ -90,6 +102,11 @@ export default class AdminTiersController {
    */
   async store({ request, response }: HttpContext): Promise<void> {
     const data = await request.validateUsing(createTierValidator)
+    const level = data.level ?? 0
+    const priceMonthly = data.priceMonthly ?? null
+    if (isPricedAtLevel0(level, priceMonthly)) {
+      return response.badRequest(PRICED_AT_LEVEL_0)
+    }
 
     const slug = data.slug.toLowerCase()
     const existing = await SubscriptionTier.findBySlug(slug)
@@ -103,9 +120,9 @@ export default class AdminTiersController {
     const tier = await SubscriptionTier.create({
       slug,
       name: data.name,
-      level: data.level ?? 0,
+      level,
       maxTeamMembers: data.maxTeamMembers ?? null,
-      priceMonthly: data.priceMonthly ?? null,
+      priceMonthly,
       yearlyDiscountPercent: data.yearlyDiscountPercent ?? null,
       features: data.features ?? null,
       isActive: data.isActive ?? true,
@@ -125,8 +142,17 @@ export default class AdminTiersController {
 
     const tier = await systemOps.withSystemContext(async (trx) => {
       const lockedTier = await SubscriptionTier.findForUpdateOrFail(params.id, trx)
-      return lockedTier.merge(data).save()
+      const { level, priceMonthly } = lockedTier
+      lockedTier.merge(data)
+      // A tier that is already priced at level 0 can still be renamed or withdrawn
+      const isRepriced =
+        lockedTier.level !== level || Number(lockedTier.priceMonthly) !== Number(priceMonthly)
+      if (isRepriced && isPricedAtLevel0(lockedTier.level, lockedTier.priceMonthly)) return null
+      return lockedTier.save()
     })
+    if (!tier) {
+      return response.badRequest(PRICED_AT_LEVEL_0)
+    }
 
     response.json({
       data: serializeTier(tier),

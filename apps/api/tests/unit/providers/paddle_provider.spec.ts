@@ -269,6 +269,22 @@ test.group('Paddle Provider - API calls', (group) => {
     assert.isTrue(update.calledOnce)
   })
 
+  test('cancels a paused subscription immediately, the only way Paddle accepts', async ({
+    assert,
+  }) => {
+    const client = new Paddle('pdl_test_key')
+    const cancel = sinon.stub(client.subscriptions, 'cancel').resolves()
+    cancel.onFirstCall().rejects(new Error('subscription_cannot_be_canceled'))
+    const paused = { status: 'paused', scheduledChange: { action: 'resume' } }
+    sinon.stub(client.subscriptions, 'get').resolves(paused as never)
+    const update = sinon.stub(client.subscriptions, 'update').resolves()
+
+    await createProvider(client).cancelSubscription('sub_1')
+
+    assert.deepEqual(cancel.secondCall.args, ['sub_1', { effectiveFrom: 'immediately' }])
+    assert.isFalse(update.called)
+  })
+
   test('reports ended and non-renewing subscriptions as cancelled', async ({ assert }) => {
     const client = new Paddle('pdl_test_key')
     const get = sinon.stub(client.subscriptions, 'get')

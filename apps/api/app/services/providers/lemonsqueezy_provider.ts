@@ -25,6 +25,7 @@ import type {
 import PaymentCustomer from '#models/payment_customer'
 import Price from '#models/price'
 import type { WebhookEventClaim } from '#models/processed_webhook_event'
+import type { SubscriptionStatus } from '#models/subscription'
 import { discountNotSupported, readDiscountRedemption } from '#services/providers/checkout_discount'
 import {
   applySubscriptionState,
@@ -88,6 +89,21 @@ const SUBSCRIPTION_STATE_EVENTS = new Set([
  */
 function subscriptionPeriodEnd(attributes: Record<string, unknown>): DateTime | null {
   return parseProviderDate(attributes.ends_at) ?? parseProviderDate(attributes.renews_at)
+}
+
+function isPaused(attributes: Record<string, unknown>): boolean {
+  // The SDK types name both
+  return attributes.status === 'paused' || attributes.status === 'pause'
+}
+
+/**
+ * Access of a subscription. A pause in "free" mode only stops the payments: the customer keeps
+ * the service.
+ */
+function subscriptionStatus(attributes: Record<string, unknown>): SubscriptionStatus {
+  const pause = attributes.pause as { mode?: string } | null | undefined
+  if (isPaused(attributes) && pause?.mode === 'free') return 'active'
+  return mapProviderStatus('lemonsqueezy', attributes.status as string)
 }
 
 /**
@@ -435,7 +451,7 @@ export default class LemonSqueezyProvider implements PaymentProvider {
         tierId: price.product.tierId,
         customerId,
         providerSubscriptionId: subscriptionId,
-        status: mapProviderStatus(this.name, attributes.status as string),
+        status: subscriptionStatus(attributes),
         expiresAt: subscriptionPeriodEnd(attributes),
         cancelAtPeriodEnd: attributes.cancelled === true,
         // The webhook does not name the checkout
@@ -477,7 +493,7 @@ export default class LemonSqueezyProvider implements PaymentProvider {
     }
 
     const lsStatus = attributes.status as string
-    const status = mapProviderStatus(this.name, lsStatus)
+    const status = subscriptionStatus(attributes)
 
     // The plan may have changed
     const variantId = attributes.variant_id as number | undefined
@@ -489,6 +505,7 @@ export default class LemonSqueezyProvider implements PaymentProvider {
         status,
         expiresAt: subscriptionPeriodEnd(attributes),
         cancelAtPeriodEnd: attributes.cancelled === true,
+        pauseAtPeriodEnd: status !== 'active' && isPaused(attributes),
         tierId: price?.product.tierId,
       },
       event,

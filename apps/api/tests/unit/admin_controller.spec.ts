@@ -110,8 +110,8 @@ test.group('Admin billing validators', () => {
       })
     })
 
-  test('provider names and ids longer than their columns are refused', async ({ assert }) => {
-    const product = { tierId: 2, provider: 'p'.repeat(20), providerProductId: 'i'.repeat(255) }
+  test('unknown providers and ids longer than their columns are refused', async ({ assert }) => {
+    const product = { tierId: 2, provider: 'lemonsqueezy', providerProductId: 'i'.repeat(255) }
     const price = {
       productId: 1,
       provider: product.provider,
@@ -120,16 +120,16 @@ test.group('Admin billing validators', () => {
       currency: 'usd',
       unitAmount: 100,
     }
-    const longName = { provider: 'p'.repeat(21) }
+    const unknownName = { provider: 'other' }
     const longProductId = { providerProductId: 'i'.repeat(256) }
     const longPriceId = { providerPriceId: 'i'.repeat(256) }
 
     assert.containSubset(await createProductValidator.validate(product), product)
     assert.containSubset(await createPriceValidator.validate(price), price)
-    await assert.rejects(() => createProductValidator.validate({ ...product, ...longName }))
+    await assert.rejects(() => createProductValidator.validate({ ...product, ...unknownName }))
     await assert.rejects(() => createProductValidator.validate({ ...product, ...longProductId }))
     await assert.rejects(() => updateProductValidator.validate(longProductId))
-    await assert.rejects(() => createPriceValidator.validate({ ...price, ...longName }))
+    await assert.rejects(() => createPriceValidator.validate({ ...price, ...unknownName }))
     await assert.rejects(() => createPriceValidator.validate({ ...price, ...longPriceId }))
     await assert.rejects(() => updatePriceValidator.validate(longPriceId))
   })
