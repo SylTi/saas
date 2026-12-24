@@ -104,7 +104,6 @@ export default function AdminStripePage(): React.ReactElement {
 
   // Price dialog state
   const [isPriceDialogOpen, setIsPriceDialogOpen] = useState(false)
-  const [editingPrice, setEditingPrice] = useState<StripePriceDTO | null>(null)
   const [priceForm, setPriceForm] = useState<PriceFormState>(defaultPriceForm)
 
   const fetchData = useCallback(async (): Promise<void> => {
@@ -217,7 +216,6 @@ export default function AdminStripePage(): React.ReactElement {
       ...defaultPriceForm,
       productId: productId ? String(productId) : "",
     })
-    setEditingPrice(null)
     setIsPriceDialogOpen(true)
   }
 
@@ -233,23 +231,16 @@ export default function AdminStripePage(): React.ReactElement {
 
     try {
       setActionLoading(true)
-      if (editingPrice) {
-        await adminBillingApi.updatePrice(editingPrice.id, {
-          isActive: priceForm.isActive,
-        })
-        toast.success(t("adminStripe.priceUpdateSuccess"))
-      } else {
-        await adminBillingApi.createPrice({
-          productId: Number(priceForm.productId),
-          providerPriceId: priceForm.providerPriceId.trim(),
-          interval: priceForm.interval,
-          currency: priceForm.currency,
-          unitAmount: Number(priceForm.unitAmount),
-          taxBehavior: priceForm.taxBehavior,
-          isActive: priceForm.isActive,
-        })
-        toast.success(t("adminStripe.priceCreateSuccess"))
-      }
+      await adminBillingApi.createPrice({
+        productId: Number(priceForm.productId),
+        providerPriceId: priceForm.providerPriceId.trim(),
+        interval: priceForm.interval,
+        currency: priceForm.currency,
+        unitAmount: Number(priceForm.unitAmount),
+        taxBehavior: priceForm.taxBehavior,
+        isActive: priceForm.isActive,
+      })
+      toast.success(t("adminStripe.priceCreateSuccess"))
       setIsPriceDialogOpen(false)
       fetchData()
     } catch (error) {
@@ -646,7 +637,7 @@ export default function AdminStripePage(): React.ReactElement {
         <DialogContent className="max-w-md">
           <DialogHeader>
             <DialogTitle>
-              {editingPrice ? t("adminStripe.editPrice") : t("adminStripe.addStripePrice")}
+              {t("adminStripe.addStripePrice")}
             </DialogTitle>
             <DialogDescription>
               {t("adminStripe.priceDialogDescription")}
@@ -660,7 +651,6 @@ export default function AdminStripePage(): React.ReactElement {
                 onValueChange={(v) =>
                   setPriceForm((prev) => ({ ...prev, productId: v }))
                 }
-                disabled={!!editingPrice}
               >
                 <SelectTrigger id="price-product">
                   <SelectValue placeholder={t("adminStripe.selectProduct")} />
@@ -686,7 +676,6 @@ export default function AdminStripePage(): React.ReactElement {
                     providerPriceId: e.target.value,
                   }))
                 }
-                disabled={!!editingPrice}
               />
             </div>
             <div className="grid grid-cols-2 gap-4">
@@ -700,7 +689,6 @@ export default function AdminStripePage(): React.ReactElement {
                       interval: v as "month" | "year",
                     }))
                   }
-                  disabled={!!editingPrice}
                 >
                   <SelectTrigger id="price-interval">
                     <SelectValue />
@@ -718,7 +706,6 @@ export default function AdminStripePage(): React.ReactElement {
                   onValueChange={(v) =>
                     setPriceForm((prev) => ({ ...prev, currency: v }))
                   }
-                  disabled={!!editingPrice}
                 >
                   <SelectTrigger id="price-currency">
                     <SelectValue />
@@ -744,7 +731,6 @@ export default function AdminStripePage(): React.ReactElement {
                       unitAmount: e.target.value,
                     }))
                   }
-                  disabled={!!editingPrice}
                 />
               </div>
               <div>
@@ -757,7 +743,6 @@ export default function AdminStripePage(): React.ReactElement {
                       taxBehavior: v as "inclusive" | "exclusive",
                     }))
                   }
-                  disabled={!!editingPrice}
                 >
                   <SelectTrigger id="price-tax">
                     <SelectValue />
@@ -796,7 +781,7 @@ export default function AdminStripePage(): React.ReactElement {
               {actionLoading && (
                 <Loader2 className="h-4 w-4 mr-2 animate-spin" />
               )}
-              {editingPrice ? t("adminStripe.update") : t("adminStripe.addPrice")}
+              {t("adminStripe.addPrice")}
             </Button>
           </DialogFooter>
         </DialogContent>
