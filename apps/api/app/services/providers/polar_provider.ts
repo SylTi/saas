@@ -21,7 +21,7 @@ import type { WebhookEventClaim } from '#models/processed_webhook_event'
 import { discountNotSupported, readDiscountRedemption } from '#services/providers/checkout_discount'
 import {
   applySubscriptionState,
-  endSubscription,
+  endProviderSubscription,
   extendPaidPeriod,
   findProviderSubscription,
   mapProviderStatus,
@@ -31,7 +31,6 @@ import {
 } from '#services/providers/subscription_webhook_sync'
 import {
   announceInvoicePaid,
-  announceSubscriptionCancelled,
   announceSubscriptionCreated,
   announceSubscriptionUpdated,
 } from '#services/providers/subscription_announcements'
@@ -105,13 +104,7 @@ export default class PolarProvider implements PaymentProvider {
     const { tenant, priceId, successUrl, metadata, discount } = params
 
     // Get the price from our database
-    const price = await Price.query()
-      .where('id', priceId)
-      .where('provider', this.name)
-      .preload('product', (query) => {
-        query.preload('tier')
-      })
-      .firstOrFail()
+    const price = await Price.findForProviderOrFail(priceId, this.name)
 
     if (app.inTest) {
       return { sessionId: 'test_session', url: successUrl }
@@ -195,12 +188,7 @@ export default class PolarProvider implements PaymentProvider {
   async createCustomerPortalSession(params: CustomerPortalParams): Promise<CustomerPortalResult> {
     const { tenant, returnUrl } = params
 
-    // Find existing payment customer
-    const paymentCustomer = await PaymentCustomer.findByTenant(tenant.tenantId, this.name)
-
-    if (!paymentCustomer) {
-      throw new Error('No payment customer found for this tenant')
-    }
+    const paymentCustomer = await PaymentCustomer.requireByTenant(tenant.tenantId, this.name)
 
     if (app.inTest) {
       return { url: returnUrl }
@@ -554,12 +542,7 @@ export default class PolarProvider implements PaymentProvider {
       return
     }
 
-    const subscription = await findProviderSubscription(this.name, polarSubscriptionId, trx)
-    if (!subscription || !(await endSubscription(subscription, event, trx))) {
-      return
-    }
-
-    announceSubscriptionCancelled(this.name, subscription, { polarSubscriptionId }, trx)
+    await endProviderSubscription(polarSubscriptionId, event, { polarSubscriptionId }, trx)
   }
 
   /**

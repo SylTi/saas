@@ -21,16 +21,15 @@ import type { WebhookEventClaim } from '#models/processed_webhook_event'
 import { readDiscountRedemption } from '#services/providers/checkout_discount'
 import {
   applySubscriptionState,
-  endSubscription,
+  endProviderSubscription,
   findProviderSubscription,
   mapProviderStatus,
   parseProviderDate,
   processWebhookEvent,
   provisionSubscription,
+  reportPaymentFailure,
 } from '#services/providers/subscription_webhook_sync'
 import {
-  announcePaymentFailed,
-  announceSubscriptionCancelled,
   announceSubscriptionCreated,
   announceSubscriptionUpdated,
 } from '#services/providers/subscription_announcements'
@@ -98,13 +97,7 @@ export default class PaddleProvider implements PaymentProvider {
     const { tenant, priceId, successUrl, metadata, discount } = params
 
     // Get the price from our database
-    const price = await Price.query()
-      .where('id', priceId)
-      .where('provider', this.name)
-      .preload('product', (query) => {
-        query.preload('tier')
-      })
-      .firstOrFail()
+    const price = await Price.findForProviderOrFail(priceId, this.name)
 
     // Check if we have an existing Paddle customer
     let customerId: string | undefined
@@ -186,12 +179,7 @@ export default class PaddleProvider implements PaymentProvider {
   async createCustomerPortalSession(params: CustomerPortalParams): Promise<CustomerPortalResult> {
     const { tenant, returnUrl } = params
 
-    // Find existing payment customer
-    const paymentCustomer = await PaymentCustomer.findByTenant(tenant.tenantId, this.name)
-
-    if (!paymentCustomer) {
-      throw new Error('No payment customer found for this tenant')
-    }
+    const paymentCustomer = await PaymentCustomer.requireByTenant(tenant.tenantId, this.name)
 
     if (app.inTest) {
       return { url: returnUrl }
@@ -496,12 +484,7 @@ export default class PaddleProvider implements PaymentProvider {
     trx: TransactionClientContract
   ): Promise<void> {
     const paddleSubscriptionId = data.id as string
-    const subscription = await findProviderSubscription(this.name, paddleSubscriptionId, trx)
-    if (!subscription || !(await endSubscription(subscription, event, trx))) {
-      return
-    }
-
-    announceSubscriptionCancelled(this.name, subscription, { paddleSubscriptionId }, trx)
+    await endProviderSubscription(paddleSubscriptionId, event, { paddleSubscriptionId }, trx)
   }
 
   /**
@@ -513,14 +496,9 @@ export default class PaddleProvider implements PaymentProvider {
   ): Promise<void> {
     const paddleSubscriptionId = data.subscriptionId as string | null
     const transactionId = data.id as string
-    const subscription = paddleSubscriptionId
-      ? await findProviderSubscription(this.name, paddleSubscriptionId, trx)
-      : null
-
-    announcePaymentFailed(
+    await reportPaymentFailure(
       this.name,
       {
-        tenantId: subscription?.tenantId ?? null,
         subscriptionId: paddleSubscriptionId,
         invoiceId: transactionId,
         resource: { type: 'transaction', id: transactionId },

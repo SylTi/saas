@@ -12,6 +12,11 @@ import {
   recordDiscountRedemption,
   type DiscountRedemption,
 } from '#services/providers/checkout_discount'
+import {
+  announcePaymentFailed,
+  announceSubscriptionCancelled,
+  type PaymentFailure,
+} from '#services/providers/subscription_announcements'
 import { retryOnActiveSubscriptionConflict } from '#utils/active_subscription_conflict'
 import { setRlsContext, setSystemRlsContext } from '#utils/rls_context'
 
@@ -278,9 +283,26 @@ export async function applySubscriptionState(
 }
 
 /**
+ * End the subscription a final event is about and announce it. Subscriptions created outside our
+ * system are ignored.
+ */
+export async function endProviderSubscription(
+  providerSubscriptionId: string,
+  event: WebhookEventClaim,
+  meta: Record<string, unknown>,
+  trx: TransactionClientContract
+): Promise<void> {
+  const subscription = await findProviderSubscription(event.provider, providerSubscriptionId, trx)
+  if (!subscription || !(await endSubscription(subscription, event, trx))) {
+    return
+  }
+  announceSubscriptionCancelled(event.provider, subscription, meta, trx)
+}
+
+/**
  * End a subscription. Returns false when a later event already reported it active again.
  */
-export async function endSubscription(
+async function endSubscription(
   subscription: Subscription,
   event: WebhookEventClaim,
   trx: TransactionClientContract
@@ -291,6 +313,21 @@ export async function endSubscription(
   await subscription.save()
   await ensureActiveSubscription(subscription.tenantId, trx)
   return true
+}
+
+/**
+ * Announce a failed payment, with the tenant when its subscription is known. Access does not
+ * change: the provider retries the payment and reports the status of the subscription separately.
+ */
+export async function reportPaymentFailure(
+  provider: PaymentProviderName,
+  failure: Omit<PaymentFailure, 'tenantId'>,
+  trx: TransactionClientContract
+): Promise<void> {
+  const subscription = failure.subscriptionId
+    ? await findProviderSubscription(provider, failure.subscriptionId, trx)
+    : null
+  announcePaymentFailed(provider, { ...failure, tenantId: subscription?.tenantId ?? null }, trx)
 }
 
 /**

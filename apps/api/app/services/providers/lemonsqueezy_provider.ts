@@ -28,18 +28,17 @@ import type { WebhookEventClaim } from '#models/processed_webhook_event'
 import { discountNotSupported, readDiscountRedemption } from '#services/providers/checkout_discount'
 import {
   applySubscriptionState,
-  endSubscription,
+  endProviderSubscription,
   extendPaidPeriod,
   findProviderSubscription,
   mapProviderStatus,
   parseProviderDate,
   processWebhookEvent,
   provisionSubscription,
+  reportPaymentFailure,
 } from '#services/providers/subscription_webhook_sync'
 import {
   announceInvoicePaid,
-  announcePaymentFailed,
-  announceSubscriptionCancelled,
   announceSubscriptionCreated,
   announceSubscriptionUpdated,
 } from '#services/providers/subscription_announcements'
@@ -131,13 +130,7 @@ export default class LemonSqueezyProvider implements PaymentProvider {
     const { tenant, priceId, successUrl, metadata, discount } = params
 
     // Get the price from our database
-    const price = await Price.query()
-      .where('id', priceId)
-      .where('provider', this.name)
-      .preload('product', (query) => {
-        query.preload('tier')
-      })
-      .firstOrFail()
+    const price = await Price.findForProviderOrFail(priceId, this.name)
 
     if (app.inTest) {
       return { sessionId: 'test_session', url: successUrl }
@@ -253,10 +246,7 @@ export default class LemonSqueezyProvider implements PaymentProvider {
   async createCustomerPortalSession(params: CustomerPortalParams): Promise<CustomerPortalResult> {
     const { tenant, returnUrl } = params
 
-    const customer = await PaymentCustomer.findByTenant(tenant.tenantId, this.name)
-    if (!customer) {
-      throw new Error('No payment customer found for this tenant')
-    }
+    const customer = await PaymentCustomer.requireByTenant(tenant.tenantId, this.name)
 
     if (app.inTest) {
       return { url: returnUrl }
@@ -517,13 +507,8 @@ export default class LemonSqueezyProvider implements PaymentProvider {
     trx: TransactionClientContract
   ): Promise<void> {
     const providerSubscriptionId = String(body.data.id)
-    const subscription = await findProviderSubscription(this.name, providerSubscriptionId, trx)
-    if (!subscription || !(await endSubscription(subscription, event, trx))) {
-      return
-    }
-
     const meta = { lemonSqueezySubscriptionId: providerSubscriptionId }
-    announceSubscriptionCancelled(this.name, subscription, meta, trx)
+    await endProviderSubscription(providerSubscriptionId, event, meta, trx)
   }
 
   /**
@@ -535,14 +520,9 @@ export default class LemonSqueezyProvider implements PaymentProvider {
   ): Promise<void> {
     const attributes = body.data.attributes
     const subscriptionId = attributes.subscription_id ? String(attributes.subscription_id) : null
-    const subscription = subscriptionId
-      ? await findProviderSubscription(this.name, subscriptionId, trx)
-      : null
-
-    announcePaymentFailed(
+    await reportPaymentFailure(
       this.name,
       {
-        tenantId: subscription?.tenantId ?? null,
         subscriptionId,
         invoiceId: body.data.id,
         resource: { type: 'subscription_invoice', id: body.data.id },

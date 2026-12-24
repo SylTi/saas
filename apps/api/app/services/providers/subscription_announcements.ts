@@ -20,8 +20,17 @@ interface ReportedPrice {
 
 type AuditMeta = Record<string, unknown>
 
+export interface PaymentFailure {
+  tenantId: number | null
+  /** Provider ID; the subscription may be unknown to us */
+  subscriptionId: string | null
+  invoiceId: string | undefined
+  resource: AuditEventResource
+  meta: AuditMeta
+}
+
 function announce(hook: string, payload: Record<string, unknown>): void {
-  hookRegistry.doAction(hook, payload).catch(() => {})
+  void hookRegistry.doAction(hook, payload)
 }
 
 export function announceSubscriptionCreated(
@@ -95,18 +104,9 @@ export function announceSubscriptionCancelled(
   })
 }
 
-/**
- * @param failure.subscriptionId - Provider ID; the subscription may be unknown to us
- */
 export function announcePaymentFailed(
   provider: PaymentProviderName,
-  failure: {
-    tenantId: number | null
-    subscriptionId: string | null
-    invoiceId: string | undefined
-    resource: AuditEventResource
-    meta: AuditMeta
-  },
+  failure: PaymentFailure,
   trx: TransactionClientContract
 ): void {
   const { tenantId, subscriptionId, invoiceId, resource, meta } = failure
