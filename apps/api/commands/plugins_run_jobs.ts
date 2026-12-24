@@ -2,11 +2,17 @@ import { BaseCommand, args } from '@adonisjs/core/ace'
 import type { CommandOptions } from '@adonisjs/core/types/ace'
 import { pluginRegistry } from '@saas/plugins-core'
 import { pluginBootService } from '#services/plugins/plugin_boot_service'
-import { pluginJobRegistry } from '#services/plugins/plugin_job_registry'
-import { runPluginJobs } from '#services/plugins/plugin_job_runner'
+import { pluginJobRegistry, type PluginJob } from '#services/plugins/plugin_job_registry'
+import { runPluginJobs, type PluginJobResult } from '#services/plugins/plugin_job_runner'
+import { importOptional } from '#utils/optional_import'
 
 /** Time to close the connections once the jobs are done */
 const EXIT_GRACE_MS = 5000
+
+/** Optional module that adds its own work before and after the jobs */
+interface JobRunExtension {
+  aroundJobRun<T>(run: () => Promise<T>): Promise<T>
+}
 
 /**
  * Plugins Run Jobs Command
@@ -48,7 +54,7 @@ export default class PluginsRunJobs extends BaseCommand {
       return
     }
 
-    for (const { pluginId, name, status } of await runPluginJobs(jobs)) {
+    for (const { pluginId, name, status } of await this.runWithExtension(jobs)) {
       const line = `${pluginId} ${name}: ${status}`
       // A scheduler that names a plugin expects it to run
       if (status === 'failed' || (status === 'inactive' && this.pluginId)) {
@@ -58,6 +64,20 @@ export default class PluginsRunJobs extends BaseCommand {
         this.logger.info(line)
       }
     }
+  }
+
+  private async runWithExtension(jobs: PluginJob[]): Promise<PluginJobResult[]> {
+    const extension = await this.loadExtension()
+    const run = (): Promise<PluginJobResult[]> => runPluginJobs(jobs)
+    return extension ? extension.aroundJobRun(run) : run()
+  }
+
+  private async loadExtension(): Promise<JobRunExtension | null> {
+    return importOptional(
+      // @ts-ignore - Optional module: not installed by default
+      () => import('#services/plugins/plugin_jobs_enterprise'),
+      'services/plugins/plugin_jobs_enterprise'
+    )
   }
 
   /**

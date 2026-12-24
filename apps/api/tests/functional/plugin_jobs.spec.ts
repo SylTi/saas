@@ -443,6 +443,32 @@ test.group('Plugin jobs', (group) => {
     unknown.assertExitCode(1)
   })
 
+  test('the command runs the jobs {$self}')
+    .with(['without an extension', 'inside the extension'])
+    .run(async ({ assert }, mode) => {
+      await createTenantWithPlugin()
+      const steps: string[] = []
+      pluginJobRegistry.register(PLUGIN_ID, 'cleanup', () => {
+        steps.push('job')
+      })
+      const aroundJobRun = async <T>(runJobs: () => Promise<T>): Promise<T> => {
+        steps.push('before')
+        const results = await runJobs()
+        steps.push('after')
+        return results
+      }
+      const extension = mode === 'inside the extension' ? { aroundJobRun } : null
+      const prototype = PluginsRunJobs.prototype as unknown as {
+        loadExtension(): Promise<unknown>
+      }
+      sandbox.stub(prototype, 'loadExtension').resolves(extension)
+
+      const command = await runCommand([PLUGIN_ID])
+
+      command.assertSucceeded()
+      assert.deepEqual(steps, extension ? ['before', 'job', 'after'] : ['job'])
+    })
+
   test('the command fails when the named plugin is quarantined', async ({ assert }) => {
     const handler = sandbox.stub()
     pluginJobRegistry.register(PLUGIN_ID, 'cleanup', handler)
