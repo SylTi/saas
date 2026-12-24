@@ -61,13 +61,6 @@ export class AuthzDeniedError extends Error {
 }
 
 /**
- * Type guard to check if error is AuthzDeniedError.
- */
-export function isAuthzDeniedError(error: unknown): error is AuthzDeniedError {
-  return error instanceof AuthzDeniedError
-}
-
-/**
  * Thrown when a namespace is already registered.
  */
 export class NamespaceConflictError extends Error {
@@ -86,34 +79,4 @@ export class NamespaceConflictError extends Error {
     this.existingPluginId = existingPluginId
     this.newPluginId = newPluginId
   }
-}
-
-/**
- * Type guard to check if error is NamespaceConflictError.
- */
-export function isNamespaceConflictError(error: unknown): error is NamespaceConflictError {
-  return error instanceof NamespaceConflictError
-}
-
-/**
- * Thrown when no resolver is found for a namespace.
- */
-export class NamespaceNotFoundError extends Error {
-  readonly code = 'NAMESPACE_NOT_FOUND' as const
-  readonly namespace: string
-  readonly ability: string
-
-  constructor(namespace: string, ability: string) {
-    super(`No authorization resolver found for namespace "${namespace}" (ability: "${ability}")`)
-    this.name = 'NamespaceNotFoundError'
-    this.namespace = namespace
-    this.ability = ability
-  }
-}
-
-/**
- * Type guard to check if error is NamespaceNotFoundError.
- */
-export function isNamespaceNotFoundError(error: unknown): error is NamespaceNotFoundError {
-  return error instanceof NamespaceNotFoundError
 }

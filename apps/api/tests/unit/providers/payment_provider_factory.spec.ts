@@ -117,36 +117,3 @@ test.group('Payment Provider Factory - Unknown Provider', () => {
     }
   })
 })
-
-test.group('Payment Provider Factory - Error Type Guards', () => {
-  test('isPaymentProviderConfigError correctly identifies PaymentProviderConfigError', async ({
-    assert,
-  }) => {
-    const { PaymentProviderConfigError, isPaymentProviderConfigError } =
-      await import('#exceptions/billing_errors')
-
-    const configError = new PaymentProviderConfigError('paddle', 'PADDLE_API_KEY')
-    const genericError = new Error('something went wrong')
-
-    assert.isTrue(isPaymentProviderConfigError(configError))
-    assert.isFalse(isPaymentProviderConfigError(genericError))
-    assert.isFalse(isPaymentProviderConfigError(null))
-    assert.isFalse(isPaymentProviderConfigError(undefined))
-    assert.isFalse(isPaymentProviderConfigError('string error'))
-  })
-
-  test('isWebhookVerificationError correctly identifies WebhookVerificationError', async ({
-    assert,
-  }) => {
-    const { WebhookVerificationError, isWebhookVerificationError } =
-      await import('#exceptions/billing_errors')
-
-    const webhookError = new WebhookVerificationError('paddle', 'Invalid signature')
-    const genericError = new Error('something went wrong')
-
-    assert.isTrue(isWebhookVerificationError(webhookError))
-    assert.isFalse(isWebhookVerificationError(genericError))
-    assert.isFalse(isWebhookVerificationError(null))
-    assert.isFalse(isWebhookVerificationError(undefined))
-  })
-})

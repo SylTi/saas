@@ -71,13 +71,6 @@ export class PaymentProviderConfigError extends Error {
 }
 
 /**
- * Type guard to check if error is PaymentProviderConfigError
- */
-export function isPaymentProviderConfigError(error: unknown): error is PaymentProviderConfigError {
-  return error instanceof PaymentProviderConfigError
-}
-
-/**
  * Thrown when a webhook signature verification fails
  */
 export class WebhookVerificationError extends Error {
@@ -89,11 +82,4 @@ export class WebhookVerificationError extends Error {
     this.name = 'WebhookVerificationError'
     this.provider = provider
   }
-}
-
-/**
- * Type guard to check if error is WebhookVerificationError
- */
-export function isWebhookVerificationError(error: unknown): error is WebhookVerificationError {
-  return error instanceof WebhookVerificationError
 }
