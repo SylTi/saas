@@ -215,13 +215,3 @@ router
   })
   .prefix('/api/v1/plugins')
   .use([middleware.auth(), middleware.tenant(), apiThrottle])
-
-/**
- * Mount plugin routes.
- * This is called after all plugins have been registered.
- * Note: The actual mounting happens in plugin_boot_service.
- */
-export async function mountPluginRoutes(): Promise<void> {
-  console.log('[routes_plugins] Plugin routes initialized')
-  // Routes are mounted by plugin_boot_service via pluginRouteMounter
-}

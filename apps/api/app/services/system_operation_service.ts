@@ -150,41 +150,6 @@ export default class SystemOperationService {
       return callback(trx)
     })
   }
-
-  /**
-   * Execute a cross-tenant lookup followed by tenant-scoped operations.
-   *
-   * Common pattern for webhooks:
-   * 1. Start with system context to find the relevant tenant
-   * 2. Switch to tenant context for the actual operations
-   *
-   * SECURITY JUSTIFICATION:
-   * - Webhooks receive data without tenant context
-   * - Need system context to find which tenant the event relates to
-   * - After identifying tenant, operations should be tenant-scoped
-   *
-   * @param lookupFn - Function to determine tenant ID using system context
-   * @param operationFn - Function to execute with tenant context
-   * @returns Result of the operation function
-   */
-  async lookupThenOperate<T>(
-    lookupFn: (trx: TransactionClientContract) => Promise<number | null>,
-    operationFn: (trx: TransactionClientContract, tenantId: number) => Promise<T>
-  ): Promise<T | null> {
-    return await db.transaction(async (trx) => {
-      // Phase 1: System context for lookup
-      await setSystemRlsContext(trx)
-      const tenantId = await lookupFn(trx)
-
-      if (tenantId === null) {
-        return null
-      }
-
-      // Phase 2: Switch to tenant context for operations
-      await setRlsContext(trx, tenantId)
-      return operationFn(trx, tenantId)
-    })
-  }
 }
 
 /**

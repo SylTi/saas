@@ -137,20 +137,6 @@ class AuditEventEmitter {
   }
 
   /**
-   * Create an actor for system operations (e.g., cron jobs).
-   *
-   * @returns Actor object for audit events
-   */
-  createSystemActor(): AuditEventActor {
-    return {
-      type: 'system',
-      id: null,
-      ip: null,
-      userAgent: null,
-    }
-  }
-
-  /**
    * Sanitize IP address.
    * For IPv6, truncates to prefix. For IPv4, keeps as-is.
    *

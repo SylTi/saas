@@ -181,13 +181,3 @@ export class AuditContext {
     return this.ctx.request.ip() ?? null
   }
 }
-
-/**
- * Factory function for creating audit context.
- *
- * @param ctx - HTTP context
- * @returns AuditContext instance
- */
-export function createAuditContext(ctx: HttpContext): AuditContext {
-  return new AuditContext(ctx)
-}

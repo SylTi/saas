@@ -2,7 +2,6 @@
  * RBAC Guard
  *
  * Helper class for inline permission checks in controllers.
- * Provides both soft checks (returns boolean) and hard checks (throws error).
  *
  * @example
  * ```typescript
@@ -13,15 +12,12 @@
  *   if (guard.can(ACTIONS.TENANT_UPDATE)) {
  *     // Allow full update
  *   }
- *
- *   // Hard check - throws RbacDeniedError if unauthorized
- *   guard.authorize(ACTIONS.TENANT_DELETE)
  * }
  * ```
  */
 
 import type { HttpContext } from '@adonisjs/core/http'
-import { can, canWithOwnership, type ResourceContext } from '#services/rbac_service'
+import { can } from '#services/rbac_service'
 import type { TenantAction } from '#constants/permissions'
 import type { TenantRole } from '#constants/roles'
 
@@ -71,7 +67,6 @@ function isHttpContext(obj: unknown): obj is HttpContext {
  */
 export class RbacGuard {
   private readonly role: TenantRole
-  private readonly userId: number
 
   /**
    * Create a new RBAC guard from HTTP context or tenant context directly.
@@ -95,21 +90,6 @@ export class RbacGuard {
     }
 
     this.role = tenant.membership.role as TenantRole
-    this.userId = tenant.membership.userId
-  }
-
-  /**
-   * Get the current user's role.
-   */
-  getRole(): TenantRole {
-    return this.role
-  }
-
-  /**
-   * Get the current user's ID.
-   */
-  getUserId(): number {
-    return this.userId
   }
 
   /**
@@ -121,82 +101,5 @@ export class RbacGuard {
    */
   can(action: TenantAction | string): boolean {
     return can(this.role, action)
-  }
-
-  /**
-   * Check if the user can perform the given action OR owns the resource.
-   * Returns false if not authorized (soft check).
-   *
-   * @param action - The action to check
-   * @param resource - Object containing the resource owner ID
-   * @returns true if authorized by role or ownership
-   */
-  canOrOwns(action: TenantAction, resource: { ownerId: number }): boolean {
-    const context: ResourceContext = {
-      ownerId: resource.ownerId,
-      userId: this.userId,
-    }
-    return canWithOwnership(context, this.role, action)
-  }
-
-  /**
-   * Authorize the user to perform the given action.
-   * Throws RbacDeniedError if not authorized (hard check).
-   *
-   * @param action - The action to authorize
-   * @throws RbacDeniedError if not authorized
-   */
-  authorize(action: TenantAction): void {
-    if (!this.can(action)) {
-      throw new RbacDeniedError([action])
-    }
-  }
-
-  /**
-   * Authorize the user to perform the given action OR verify ownership.
-   * Throws RbacDeniedError if not authorized (hard check).
-   *
-   * @param action - The action to authorize
-   * @param resource - Object containing the resource owner ID
-   * @throws RbacDeniedError if not authorized by role or ownership
-   */
-  authorizeOrOwns(action: TenantAction, resource: { ownerId: number }): void {
-    if (!this.canOrOwns(action, resource)) {
-      throw new RbacDeniedError([action])
-    }
-  }
-
-  /**
-   * Check if the user can perform ALL of the given actions.
-   *
-   * @param actions - Array of actions to check
-   * @returns true if all actions are authorized
-   */
-  canAll(actions: TenantAction[]): boolean {
-    return actions.every((action) => this.can(action))
-  }
-
-  /**
-   * Check if the user can perform ANY of the given actions.
-   *
-   * @param actions - Array of actions to check
-   * @returns true if at least one action is authorized
-   */
-  canAny(actions: TenantAction[]): boolean {
-    return actions.some((action) => this.can(action))
-  }
-
-  /**
-   * Authorize the user to perform ALL of the given actions.
-   * Throws RbacDeniedError with all denied actions if not fully authorized.
-   *
-   * @param actions - Array of actions to authorize
-   * @throws RbacDeniedError if any action is not authorized
-   */
-  authorizeAll(actions: TenantAction[]): void {
-    const deniedActions = actions.filter((action) => !this.can(action))
-    if (deniedActions.length > 0) {
-      throw new RbacDeniedError(deniedActions)
-    }
   }
 }

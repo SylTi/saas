@@ -462,27 +462,6 @@ export default class PluginRouteMounter {
   }
 
   /**
-   * Get the registrar for a plugin.
-   */
-  getRegistrar(pluginId: string): RoutesRegistrar | undefined {
-    return this.registrars.get(pluginId)
-  }
-
-  /**
-   * Check if a plugin's routes are mounted.
-   */
-  isMounted(pluginId: string): boolean {
-    return this.mountedPlugins.has(pluginId)
-  }
-
-  /**
-   * Get all mounted plugin IDs.
-   */
-  getMountedPlugins(): string[] {
-    return Array.from(this.mountedPlugins)
-  }
-
-  /**
    * Get all registered routes across all plugins.
    */
   getAllRoutes(): Array<{ pluginId: string; method: string; path: string }> {

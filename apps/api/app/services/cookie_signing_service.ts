@@ -1,4 +1,4 @@
-import { SignJWT, jwtVerify } from 'jose'
+import { SignJWT } from 'jose'
 import env from '#start/env'
 
 /**
@@ -32,20 +32,5 @@ export default class CookieSigningService {
       .setIssuedAt()
       .setExpirationTime('2h') // Match session expiry
       .sign(this.encodedKey)
-  }
-
-  /**
-   * Verify and decode a JWT.
-   * Returns the payload if valid, null if invalid or expired.
-   */
-  async verify(token: string): Promise<UserInfoPayload | null> {
-    try {
-      const { payload } = await jwtVerify(token, this.encodedKey, {
-        algorithms: ['HS256'],
-      })
-      return payload as unknown as UserInfoPayload
-    } catch {
-      return null
-    }
   }
 }

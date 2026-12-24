@@ -89,15 +89,6 @@ test.group('AuditEventEmitter', (group) => {
     assert.isNull(actor.userAgent)
   })
 
-  test('createSystemActor creates correct actor', ({ assert }) => {
-    const actor = auditEventEmitter.createSystemActor()
-
-    assert.equal(actor.type, 'system')
-    assert.isNull(actor.id)
-    assert.isNull(actor.ip)
-    assert.isNull(actor.userAgent)
-  })
-
   test('user agent is summarized to browser/OS', ({ assert }) => {
     const testCases = [
       {

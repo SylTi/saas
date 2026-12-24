@@ -787,19 +787,6 @@ export default class PluginBootService {
   }
 
   /**
-   * Get boot status summary.
-   */
-  getStatus(): {
-    booted: boolean
-    stats: ReturnType<typeof pluginRegistry.getStats>
-  } {
-    return {
-      booted: pluginRegistry.getActive().length > 0 || pluginRegistry.getQuarantined().length > 0,
-      stats: pluginRegistry.getStats(),
-    }
-  }
-
-  /**
    * Mount routes for all active plugins that can have routes.
    * This is called from a preload file AFTER kernel.ts is loaded,
    * so that named middleware like 'pluginEnforcement' are available.
