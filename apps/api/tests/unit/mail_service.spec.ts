@@ -1,5 +1,6 @@
 import { test } from '@japa/runner'
 import sinon from 'sinon'
+import { Resend } from 'resend'
 import MailService from '#services/mail_service'
 import env from '#start/env'
 
@@ -59,6 +60,26 @@ test.group('MailService', (group) => {
 
     await service.send({ ...mail, to: ['github_42@oauth.local', 'user@example.com'] })
     assert.deepEqual(send.firstCall.args[0].to, ['user@example.com'])
+  })
+
+  test('a provider that does not answer ends in a failed send', async ({ assert }) => {
+    const limit = new AbortController()
+    const timeout = sandbox.stub(AbortSignal, 'timeout').returns(limit.signal)
+    const provider = sandbox.stub(globalThis, 'fetch').callsFake(
+      (_, init) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(init.signal?.reason))
+          limit.abort(new DOMException('Too slow', 'TimeoutError'))
+        })
+    )
+    const service = new MailService()
+    service['resend'] = new Resend('re_test')
+
+    const result = await service.send({ to: 'user@example.com', subject: 'Hi', html: '<p>Hi</p>' })
+
+    assert.isFalse(result.success)
+    assert.isTrue(provider.calledOnce)
+    assert.deepEqual(timeout.args, [[10_000]])
   })
 
   test('the verification mail says that signing in is needed', async ({ assert }) => {

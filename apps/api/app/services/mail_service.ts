@@ -18,6 +18,9 @@ function escapeHtml(text: string): string {
   return text.replace(/[&<>"']/g, (char) => map[char])
 }
 
+/** The mail provider's client has no time limit of its own, and some requests wait for the mail. */
+const SEND_TIMEOUT_MS = 10_000
+
 interface EmailOptions {
   to: string | string[]
   subject: string
@@ -74,14 +77,17 @@ export default class MailService {
     }
 
     try {
-      const { data, error } = await this.resend.emails.send({
-        from: `${this.fromName} <${this.fromEmail}>`,
-        to,
-        subject: options.subject,
-        html: options.html,
-        text: options.text,
-        replyTo: options.replyTo,
-      })
+      const { data, error } = await this.resend.emails.send(
+        {
+          from: `${this.fromName} <${this.fromEmail}>`,
+          to,
+          subject: options.subject,
+          html: options.html,
+          text: options.text,
+          replyTo: options.replyTo,
+        },
+        { signal: AbortSignal.timeout(SEND_TIMEOUT_MS) }
+      )
 
       if (error) {
         logger.error({ err: error }, 'Resend API error')
