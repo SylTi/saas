@@ -814,7 +814,7 @@ DELETE /api/v1/admin/tiers/:id
 
 **Response:** `{ "message": "Tier deleted successfully" }`
 
-**Errors:** `409` `ConflictError` - Subscriptions (past ones included) or products still use the tier; `message` tells how many. Deactivate it with `isActive` instead
+**Errors:** `409` `ConflictError` - Subscriptions (past ones included) or products still use the tier; `message` tells how many. Deactivate it with `isActive` instead. The `free` tier can never be deleted, because tenants without a subscription use it
 
 ---
 

@@ -5,6 +5,8 @@ import BaseModel from '#models/base_model'
 import type { HasMany } from '@adonisjs/lucid/types/relations'
 import Subscription from '#models/subscription'
 
+export const FREE_TIER_SLUG = 'free'
+
 export default class SubscriptionTier extends BaseModel {
   static table = 'subscription_tiers'
 
@@ -78,7 +80,14 @@ export default class SubscriptionTier extends BaseModel {
    * @param trx - Optional transaction client with RLS context set
    */
   static async getFreeTier(trx?: TransactionClientContract): Promise<SubscriptionTier> {
-    return this.findBySlugOrFail('free', trx)
+    return this.findBySlugOrFail(FREE_TIER_SLUG, trx)
+  }
+
+  /**
+   * Check if this is the free tier, which every tenant without a subscription is on
+   */
+  isFreeTier(): boolean {
+    return this.slug === FREE_TIER_SLUG
   }
 
   /**

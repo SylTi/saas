@@ -31,21 +31,26 @@ async function describeTierUsage(
 }
 
 /**
- * Delete a tier unless something references it.
+ * Delete a tier unless something needs it.
  *
- * @returns What still uses the tier, or null when it was deleted
+ * @returns Why the tier is kept, or null when it was deleted
  */
 async function deleteUnusedTier(id: number): Promise<string | null> {
   try {
     return await systemOps.withSystemContext(async (trx) => {
       const tier = await SubscriptionTier.findOrFail(id, { client: trx })
+      // No row references it for these tenants, so the counts below do not show them
+      if (tier.isFreeTier()) {
+        return 'The free tier cannot be deleted: tenants without a subscription use it'
+      }
       const usage = await describeTierUsage(tier.id, trx)
-      if (!usage) await tier.delete()
-      return usage
+      if (usage) return `This tier is still used by ${usage}`
+      await tier.delete()
+      return null
     })
   } catch (error) {
     // Referenced by a row that was added after the check
-    if (isForeignKeyViolation(error)) return 'other records'
+    if (isForeignKeyViolation(error)) return 'This tier is still used by other records'
     throw error
   }
 }
@@ -126,12 +131,9 @@ export default class AdminTiersController {
    * Delete a subscription tier
    */
   async destroy({ params, response }: HttpContext): Promise<void> {
-    const usage = await deleteUnusedTier(params.id)
-    if (usage) {
-      return response.conflict({
-        error: 'ConflictError',
-        message: `This tier is still used by ${usage}`,
-      })
+    const conflict = await deleteUnusedTier(params.id)
+    if (conflict) {
+      return response.conflict({ error: 'ConflictError', message: conflict })
     }
 
     response.json({

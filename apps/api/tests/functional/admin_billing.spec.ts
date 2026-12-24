@@ -34,6 +34,21 @@ test.group('Admin billing conflicts', (group) => {
     assert.isNotNull(await SubscriptionTier.find(tier.id))
   })
 
+  test('the free tier is kept even when no row references it', async ({ assert }) => {
+    const tier = await SubscriptionTier.getFreeTier()
+
+    const response = await request(BASE_URL)
+      .delete(`/admin/tiers/${tier.id}`)
+      .set('Cookie', cookies)
+      .expect(409)
+
+    assert.deepEqual(response.body, {
+      error: 'ConflictError',
+      message: 'The free tier cannot be deleted: tenants without a subscription use it',
+    })
+    assert.isNotNull(await SubscriptionTier.find(tier.id))
+  })
+
   test('a provider product is linked to one tier', async ({ assert }) => {
     const tier1 = await SubscriptionTier.findBySlugOrFail('tier1')
     const tier2 = await SubscriptionTier.findBySlugOrFail('tier2')
