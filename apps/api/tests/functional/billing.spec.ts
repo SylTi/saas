@@ -94,6 +94,32 @@ test.group('Billing API', (group) => {
       .expect(401)
   })
 
+  test('a tenant admin can neither open the portal nor cancel', async ({ assert }) => {
+    const id = uniqueId()
+    const { tenant } = await createUserAndLogin(`owner-${id}@example.com`, 'password123')
+    const { user, cookies } = await createUserAndLogin(`admin-${id}@example.com`, 'password123')
+    await TenantMembership.create({
+      userId: user.id,
+      tenantId: tenant.id,
+      role: TENANT_ROLES.ADMIN,
+    })
+
+    for (const [path, action] of [
+      ['portal', 'billing:manage'],
+      ['cancel', 'subscription:cancel'],
+    ]) {
+      const response = await request(BASE_URL)
+        .post(`/api/v1/billing/${path}`)
+        .set('Cookie', cookies)
+        .set('X-Tenant-ID', String(tenant.id))
+        .send({ tenantId: tenant.id })
+        .expect(403)
+
+      assert.equal(response.body.error, 'RbacDenied')
+      assert.deepEqual(response.body.deniedActions, [action])
+    }
+  })
+
   test('checkout validates required payload', async ({ assert }) => {
     const id = uniqueId()
     const { tenant, cookies } = await createUserAndLogin(

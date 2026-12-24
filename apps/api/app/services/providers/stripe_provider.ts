@@ -14,23 +14,23 @@ import type {
   WebhookEvent,
   WebhookResult,
 } from '#services/types/payment_provider'
+import { PaymentProviderConfigError } from '#exceptions/billing_errors'
 import PaymentCustomer from '#models/payment_customer'
 import Price from '#models/price'
 import type { WebhookEventClaim } from '#models/processed_webhook_event'
 import { readDiscountRedemption } from '#services/providers/checkout_discount'
 import {
   applySubscriptionState,
-  endSubscription,
+  endProviderSubscription,
   extendPaidPeriod,
   findProviderSubscription,
   mapProviderStatus,
   processWebhookEvent,
   provisionSubscription,
+  reportPaymentFailure,
 } from '#services/providers/subscription_webhook_sync'
 import {
   announceInvoicePaid,
-  announcePaymentFailed,
-  announceSubscriptionCancelled,
   announceSubscriptionCreated,
   announceSubscriptionUpdated,
 } from '#services/providers/subscription_announcements'
@@ -79,7 +79,7 @@ export default class StripeProvider implements PaymentProvider {
   constructor() {
     const secretKey = env.get('STRIPE_SECRET_KEY')
     if (!secretKey) {
-      throw new Error('STRIPE_SECRET_KEY is not configured')
+      throw new PaymentProviderConfigError('stripe', 'STRIPE_SECRET_KEY')
     }
     this.stripe = new Stripe(secretKey)
   }
@@ -92,13 +92,7 @@ export default class StripeProvider implements PaymentProvider {
     const { tenant, priceId, successUrl, cancelUrl, metadata, discount } = params
 
     // Get the price from our database
-    const price = await Price.query()
-      .where('id', priceId)
-      .where('provider', this.name)
-      .preload('product', (query) => {
-        query.preload('tier')
-      })
-      .firstOrFail()
+    const price = await Price.findForProviderOrFail(priceId, this.name)
 
     // Build client_reference_id: tenant_123
     const clientReferenceId = `tenant_${tenant.tenantId}`
@@ -198,12 +192,7 @@ export default class StripeProvider implements PaymentProvider {
   async createCustomerPortalSession(params: CustomerPortalParams): Promise<CustomerPortalResult> {
     const { tenant, returnUrl } = params
 
-    // Find existing payment customer
-    const paymentCustomer = await PaymentCustomer.findByTenant(tenant.tenantId, this.name)
-
-    if (!paymentCustomer) {
-      throw new Error('No payment customer found for this tenant')
-    }
+    const paymentCustomer = await PaymentCustomer.requireByTenant(tenant.tenantId, this.name)
 
     if (app.inTest) {
       return { url: returnUrl }
@@ -500,13 +489,8 @@ export default class StripeProvider implements PaymentProvider {
     event: WebhookEventClaim,
     trx: TransactionClientContract
   ): Promise<void> {
-    const subscription = await findProviderSubscription(this.name, stripeSubscription.id, trx)
-    if (!subscription || !(await endSubscription(subscription, event, trx))) {
-      return
-    }
-
     const meta = { stripeSubscriptionId: stripeSubscription.id }
-    announceSubscriptionCancelled(this.name, subscription, meta, trx)
+    await endProviderSubscription(stripeSubscription.id, event, meta, trx)
   }
 
   /**
@@ -517,14 +501,9 @@ export default class StripeProvider implements PaymentProvider {
     trx: TransactionClientContract
   ): Promise<void> {
     const subscriptionId = invoiceSubscriptionId(invoice)
-    const subscription = subscriptionId
-      ? await findProviderSubscription(this.name, subscriptionId, trx)
-      : null
-
-    announcePaymentFailed(
+    await reportPaymentFailure(
       this.name,
       {
-        tenantId: subscription?.tenantId ?? null,
         subscriptionId,
         invoiceId: invoice.id,
         resource: { type: 'invoice', id: invoice.id ?? 'unknown' },

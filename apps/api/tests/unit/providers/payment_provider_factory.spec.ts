@@ -1,4 +1,7 @@
 import { test } from '@japa/runner'
+import sinon from 'sinon'
+import env from '#start/env'
+import { PaymentProviderConfigError } from '#exceptions/billing_errors'
 
 /**
  * Unit tests for the payment provider factory.
@@ -41,7 +44,21 @@ test.group('Payment Provider Factory - Stripe (configured)', () => {
   })
 })
 
-test.group('Payment Provider Factory - Unconfigured Providers', () => {
+test.group('Payment Provider Factory - Unconfigured Providers', (group) => {
+  group.each.teardown(() => sinon.restore())
+
+  test('createPaymentProvider throws PaymentProviderConfigError for unconfigured stripe', async ({
+    assert,
+  }) => {
+    sinon.stub(env, 'get').callThrough().withArgs('STRIPE_SECRET_KEY').returns('')
+    const { createPaymentProvider } = await import('#services/providers/payment_provider_factory')
+
+    const error = await createPaymentProvider('stripe').catch((reason: unknown) => reason)
+
+    assert.instanceOf(error, PaymentProviderConfigError)
+    assert.equal((error as PaymentProviderConfigError).missingVar, 'STRIPE_SECRET_KEY')
+  })
+
   test('createPaymentProvider throws PaymentProviderConfigError for unconfigured paddle', async ({
     assert,
   }) => {
@@ -116,38 +133,5 @@ test.group('Payment Provider Factory - Unknown Provider', () => {
     } catch (error) {
       assert.include((error as Error).message, 'Unknown payment provider')
     }
-  })
-})
-
-test.group('Payment Provider Factory - Error Type Guards', () => {
-  test('isPaymentProviderConfigError correctly identifies PaymentProviderConfigError', async ({
-    assert,
-  }) => {
-    const { PaymentProviderConfigError, isPaymentProviderConfigError } =
-      await import('#exceptions/billing_errors')
-
-    const configError = new PaymentProviderConfigError('paddle', 'PADDLE_API_KEY')
-    const genericError = new Error('something went wrong')
-
-    assert.isTrue(isPaymentProviderConfigError(configError))
-    assert.isFalse(isPaymentProviderConfigError(genericError))
-    assert.isFalse(isPaymentProviderConfigError(null))
-    assert.isFalse(isPaymentProviderConfigError(undefined))
-    assert.isFalse(isPaymentProviderConfigError('string error'))
-  })
-
-  test('isWebhookVerificationError correctly identifies WebhookVerificationError', async ({
-    assert,
-  }) => {
-    const { WebhookVerificationError, isWebhookVerificationError } =
-      await import('#exceptions/billing_errors')
-
-    const webhookError = new WebhookVerificationError('paddle', 'Invalid signature')
-    const genericError = new Error('something went wrong')
-
-    assert.isTrue(isWebhookVerificationError(webhookError))
-    assert.isFalse(isWebhookVerificationError(genericError))
-    assert.isFalse(isWebhookVerificationError(null))
-    assert.isFalse(isWebhookVerificationError(undefined))
   })
 })

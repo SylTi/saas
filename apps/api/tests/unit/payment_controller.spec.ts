@@ -5,6 +5,9 @@ import PaymentController, { isValidReturnUrl } from '#controllers/payment_contro
 import PaymentCustomer from '#models/payment_customer'
 import Product from '#models/product'
 import Subscription from '#models/subscription'
+import TenantMembership from '#models/tenant_membership'
+import { auditEventEmitter } from '#services/audit_event_emitter'
+import { PaymentProviderConfigError } from '#exceptions/billing_errors'
 import SubscriptionTier from '#models/subscription_tier'
 import env from '#start/env'
 import logger from '@adonisjs/core/services/logger'
@@ -39,7 +42,7 @@ test.group('Billing reads without payment credentials', (group) => {
     assert.deepEqual(plan.prices, [])
   })
 
-  for (const role of ['owner', 'member']) {
+  for (const role of ['owner', 'admin', 'member']) {
     test(`subscription uses the verified tenant and ${role} permissions`, async ({ assert }) => {
       const config = env.get as sinon.SinonStub
       config.withArgs('PAYMENT_PROVIDER').returns('paddle')
@@ -84,25 +87,43 @@ test.group('Billing reads without payment credentials', (group) => {
 
 test.group('PaymentController - billing actions', (group) => {
   const controller = new PaymentController()
+  let memberships: sinon.SinonStub
 
+  group.each.setup(() => {
+    memberships = sinon.stub(TenantMembership, 'query')
+  })
   group.each.teardown(() => sinon.restore())
 
-  function createContext(body: Record<string, unknown>): {
+  function createContext(
+    body: Record<string, unknown>,
+    role = 'owner'
+  ): {
     ctx: never
     status: sinon.SinonStub
     json: sinon.SinonStub
     badRequest: sinon.SinonStub
+    forbidden: sinon.SinonStub
   } {
+    const membership = new TenantMembership()
+    membership.merge({ id: 3, userId: 5, tenantId: 7, role: role as never })
+    const query = { where: () => query, first: async () => membership }
+    memberships.returns(query)
     const json = sinon.stub()
     const status = sinon.stub().returns({ json })
     const badRequest = sinon.stub()
+    const forbidden = sinon.stub()
     const ctx = {
-      request: { validateUsing: sinon.stub().resolves({ tenantId: 7, ...body }) },
+      request: {
+        validateUsing: sinon.stub().resolves({ tenantId: 7, ...body }),
+        ip: () => '127.0.0.1',
+        header: () => undefined,
+        url: () => '/api/v1/billing',
+      },
       auth: { user: { id: 5 } },
-      tenant: { id: 7, membership: { role: 'owner' } },
-      response: { json, status, badRequest },
+      tenant: { id: 7, membership: { userId: 5, role } },
+      response: { json, status, badRequest, forbidden },
     }
-    return { ctx: ctx as never, status, json, badRequest }
+    return { ctx: ctx as never, status, json, badRequest, forbidden }
   }
 
   function stubService(methods: Partial<Record<keyof PaymentService, sinon.SinonStub>>): void {
@@ -159,6 +180,74 @@ test.group('PaymentController - billing actions', (group) => {
     }
     assert.equal(log.callCount, 3)
   })
+
+  test('{action} is refused to a tenant {role}')
+    .with([
+      { action: 'createCheckout', role: 'member', permission: 'subscription:upgrade' },
+      { action: 'createPortal', role: 'admin', permission: 'billing:manage' },
+      { action: 'cancelSubscription', role: 'admin', permission: 'subscription:cancel' },
+    ] as const)
+    .run(async ({ assert }, { action, role, permission }) => {
+      const create = sinon.stub(PaymentService, 'create')
+      const emit = sinon.stub(auditEventEmitter, 'emit')
+      const { ctx, forbidden } = createContext({ priceId: 3 }, role)
+
+      await controller[action](ctx)
+
+      assert.isTrue(forbidden.calledOnce)
+      assert.containSubset(forbidden.firstCall.args[0], {
+        error: 'RbacDenied',
+        deniedActions: [permission],
+      })
+      assert.isTrue(emit.calledOnce)
+      assert.isTrue(create.notCalled)
+    })
+
+  test('a tenant admin can start a checkout', async ({ assert }) => {
+    stubService({
+      createCheckoutSession: sinon.stub().resolves({ sessionId: 'cs_1', url: 'https://pay' }),
+    })
+    const { ctx, json, forbidden } = createContext({ priceId: 3 }, 'admin')
+
+    await controller.createCheckout(ctx)
+
+    assert.isTrue(json.calledOnce)
+    assert.isTrue(forbidden.notCalled)
+  })
+
+  test('{action} reports a provider that is not configured')
+    .with([
+      { action: 'createCheckout', error: 'CheckoutError' },
+      { action: 'createPortal', error: 'PortalError' },
+      { action: 'cancelSubscription', error: 'CancelError' },
+    ] as const)
+    .run(async ({ assert }, { action, error }) => {
+      const missing = new PaymentProviderConfigError('paddle', 'PADDLE_API_KEY')
+      sinon.stub(PaymentService, 'create').rejects(missing)
+      const log = sinon.stub(logger, 'error')
+      const { ctx, badRequest } = createContext({ priceId: 3 })
+
+      await controller[action](ctx)
+
+      const [body] = badRequest.firstCall.args
+      assert.equal(body.error, error)
+      assert.notInclude(body.message, 'PADDLE_API_KEY')
+      assert.isTrue(log.calledOnce)
+    })
+
+  test('an unexpected error while cancelling is not reported as a refusal: {0}')
+    .with([
+      ['provider creation', { create: new Error('module failed to load') }],
+      ['subscription lookup', { lookup: new Error('connection lost') }],
+    ] as Array<[string, { create?: Error; lookup?: Error }]>)
+    .run(async ({ assert }, [, { create, lookup }]) => {
+      if (create) sinon.stub(PaymentService, 'create').rejects(create)
+      else stubService({ getCurrentSubscription: sinon.stub().rejects(lookup) })
+      const { ctx, badRequest } = createContext({})
+
+      await assert.rejects(() => controller.cancelSubscription(ctx), (create ?? lookup)!.message)
+      assert.isFalse(badRequest.called)
+    })
 
   test('cancelling tells until when access continues', async ({ assert }) => {
     const subscription = Object.assign(new Subscription(), {

@@ -11,7 +11,12 @@ import {
   cancelSubscriptionValidator,
 } from '#validators/payment'
 import { BillingRequestError } from '#exceptions/billing_request_error'
+import { PaymentProviderConfigError } from '#exceptions/billing_errors'
 import { isValidReturnUrl } from '#utils/return_url'
+import { ACTIONS } from '#constants/permissions'
+import { can } from '#services/rbac_service'
+import { serializeTier } from '#services/subscription_tier_serializer'
+import { requireTenantAction } from '#services/tenant_authorization'
 
 export { isValidReturnUrl }
 
@@ -44,18 +49,7 @@ export default class PaymentController {
     const data = tiers.map((tier) => {
       const product = productsByTierId.get(tier.id)
       return {
-        tier: {
-          id: tier.id,
-          slug: tier.slug,
-          name: tier.name,
-          description: null,
-          level: tier.level,
-          maxTeamMembers: tier.maxTeamMembers,
-          priceMonthly: tier.priceMonthly,
-          yearlyDiscountPercent: tier.yearlyDiscountPercent,
-          features: tier.features,
-          isActive: tier.isActive,
-        },
+        tier: serializeTier(tier),
         prices:
           product?.prices.map((price) => ({
             id: price.id,
@@ -76,7 +70,8 @@ export default class PaymentController {
    * POST /api/v1/billing/checkout
    * Tenant is the billing unit - no user-level subscriptions
    */
-  async createCheckout({ request, response, auth, tenant }: HttpContext): Promise<void> {
+  async createCheckout(ctx: HttpContext): Promise<void> {
+    const { request, response, auth, tenant } = ctx
     const user = auth.user!
     const { priceId, tenantId, discountCode } = await request.validateUsing(createCheckoutValidator)
 
@@ -88,13 +83,13 @@ export default class PaymentController {
       })
     }
 
-    // Membership already verified by tenant middleware; check admin role
-    if (tenant.membership.role !== 'owner' && tenant.membership.role !== 'admin') {
-      return response.forbidden({
-        error: 'Forbidden',
-        message: 'Only tenant admins can manage billing',
-      })
-    }
+    const actor = await requireTenantAction(
+      ctx,
+      tenantId,
+      ACTIONS.SUBSCRIPTION_UPGRADE,
+      'Only the owner and admins of the tenant can subscribe'
+    )
+    if (!actor) return
 
     const frontendUrl = env.get('FRONTEND_URL', 'http://localhost:3000')
     const successUrl = `${frontendUrl}/billing/success?session_id={CHECKOUT_SESSION_ID}`
@@ -129,7 +124,8 @@ export default class PaymentController {
    * Create customer portal session
    * POST /api/v1/billing/portal
    */
-  async createPortal({ request, response, auth, tenant }: HttpContext): Promise<void> {
+  async createPortal(ctx: HttpContext): Promise<void> {
+    const { request, response, auth, tenant } = ctx
     const { returnUrl, tenantId } = await request.validateUsing(createPortalValidator)
 
     // Verify request tenantId matches the tenant context (set by middleware)
@@ -140,13 +136,13 @@ export default class PaymentController {
       })
     }
 
-    // Membership already verified by tenant middleware; check admin role
-    if (tenant.membership.role !== 'owner' && tenant.membership.role !== 'admin') {
-      return response.forbidden({
-        error: 'Forbidden',
-        message: 'Only tenant admins can manage billing',
-      })
-    }
+    const actor = await requireTenantAction(
+      ctx,
+      tenantId,
+      ACTIONS.BILLING_MANAGE,
+      'Only the tenant owner can open the billing portal'
+    )
+    if (!actor) return
 
     const frontendUrl = env.get('FRONTEND_URL', 'http://localhost:3000')
     const allowedOrigin = new URL(frontendUrl).origin
@@ -192,12 +188,12 @@ export default class PaymentController {
     }
 
     // Membership already verified by tenant middleware
-    const isAdmin = tenant.membership.role === 'owner' || tenant.membership.role === 'admin'
+    const mayManage = can(tenant.membership.role, ACTIONS.BILLING_MANAGE)
 
     const active = await Subscription.getActiveForTenant(tenantId, tenantDb)
     // An ended trial stays active in the database until the expiry job has run
     const subscription = active?.isExpired() ? null : active
-    const canManage = isAdmin && (await PaymentService.canManageBilling(tenantId))
+    const canManage = mayManage && (await PaymentService.canManageBilling(tenantId))
 
     let subscriptionData = null
     if (subscription) {
@@ -238,7 +234,8 @@ export default class PaymentController {
    * Cancel subscription
    * POST /api/v1/billing/cancel
    */
-  async cancelSubscription({ request, response, tenant }: HttpContext): Promise<void> {
+  async cancelSubscription(ctx: HttpContext): Promise<void> {
+    const { request, response, tenant } = ctx
     const { tenantId } = await request.validateUsing(cancelSubscriptionValidator)
 
     // Verify request tenantId matches the tenant context (set by middleware)
@@ -249,15 +246,24 @@ export default class PaymentController {
       })
     }
 
-    // Membership already verified by tenant middleware; check admin role
-    if (tenant.membership.role !== 'owner' && tenant.membership.role !== 'admin') {
-      return response.forbidden({
-        error: 'Forbidden',
-        message: 'Only tenant admins can cancel subscriptions',
-      })
+    const actor = await requireTenantAction(
+      ctx,
+      tenantId,
+      ACTIONS.SUBSCRIPTION_CANCEL,
+      'Only the tenant owner can cancel the subscription'
+    )
+    if (!actor) return
+
+    const failure = { error: 'CancelError', message: 'Failed to cancel subscription' }
+
+    let paymentService: PaymentService
+    try {
+      paymentService = await PaymentService.create()
+    } catch (error) {
+      if (!(error instanceof PaymentProviderConfigError)) throw error
+      return this.reportFailure(response, error, failure)
     }
 
-    const paymentService = await PaymentService.create()
     const subscription = await paymentService.getCurrentSubscription(tenantId)
 
     if (!subscription) {
@@ -283,10 +289,7 @@ export default class PaymentController {
           : 'Your subscription will not renew. You keep access until the end of the paid period.',
       })
     } catch (error) {
-      this.reportFailure(response, error, {
-        error: 'CancelError',
-        message: 'Failed to cancel subscription',
-      })
+      this.reportFailure(response, error, failure)
     }
   }
 }
