@@ -6,11 +6,53 @@ This document provides an overview of all REST API endpoints available in the ap
 
 Base URL: `/api/v1`
 
+One endpoint is outside the base URL. It needs no authentication and answers `{ "data": { "status": "ok", "version": "v1" } }`:
+
+```
+GET /
+```
+
 ## Authentication
 
 Most endpoints require authentication via session cookies. Protected endpoints return `401 Unauthorized` if not authenticated.
 
-A session lasts 24 hours from sign-in. Resetting or changing the password, enabling or disabling MFA, and `POST /auth/logout-all` end the other sessions of the user.
+A session ends after 2 hours without a request, and at the latest 24 hours after sign-in. Resetting or changing the password, enabling or disabling MFA, and `POST /auth/logout-all` end the other sessions of the user.
+
+### Register
+
+Creates the account and its personal workspace, and emails a verification link.
+
+```
+POST /api/v1/auth/register
+```
+
+**Authentication:** Not required
+
+**Request Body:** `email`, `password` (8 to 128 characters), and optionally `fullName` (2 to 255 characters) and `invitationToken`.
+
+**Response (201):** the same whether or not the address already has an account:
+```json
+{ "message": "Registration initiated. Please check your email to verify your account." }
+```
+
+With a valid `invitationToken`, the account also joins the tenant of the invitation, which becomes its current tenant:
+```json
+{
+  "data": {
+    "id": 1,
+    "email": "user@example.com",
+    "fullName": "John Doe",
+    "role": "user",
+    "currentTenantId": 2,
+    "personalTenantId": 3,
+    "joinedTenant": { "id": 2, "name": "Acme Corp", "slug": "acme-corp", "role": "member" },
+    "emailVerified": false
+  },
+  "message": "..."
+}
+```
+
+**Errors:** only with an `invitationToken`, and no account is created: `400` `InvalidInvitation` (unknown, used or expired), `400` `EmailMismatch` (sent to another address), `400` `LimitReached` (the tenant has no room for another member)
 
 ### Log In
 
@@ -18,7 +60,9 @@ A session lasts 24 hours from sign-in. Resetting or changing the password, enabl
 POST /api/v1/auth/login
 ```
 
-**Request Body:** `{ "email": "...", "password": "...", "mfaCode"?: "123456" }`
+**Request Body:** `{ "email": "...", "password": "...", "mfaCode"?: "123456" }`. `mfaCode` is an authenticator or backup code (6 to 11 characters).
+
+**Response:** the user, in the same shape as [Get Current User](#get-current-user), with `"message": "Login successful"`.
 
 When the account uses MFA and `mfaCode` is missing, the response is `200` with `{ "data": { "requiresMfa": true } }` and no session: send the request again with `mfaCode`. An authenticator code is accepted once.
 
@@ -38,6 +82,40 @@ POST /api/v1/auth/mfa/challenge
 
 **Errors:** `401` `MfaChallengeExpired` (start the sign-in again), `401` `InvalidMfaCode`
 
+### Get MFA Status
+
+```
+GET /api/v1/auth/mfa/status
+```
+
+**Authentication:** Required
+
+**Response:** `{ "data": { "mfaEnabled": true, "backupCodesRemaining": 10 } }`
+
+### Set Up MFA
+
+Creates the secret and the backup codes. MFA stays off until [Enable MFA](#enable-mfa) confirms them, within 10 minutes.
+
+```
+POST /api/v1/auth/mfa/setup
+```
+
+**Authentication:** Required
+
+**Response:**
+```json
+{
+  "data": {
+    "secret": "...",
+    "qrCode": "data:image/png;base64,...",
+    "backupCodes": ["..."]
+  },
+  "message": "..."
+}
+```
+
+**Errors:** `400` `MfaAlreadyEnabled`
+
 ### Enable MFA
 
 ```
@@ -46,9 +124,91 @@ POST /api/v1/auth/mfa/enable
 
 **Authentication:** Required
 
-**Request Body:** `{ "code": "123456", "currentPassword": "..." }`. `currentPassword` is required when the account has a password. The secret stays on the server between `POST /auth/mfa/setup` and this call.
+**Request Body:** `{ "code": "123456", "currentPassword": "..." }`. `code` is the 6-digit authenticator code. `currentPassword` is required when the account has a password. The secret stays on the server between `POST /auth/mfa/setup` and this call.
+
+**Response:** `{ "data": { "mfaEnabled": true } }` with a `message`.
 
 **Errors:** `400` `InvalidPassword` (missing or wrong), `400` `MfaSetupExpired` (call setup again), `400` `MfaAlreadyEnabled`, `400` `InvalidCode`
+
+### Disable MFA
+
+Ends the other sessions of the user.
+
+```
+POST /api/v1/auth/mfa/disable
+```
+
+**Authentication:** Required
+
+**Request Body:** `{ "code": "123456" }` (authenticator or backup code)
+
+**Response:** `{ "data": { "mfaEnabled": false } }` with a `message`.
+
+**Errors:** `400` `MfaNotEnabled`, `400` `InvalidCode`
+
+### Regenerate Backup Codes
+
+Replaces every backup code of the user.
+
+```
+POST /api/v1/auth/mfa/regenerate-backup-codes
+```
+
+**Authentication:** Required
+
+**Request Body:** `{ "code": "123456" }` (authenticator or backup code)
+
+**Response:** `{ "data": { "backupCodes": ["..."] } }` with a `message`.
+
+**Errors:** `400` `MfaNotEnabled`, `400` `InvalidCode`
+
+### Get Current User
+
+```
+GET /api/v1/auth/me
+```
+
+**Authentication:** Required
+
+**Response:**
+```json
+{
+  "data": {
+    "id": 1,
+    "email": "user@example.com",
+    "fullName": "John Doe",
+    "role": "user",
+    "currentTenantId": 2,
+    "currentTenant": {
+      "id": 2,
+      "name": "Acme Corp",
+      "slug": "acme-corp",
+      "type": "team",
+      "balance": 0,
+      "balanceCurrency": "usd"
+    },
+    "effectiveSubscriptionTier": {
+      "id": 1,
+      "slug": "free",
+      "name": "Free",
+      "description": null,
+      "level": 0,
+      "maxTeamMembers": 1,
+      "priceMonthly": null,
+      "yearlyDiscountPercent": null,
+      "features": {},
+      "isActive": true
+    },
+    "emailVerified": true,
+    "mfaEnabled": false,
+    "avatarUrl": null,
+    "createdAt": "2024-01-01T00:00:00.000Z",
+    "updatedAt": "2024-01-01T00:00:00.000Z"
+  }
+}
+```
+
+`currentTenant` is `null` when the user has no current tenant.
 
 ### Update Profile
 
@@ -58,7 +218,62 @@ PUT /api/v1/auth/profile
 
 **Authentication:** Required
 
-**Request Body:** `fullName` and `avatarUrl`, both optional. `null` or an empty `fullName` removes the name.
+**Request Body:** `fullName` and `avatarUrl`, both optional. `fullName` has 2 to 255 characters; `null` or an empty value removes the name. `avatarUrl` is an `http` or `https` URL, or `null`.
+
+**Response:** `data` with `id`, `email`, `fullName`, `role`, `emailVerified`, `mfaEnabled` and `avatarUrl`, and a `message`.
+
+### Change Password
+
+Ends the other sessions of the user.
+
+```
+PUT /api/v1/auth/password
+```
+
+**Authentication:** Required
+
+**Request Body:** `currentPassword`, `newPassword` (8 to 128 characters) and `newPasswordConfirmation` (same value), all required. `mfaCode` (authenticator or backup code) is only read in the case described below.
+
+This route cannot set the first password of an account created through a provider. For such an account it changes nothing, emails a link for [the password reset](#reset-password) and returns `409`.
+
+When the provider gave no verified email, the account has a placeholder address that no email reaches. Only then does this route set the first password: the value of `currentPassword` is ignored, and `mfaCode` is required when two-factor authentication is enabled.
+
+**Response:** `200` with a `message`.
+
+**Errors:**
+- `400` `InvalidPassword` - The current password is wrong
+- `400` `InvalidCode` - Setting the first password needs `mfaCode`, which is missing or wrong
+- `409` `PasswordNotSet` - The account has no password yet; a link to set one has been emailed
+
+### Request a Password Reset
+
+Emails a reset link that is valid for 1 hour.
+
+```
+POST /api/v1/auth/forgot-password
+```
+
+**Authentication:** Not required
+
+**Request Body:** `{ "email": "..." }`
+
+**Response:** `200` with the same `message` whether or not the account exists.
+
+### Reset Password
+
+Ends every session of the user.
+
+```
+POST /api/v1/auth/reset-password
+```
+
+**Authentication:** Not required
+
+**Request Body:** `token` (from the email), `password` (8 to 128 characters) and `passwordConfirmation` (same value).
+
+**Response:** `200` with a `message`.
+
+**Errors:** `400` `InvalidToken`
 
 ### Verify Email
 
@@ -72,6 +287,59 @@ GET /api/v1/auth/verify-email/:token
 
 The owner of an address who did not create the account uses `POST /auth/forgot-password`: resetting the password of a never-verified account removes everything its creator set up.
 
+### Resend Verification Email
+
+Emails a link that is valid for 24 hours.
+
+```
+POST /api/v1/auth/resend-verification
+```
+
+**Authentication:** Required
+
+**Response:** `200` with a `message`.
+
+**Errors:** `400` `AlreadyVerified`
+
+### Get Login History
+
+The last 10 sign-in attempts of the user, newest first.
+
+```
+GET /api/v1/auth/login-history
+```
+
+**Authentication:** Required
+
+**Response:**
+```json
+{
+  "data": [
+    {
+      "id": 1,
+      "loginMethod": "password",
+      "success": true,
+      "ipAddress": "203.0.113.10",
+      "userAgent": "Mozilla/5.0 ...",
+      "failureReason": null,
+      "createdAt": "2025-01-01T00:00:00.000Z"
+    }
+  ]
+}
+```
+
+### Log Out
+
+Ends the current session.
+
+```
+POST /api/v1/auth/logout
+```
+
+**Authentication:** Required
+
+**Response:** `{ "message": "Logout successful" }`
+
 ### Log Out Everywhere
 
 Ends every session of the user, including the current one.
@@ -82,9 +350,99 @@ POST /api/v1/auth/logout-all
 
 **Authentication:** Required
 
+### Start an OAuth Sign-In
+
+Redirects the browser to the provider, `google` or `github`.
+
+```
+GET /api/v1/auth/oauth/:provider/redirect
+```
+
+**Authentication:** Not required
+
+**Query Parameters:**
+- `callbackUrl` (optional): path to open after the sign-in. It starts with a single `/`, contains no backslash or control character and has at most 512 characters; any other value is ignored.
+
+**Errors:** `400` `InvalidProvider`
+
+### OAuth Callback
+
+The provider sends the browser back here, for a sign-in as well as for [linking an account](#link-an-oauth-account).
+
+```
+GET /api/v1/auth/oauth/:provider/callback
+```
+
+**Authentication:** Not required
+
+**Response:** a redirect to the frontend:
+- Signed in: `/auth/callback?success=true&isNewUser=...`, with `callbackUrl` when one was given
+- Account with MFA: `/login?mfaRequired=true`, with `callbackUrl` when one was given; [the code](#complete-an-oauth-sign-in-with-mfa) is expected within 5 minutes
+- Account linked: `/profile/settings?success=true&provider=...`
+- Link refused: `/auth/callback?error=<message>`
+
 ### OAuth Callback Errors
 
-`GET /auth/oauth/:provider/callback` always answers with a redirect. A failed sign-in goes to `/login?error=<code>` on the frontend: `invalid_provider`, `session_expired`, `access_denied`, `sign_in_denied` or `authentication_failed`. After `sign_in_denied` nothing is kept: no new account, no provider link and no session.
+`GET /auth/oauth/:provider/callback` answers with a redirect, except for a `503` when an installed sign-in policy cannot be checked. A failed sign-in goes to `/login?error=<code>` on the frontend: `invalid_provider`, `session_expired`, `access_denied`, `sign_in_denied` or `authentication_failed`. After `sign_in_denied` nothing is kept: no new account, no provider link and no session. A link started by a user who is no longer signed in also ends with `session_expired`.
+
+### List Linked OAuth Accounts
+
+```
+GET /api/v1/auth/oauth/accounts
+```
+
+**Authentication:** Required
+
+**Response:**
+```json
+{
+  "data": [
+    {
+      "provider": "github",
+      "email": "user@example.com",
+      "name": "John Doe",
+      "avatarUrl": null,
+      "linkedAt": "2024-01-01T00:00:00.000Z"
+    }
+  ]
+}
+```
+
+### Link an OAuth Account
+
+Redirects the browser to the provider to link an account to the signed-in user.
+
+```
+GET /api/v1/auth/oauth/:provider/link
+```
+
+**Authentication:** Required
+
+**Errors:** `400` `InvalidProvider`, `400` `AlreadyLinked`
+
+### OAuth Link Callback
+
+Completes a link when the provider returns to this address instead of the OAuth callback.
+
+```
+GET /api/v1/auth/oauth/:provider/link/callback
+```
+
+**Authentication:** Required
+
+**Response:** a redirect to `/profile/settings?success=true&provider=...` on the frontend, or to `/auth/callback?error=<message>`.
+
+### Unlink an OAuth Account
+
+```
+DELETE /api/v1/auth/oauth/:provider/unlink
+```
+
+**Authentication:** Required
+
+**Response:** `200` with a `message`, also when no account of this provider was linked.
+
+**Errors:** `400` `InvalidProvider`, `400` `CannotUnlink` (the account has no password and no other linked provider)
 
 ### Sessions and CSRF
 
@@ -94,7 +452,7 @@ A `POST`, `PUT`, `PATCH` or `DELETE` request that arrives without a session cook
 
 ## Response Format
 
-All responses follow this format:
+Responses follow this format:
 
 ```json
 // Success
@@ -107,6 +465,23 @@ All responses follow this format:
   "errors"?: [{ "field": "email", "message": "...", "rule": "..." }]
 }
 ```
+
+Errors raised before an endpoint runs its own checks have a shorter body:
+
+| Status | Cause | Body |
+|--------|-------|------|
+| `401` | Not signed in | `{ "errors": [{ "message": "..." }] }` |
+| `404` | Unknown record, on endpoints that list no `404` error name | `{ "message": "Row not found" }` |
+| `422` | Invalid request fields | `{ "errors": [{ "field": "email", "message": "...", "rule": "..." }] }` |
+| `429` | Rate limit | `{ "errors": [{ "message": "...", "retryAfter": 60 }] }` |
+
+A write request with a missing or wrong CSRF token is redirected back instead of getting a JSON error.
+
+Endpoints that require a tenant read its id from the `X-Tenant-ID` header. Without the header they fall back to a `tenant_id` cookie, which only counts when the API signed it: a plain cookie set by a browser script is ignored, so clients must send the header. These endpoints return `400` `TenantRequired` without a valid one (a positive integer up to 2147483647) and `403` `Forbidden` when the user is not a member.
+
+Admin endpoints return `403` `Forbidden` to users who are not platform admins. Ids in admin routes are numeric; any other value returns `404` `NotFound`, before the sign-in check.
+
+`priceMonthly`, `creditAmount`, `discountValue` and `minAmount` are stored as decimals: read back, they are strings such as `"1999.00"`. Requests send them as numbers.
 
 Unexpected server errors never describe their cause in production. The body carries an id that also appears in the server logs:
 
@@ -130,6 +505,7 @@ A request over the limit gets `429`. "Address" is the client IP address (an IPv6
 | `POST /auth/mfa/challenge` | 5 per 15 minutes per address (shared with login), and 20 per 15 minutes per account |
 | `POST /auth/register` | 3 per hour per address |
 | `POST /auth/forgot-password` | 3 per hour per address |
+| `PUT /auth/password`, when it emails a link to set the first password | 3 per hour per user, on top of the limit below |
 | `POST /auth/reset-password` | 10 per hour per address |
 | `POST /auth/resend-verification` | 3 per hour per user |
 | `PUT /auth/password`, `POST /auth/mfa/enable`, `POST /auth/mfa/disable`, `POST /auth/mfa/regenerate-backup-codes` | 5 per 15 minutes per user, shared |
@@ -137,6 +513,7 @@ A request over the limit gets `429`. "Address" is the client IP address (an IPv6
 | Plugin routes (`/apps/*`) | 300 per minute per user; public routes 20 per minute per address |
 | Admin endpoints | 100 per minute per user |
 | Other API endpoints | 100 per minute per user, or 20 per minute per address when signed out |
+| Payment provider webhooks and `GET /` | No limit |
 
 ---
 
@@ -365,6 +742,28 @@ GET /api/v1/admin/tiers
 
 **Authentication:** Admin required
 
+**Response:** ordered by level.
+```json
+{
+  "data": [
+    {
+      "id": 2,
+      "slug": "pro",
+      "name": "Pro",
+      "description": null,
+      "level": 1,
+      "maxTeamMembers": 5,
+      "priceMonthly": "999.00",
+      "yearlyDiscountPercent": 20,
+      "features": { "support": "email" },
+      "isActive": true,
+      "createdAt": "2024-01-01T00:00:00.000Z",
+      "updatedAt": "2024-01-01T00:00:00.000Z"
+    }
+  ]
+}
+```
+
 ### Create Subscription Tier
 
 ```
@@ -387,6 +786,12 @@ POST /api/v1/admin/tiers
 }
 ```
 
+`slug` (1 to 20 characters, stored in lower case), `name` (1 to 50 characters) and `level` (0 or more) are required.
+
+**Response (201):** the tier without its dates, and a `message`.
+
+**Errors:** `409` `ConflictError` - The slug is already used
+
 ### Update Subscription Tier
 
 ```
@@ -394,6 +799,10 @@ PUT /api/v1/admin/tiers/:id
 ```
 
 **Authentication:** Admin required
+
+**Request Body:** the fields of creation except `slug`, all optional. `null` clears `maxTeamMembers`, `priceMonthly`, `yearlyDiscountPercent` and `features`.
+
+**Response:** the tier without its dates, and a `message`.
 
 ### Delete Subscription Tier
 
@@ -403,15 +812,23 @@ DELETE /api/v1/admin/tiers/:id
 
 **Authentication:** Admin required
 
+**Response:** `{ "message": "Tier deleted successfully" }`
+
+**Errors:** `409` `ConflictError` - Subscriptions (past ones included) or products still use the tier; `message` tells how many. Deactivate it with `isActive` instead
+
 ---
 
 ## Billing
 
 The tier and subscription endpoints read local records without requiring payment credentials. Prices and payment customer records use the configured provider, which defaults to Stripe. Checkout, portal access and cancellation still require provider credentials.
 
+Every endpoint except the tier list requires the `X-Tenant-ID` header, with the same tenant as `tenantId` in the request; otherwise it returns `400` `TenantMismatch`. "Tenant admin" means the owner or an admin of the tenant.
+
+Subscribing requires the `subscription:upgrade` permission (owner and admins). Opening the portal (`billing:manage`) and cancelling (`subscription:cancel`) are reserved for the owner. Other members get `403` `RbacDenied` with the `deniedActions`.
+
 ### Get Subscription Tiers
 
-Get all available subscription tiers with their prices.
+Get the active subscription tiers with their active prices at the configured provider.
 
 ```
 GET /api/v1/billing/tiers
@@ -428,9 +845,10 @@ GET /api/v1/billing/tiers
         "id": 1,
         "slug": "free",
         "name": "Free",
+        "description": null,
         "level": 0,
         "maxTeamMembers": 1,
-        "priceMonthly": 0,
+        "priceMonthly": "0.00",
         "yearlyDiscountPercent": 0,
         "features": {},
         "isActive": true
@@ -485,7 +903,7 @@ The discount applies to the first payment only. Its use is counted when the paym
 - `409` `SubscriptionConflict` - The tenant already has a paid subscription at a payment provider; change it in the customer portal
 - `400` `InvalidDiscountCode` - The code cannot be used for this price or tenant
 - `400` `DiscountNotSupported` - The payment provider cannot apply this discount
-- `400` `CheckoutError` - The price does not exist or is inactive, or the provider refused the request (its own message is only logged)
+- `400` `CheckoutError` - The price does not exist or is inactive, the provider is not configured, or it refused the request (its own message is only logged)
 
 ### Create Customer Portal Session
 
@@ -495,15 +913,17 @@ Create a session to manage billing in the customer portal.
 POST /api/v1/billing/portal
 ```
 
-**Authentication:** Required (must be tenant admin)
+**Authentication:** Required (must be the tenant owner)
 
 **Request Body:**
 ```json
 {
-  "returnUrl": "https://example.com/billing",
+  "returnUrl": "https://example.com/billing", // Optional
   "tenantId": 1                    // Required: tenant to manage billing for
 }
 ```
+
+A `returnUrl` outside the app origin is replaced by the billing page.
 
 **Response:**
 ```json
@@ -516,7 +936,7 @@ POST /api/v1/billing/portal
 
 Workspaces of one owner can share a billing account. Only the owner of all of them can then open the portal.
 
-**Errors:** `400` `PortalError` - No billing account yet, a shared billing account, or a refusal by the provider
+**Errors:** `400` `PortalError` - No billing account yet, a shared billing account, a provider that is not configured, or a refusal by the provider
 
 ### Get Current Subscription
 
@@ -544,7 +964,7 @@ GET /api/v1/billing/subscription
         "name": "Pro",
         "level": 1,
         "maxTeamMembers": 20,
-        "priceMonthly": 1999,
+        "priceMonthly": "1999.00",
         "yearlyDiscountPercent": 20,
         "features": {"support": "email"},
         "isActive": true
@@ -553,7 +973,9 @@ GET /api/v1/billing/subscription
       "startsAt": "2024-01-01T00:00:00.000Z",
       "expiresAt": "2025-01-01T00:00:00.000Z",
       "providerName": "stripe",
-      "providerSubscriptionId": "sub_xxx"
+      "providerSubscriptionId": "sub_xxx",
+      "createdAt": "2024-01-01T00:00:00.000Z",
+      "updatedAt": "2024-01-01T00:00:00.000Z"
     },
     "canManage": true,
     "hasPaymentMethod": true
@@ -561,7 +983,7 @@ GET /api/v1/billing/subscription
 }
 ```
 
-`subscription` is `null` when there is none, and as soon as a trial has ended.
+`subscription` is `null` when there is none, and as soon as a trial has ended. `canManage` and `hasPaymentMethod` are both `true` when the caller is the tenant owner and the tenant has a payment customer at the provider.
 
 ### Cancel Subscription
 
@@ -571,7 +993,7 @@ Cancel the current subscription.
 POST /api/v1/billing/cancel
 ```
 
-**Authentication:** Required (must be tenant admin)
+**Authentication:** Required (must be the tenant owner)
 
 **Request Body:**
 ```json
@@ -580,7 +1002,20 @@ POST /api/v1/billing/cancel
 }
 ```
 
+**Response:**
+```json
+{
+  "data": null,
+  "message": "Your subscription will not renew. You keep access until 2025-01-01."
+}
+```
+
 The subscription stays active until the end of the paid period. Cancelling a subscription that is already cancelled at the provider succeeds. `message` tells until when access continues.
+
+**Errors:**
+- `400` `NoSubscription` - The tenant has no active subscription
+- `400` `NotManaged` - The subscription does not come from a payment provider
+- `400` `CancelError` - The provider is not configured or refused the request
 
 ### Validate Discount Code
 
@@ -590,7 +1025,7 @@ Validate a discount code before checkout.
 POST /api/v1/billing/validate-discount-code
 ```
 
-**Authentication:** Required
+**Authentication:** Required (must be tenant member)
 
 **Request Body:**
 ```json
@@ -611,22 +1046,17 @@ POST /api/v1/billing/validate-discount-code
       "code": "SUMMER20",
       "description": "Summer sale",
       "discountType": "percent",
-      "discountValue": 20,
-      "currency": null,
-      "minAmount": null,
-      "maxUses": 100,
-      "maxUsesPerTenant": 1,
-      "timesUsed": 5,
-      "expiresAt": "2024-12-31T23:59:59.000Z",
-      "isActive": true
+      "discountValue": "20.00",
+      "currency": null
     },
     "originalAmount": 1000,
     "discountedAmount": 800,
-    "discountApplied": 200,
-    "message": "Discount code applied successfully"
+    "discountApplied": 200
   }
 }
 ```
+
+A code that cannot be used also returns `200`, with `valid` set to `false`, the reason in `data.message`, no `discountCode` and a `discountApplied` of `0`.
 
 ### Redeem Coupon
 
@@ -651,17 +1081,19 @@ POST /api/v1/billing/redeem-coupon
 {
   "data": {
     "success": true,
-    "creditAmount": 5000,
+    "creditAmount": "5000.00",
     "currency": "usd",
     "newBalance": 5000,
-    "message": "Coupon redeemed successfully! $50.00 has been added to your tenant balance."
-  }
+    "tenantId": 1
+  },
+  "message": "Successfully added 50 USD to tenant balance"
 }
 ```
 
 The balance is informative: it is not deducted from checkouts or invoices.
 
 **Errors:**
+- `403` `Forbidden` - The caller is not a tenant admin
 - `400` `RedemptionError` - The code cannot be used. The message is the same for an unknown, expired, inactive or redeemed code
 - `400` `CurrencyMismatch` - The balance is in another currency; the coupon stays usable
 
@@ -683,7 +1115,8 @@ GET /api/v1/billing/balance
 {
   "data": {
     "balance": 5000,
-    "currency": "usd"
+    "currency": "usd",
+    "tenantId": 1
   }
 }
 ```
@@ -711,7 +1144,7 @@ GET /api/v1/admin/discount-codes
       "code": "SUMMER20",
       "description": "Summer sale",
       "discountType": "percent",
-      "discountValue": 20,
+      "discountValue": "20.00",
       "currency": null,
       "minAmount": null,
       "maxUses": 100,
@@ -734,6 +1167,23 @@ GET /api/v1/admin/discount-codes/:id
 
 **Authentication:** Required (Admin)
 
+**Response:** the discount code as in the list, with its `usages`:
+```json
+{
+  "usages": [
+    {
+      "id": 1,
+      "tenantId": 1,
+      "tenantName": "Acme Corp",
+      "userId": 1,
+      "userEmail": "user@example.com",
+      "usedAt": "2024-01-01T00:00:00.000Z",
+      "checkoutSessionId": "cs_xxx"
+    }
+  ]
+}
+```
+
 ### Create Discount Code
 
 ```
@@ -745,18 +1195,24 @@ POST /api/v1/admin/discount-codes
 **Request Body:**
 ```json
 {
-  "code": "SUMMER20",
+  "code": "SUMMER20",                      // 3 to 50 characters, stored in upper case
   "description": "Summer sale",           // Optional
   "discountType": "percent",               // "percent" | "fixed"
-  "discountValue": 20,                     // Percentage or cents
+  "discountValue": 20,                     // Percentage (at most 100) or cents
   "currency": "usd",                       // Required for "fixed" type
   "minAmount": 1000,                       // Optional: minimum order in cents
   "maxUses": 100,                          // Optional: total usage limit
   "maxUsesPerTenant": 1,                   // Optional: per-tenant limit
-  "expiresAt": "2024-12-31",               // Optional: expiration date
+  "expiresAt": "2024-12-31",               // Optional: expiration date, not before today
   "isActive": true                         // Optional: defaults to true
 }
 ```
+
+**Response (201):** the discount code, and a `message`.
+
+**Errors:**
+- `400` `ValidationError` - A percentage above 100, or a `fixed` discount without `currency`
+- `409` `ConflictError` - The code already exists
 
 ### Update Discount Code
 
@@ -766,7 +1222,9 @@ PUT /api/v1/admin/discount-codes/:id
 
 **Authentication:** Required (Admin)
 
-**Request Body:** Same as create (all fields optional). A `fixed` discount must still have a `currency` after the update.
+**Request Body:** Same as create (all fields optional). A `fixed` discount must still have a `currency` after the update. `expiresAt` can be in the past. `null` clears `description`, `currency`, `minAmount`, `maxUses`, `maxUsesPerTenant` and `expiresAt`.
+
+**Errors:** same as creation.
 
 ### Delete Discount Code
 
@@ -775,6 +1233,8 @@ DELETE /api/v1/admin/discount-codes/:id
 ```
 
 **Authentication:** Required (Admin)
+
+**Response:** `200` with a `message`.
 
 ---
 
@@ -798,7 +1258,7 @@ GET /api/v1/admin/coupons
       "id": 1,
       "code": "GIFT50",
       "description": "Gift coupon",
-      "creditAmount": 5000,
+      "creditAmount": "5000.00",
       "currency": "usd",
       "expiresAt": "2024-12-31T23:59:59.000Z",
       "isActive": true,
@@ -822,6 +1282,8 @@ GET /api/v1/admin/coupons/:id
 
 **Authentication:** Required (Admin)
 
+**Response:** the coupon as in the list.
+
 ### Create Coupon
 
 ```
@@ -833,14 +1295,18 @@ POST /api/v1/admin/coupons
 **Request Body:**
 ```json
 {
-  "code": "GIFT50",                        // At least 6 characters
+  "code": "GIFT50",                        // 6 to 50 characters
   "description": "Gift coupon",           // Optional
-  "creditAmount": 5000,                    // Amount in cents
+  "creditAmount": 5000,                    // Amount in cents, at least 1
   "currency": "usd",                       // Optional: defaults to "usd"
-  "expiresAt": "2024-12-31",               // Optional: expiration date
+  "expiresAt": "2024-12-31",               // Optional: expiration date, not before today
   "isActive": true                         // Optional: defaults to true
 }
 ```
+
+**Response (201):** the coupon without `redeemedByUserEmail` and `redeemedForTenantName`, and a `message`.
+
+**Errors:** `409` `ConflictError` - The code already exists
 
 ### Update Coupon
 
@@ -850,9 +1316,13 @@ PUT /api/v1/admin/coupons/:id
 
 **Authentication:** Required (Admin)
 
-**Request Body:** Same as create (all fields optional)
+**Request Body:** Same as create (all fields optional), except that `expiresAt` can be in the past, and `null` clears `description` and `expiresAt`. An older coupon can have a code of less than 6 characters: leave `code` out to keep it.
 
-**Note:** Cannot update a coupon that has been redeemed.
+**Response:** same as creation.
+
+**Errors:**
+- `400` `ValidationError` - The coupon has been redeemed
+- `409` `ConflictError` - The code already exists
 
 ### Delete Coupon
 
@@ -861,6 +1331,8 @@ DELETE /api/v1/admin/coupons/:id
 ```
 
 **Authentication:** Required (Admin)
+
+**Response:** `200` with a `message`.
 
 ---
 
@@ -876,7 +1348,11 @@ GET /api/v1/admin/users
 
 **Authentication:** Required (Admin)
 
-**Response:**
+**Query Parameters:**
+- `page`: Page number (default: 1)
+- `limit`: Users per page (default: 20, at most 100)
+
+**Response:** newest first. The tier is the one of the current tenant of the user.
 ```json
 {
   "data": [
@@ -885,34 +1361,22 @@ GET /api/v1/admin/users
       "email": "user@example.com",
       "fullName": "John Doe",
       "role": "user",
+      "subscriptionTier": "free",
+      "subscriptionExpiresAt": null,
+      "currentTenantId": 1,
+      "currentTenantName": "Personal Workspace",
+      "currentTenantType": "personal",
       "emailVerified": true,
+      "emailVerifiedAt": "2024-01-01T00:00:00.000Z",
       "mfaEnabled": false,
       "avatarUrl": null,
-      "balance": 0,
-      "balanceCurrency": "usd",
-      "currentTenantId": null,
       "createdAt": "2024-01-01T00:00:00.000Z",
       "updatedAt": "2024-01-01T00:00:00.000Z"
     }
-  ]
+  ],
+  "meta": { "total": 1, "perPage": 20, "currentPage": 1, "lastPage": 1, "firstPage": 1 }
 }
 ```
-
-### Get User
-
-```
-GET /api/v1/admin/users/:id
-```
-
-**Authentication:** Required (Admin)
-
-### Update User
-
-```
-PUT /api/v1/admin/users/:id
-```
-
-**Authentication:** Required (Admin)
 
 ---
 
@@ -928,7 +1392,11 @@ GET /api/v1/admin/tenants
 
 **Authentication:** Required (Admin)
 
-**Response:**
+**Query Parameters:**
+- `page`: Page number (default: 1)
+- `limit`: Tenants per page (default: 20, at most 100)
+
+**Response:** newest first.
 ```json
 {
   "data": [
@@ -937,14 +1405,20 @@ GET /api/v1/admin/tenants
       "name": "Acme Corp",
       "slug": "acme-corp",
       "type": "team",
+      "subscriptionTier": "free",
+      "subscriptionExpiresAt": null,
       "ownerId": 1,
+      "ownerEmail": "owner@example.com",
+      "memberCount": 3,
       "maxMembers": null,
+      "quotaOverrides": {},
       "balance": 5000,
       "balanceCurrency": "usd",
       "createdAt": "2024-01-01T00:00:00.000Z",
       "updatedAt": "2024-01-01T00:00:00.000Z"
     }
-  ]
+  ],
+  "meta": { "total": 1, "perPage": 20, "currentPage": 1, "lastPage": 1, "firstPage": 1 }
 }
 ```
 
@@ -959,9 +1433,14 @@ PUT /api/v1/admin/tenants/:id/tier
 **Request Body:**
 ```json
 {
-  "subscriptionTier": "tier1"
+  "subscriptionTier": "tier1",             // Slug of the tier
+  "subscriptionExpiresAt": "2025-12-31"    // Optional; ignored for "free"
 }
 ```
+
+**Response:** `data` with `id`, `name`, `subscriptionTier` and `subscriptionExpiresAt`, and a `message`.
+
+**Errors:** `400` `ValidationError` - Unknown tier
 
 ### Get Tenant Quotas
 
@@ -1026,6 +1505,10 @@ POST /api/v1/admin/users/:id/verify-email
 
 **Authentication:** Required (Admin)
 
+**Response:** `data` with `id`, `email`, `emailVerified` and `emailVerifiedAt`, and a `message`.
+
+**Errors:** `400` `ValidationError` - The email is already verified
+
 ### Unverify User Email
 
 Remove email verification from a user.
@@ -1036,7 +1519,13 @@ POST /api/v1/admin/users/:id/unverify-email
 
 **Authentication:** Required (Admin)
 
+**Response:** same as verification.
+
+**Errors:** `400` `ValidationError` - The email is not verified
+
 ### Update User Tier
+
+Changes the tier of the current tenant of the user.
 
 ```
 PUT /api/v1/admin/users/:id/tier
@@ -1047,9 +1536,14 @@ PUT /api/v1/admin/users/:id/tier
 **Request Body:**
 ```json
 {
-  "tierId": 2
+  "subscriptionTier": "tier1",             // Slug of the tier
+  "subscriptionExpiresAt": "2025-12-31"    // Optional; ignored for "free"
 }
 ```
+
+**Response:** `data` with `id`, `email`, `tenantId`, `subscriptionTier` and `subscriptionExpiresAt`, and a `message`.
+
+**Errors:** `400` `ValidationError` - The user has no current tenant, or the tier is unknown
 
 ### Delete User
 
@@ -1086,8 +1580,21 @@ GET /api/v1/admin/products
     {
       "id": 1,
       "tierId": 2,
+      "tierSlug": "tier1",
+      "tierName": "Pro",
       "provider": "stripe",
       "providerProductId": "prod_xxx",
+      "prices": [
+        {
+          "id": 1,
+          "interval": "month",
+          "currency": "usd",
+          "unitAmount": 1999,
+          "taxBehavior": "exclusive",
+          "isActive": true,
+          "providerPriceId": "price_xxx"
+        }
+      ],
       "createdAt": "2024-01-01T00:00:00.000Z",
       "updatedAt": "2024-01-01T00:00:00.000Z"
     }
@@ -1114,6 +1621,14 @@ POST /api/v1/admin/products
 }
 ```
 
+`provider` has at most 20 characters and `providerProductId` at most 255.
+
+**Response (201):** the product without `prices` and dates, and a `message`.
+
+**Errors:**
+- `404` `NotFoundError` - Unknown tier
+- `409` `ConflictError` - The tier already has a product for this provider, or the provider product is already linked
+
 ### Update Product
 
 ```
@@ -1129,6 +1644,10 @@ PUT /api/v1/admin/products/:id
 }
 ```
 
+**Response:** same as creation.
+
+**Errors:** `409` `ConflictError` - The provider product is already linked
+
 ### Delete Product
 
 ```
@@ -1136,6 +1655,10 @@ DELETE /api/v1/admin/products/:id
 ```
 
 **Authentication:** Required (Admin)
+
+Also deletes the prices of the product.
+
+**Response:** `200` with a `message`.
 
 ---
 
@@ -1151,6 +1674,9 @@ GET /api/v1/admin/prices
 
 **Authentication:** Required (Admin)
 
+**Query Parameters:**
+- `productId` (optional): Only the prices of this product
+
 **Response:**
 ```json
 {
@@ -1158,6 +1684,8 @@ GET /api/v1/admin/prices
     {
       "id": 1,
       "productId": 1,
+      "tierSlug": "tier1",
+      "tierName": "Pro",
       "provider": "stripe",
       "providerPriceId": "price_xxx",
       "interval": "month",
@@ -1196,6 +1724,14 @@ POST /api/v1/admin/prices
 }
 ```
 
+`interval` is `month` or `year`. `taxBehavior` is `inclusive` or `exclusive` (default). `isActive` defaults to `true`. `provider` has at most 20 characters and `providerPriceId` at most 255.
+
+**Response (201):** the price without its dates, and a `message`.
+
+**Errors:**
+- `404` `NotFoundError` - Unknown product
+- `409` `ConflictError` - The provider price is already linked
+
 ### Update Price
 
 ```
@@ -1204,12 +1740,16 @@ PUT /api/v1/admin/prices/:id
 
 **Authentication:** Required (Admin)
 
-**Request Body:**
+**Request Body** (all optional): `providerPriceId`, `unitAmount`, `taxBehavior`, `isActive`.
 ```json
 {
   "isActive": false
 }
 ```
+
+**Response:** same as creation.
+
+**Errors:** `409` `ConflictError` - The provider price is already linked
 
 ### Delete Price
 
@@ -1218,6 +1758,8 @@ DELETE /api/v1/admin/prices/:id
 ```
 
 **Authentication:** Required (Admin)
+
+**Response:** `200` with a `message`.
 
 ---
 
@@ -1347,6 +1889,8 @@ The `provider` field on Products and Prices records identifies which provider ow
 
 ## Webhooks
 
+These endpoints need no session and no CSRF token. An event that was already handled returns `200` with `"processed": false` and `"message": "Event already processed"`.
+
 ### Handle Stripe Webhook
 
 Receives and processes Stripe webhook events. Uses signature verification for security.
@@ -1385,6 +1929,8 @@ Set the endpoint to API version `2025-03-31.basil` or later.
   "message": "Webhook processing failed"
 }
 ```
+
+The other `400` errors are `InvalidPayload` (empty body) and `InvalidSignature` (signature header missing). A body over 1 MiB returns `413` `PayloadTooLarge`.
 
 ### Handle Paddle Webhook
 
@@ -1445,6 +1991,7 @@ POST /api/v1/webhooks/polar
 
 **Headers:**
 - `webhook-signature`: Standard Webhooks signature (`v1,BASE64_HMAC`)
+- `webhook-id`, `webhook-timestamp`: part of the signed content
 
 **Supported Events:**
 - `checkout.updated` (status: succeeded) - Creates subscription after successful checkout
@@ -1459,9 +2006,53 @@ POST /api/v1/webhooks/polar
 
 ---
 
+## Users
+
+### Get Own Profile
+
+```
+GET /api/v1/users/me
+```
+
+**Authentication:** Required
+
+**Response:**
+```json
+{
+  "data": {
+    "id": 1,
+    "email": "user@example.com",
+    "fullName": "John Doe",
+    "role": "user",
+    "avatarUrl": null,
+    "emailVerified": true,
+    "mfaEnabled": false,
+    "currentTenantId": 1,
+    "createdAt": "2024-01-01T00:00:00.000Z",
+    "updatedAt": "2024-01-01T00:00:00.000Z"
+  }
+}
+```
+
+### Get User
+
+```
+GET /api/v1/users/:id
+```
+
+**Authentication:** Required (own id only)
+
+**Response:** same as [Get Own Profile](#get-own-profile).
+
+**Errors:** `403` `Forbidden` - The id is not the caller's own
+
+---
+
 ## Tenants
 
-User-facing endpoints for managing tenants. Tenant, member and invitation ids are numeric; any other value returns `404`.
+User-facing endpoints for managing tenants. Tenant, member and invitation ids are numeric; any other value returns `404` `NotFound`.
+
+Users who are not a member of the tenant get `403` `Forbidden`. Members whose role does not allow the action get `403` `RbacDenied`, with the refused actions in `deniedActions`.
 
 ### List User's Tenants
 
@@ -1480,24 +2071,26 @@ GET /api/v1/tenants
       "name": "Personal Workspace",
       "slug": "personal-1",
       "type": "personal",
-      "ownerId": 1,
       "role": "owner",
-      "memberCount": 1
+      "isCurrentTenant": true,
+      "createdAt": "2024-01-01T00:00:00.000Z"
     },
     {
       "id": 2,
       "name": "Acme Corp",
       "slug": "acme-corp",
       "type": "team",
-      "ownerId": 5,
       "role": "member",
-      "memberCount": 10
+      "isCurrentTenant": false,
+      "createdAt": "2024-01-01T00:00:00.000Z"
     }
   ]
 }
 ```
 
 ### Create Tenant
+
+The tenant becomes the current tenant of the user.
 
 ```
 POST /api/v1/tenants
@@ -1508,20 +2101,21 @@ POST /api/v1/tenants
 **Request Body:**
 ```json
 {
-  "name": "My Team"
+  "name": "My Team"                // 1 to 100 characters
 }
 ```
 
-**Response:**
+**Response (201):**
 ```json
 {
   "data": {
     "id": 3,
     "name": "My Team",
     "slug": "my-team",
-    "type": "team",
-    "ownerId": 1
-  }
+    "ownerId": 1,
+    "createdAt": "2024-01-01T00:00:00.000Z"
+  },
+  "message": "..."
 }
 ```
 
@@ -1532,6 +2126,38 @@ GET /api/v1/tenants/:id
 ```
 
 **Authentication:** Required (must be member)
+
+**Response:**
+```json
+{
+  "data": {
+    "id": 2,
+    "name": "Acme Corp",
+    "slug": "acme-corp",
+    "ownerId": 5,
+    "maxMembers": null,
+    "quotas": {
+      "members": { "limit": 20, "used": 2, "remaining": 18, "exceeded": false },
+      "pendingInvitations": { "limit": 25, "used": 0, "remaining": 25, "exceeded": false },
+      "authTokensPerTenant": { "limit": 500, "used": 0, "remaining": 500, "exceeded": false },
+      "authTokensPerUser": { "limit": 100, "used": 0, "remaining": 100, "exceeded": false }
+    },
+    "members": [
+      {
+        "id": 1,
+        "userId": 5,
+        "role": "owner",
+        "user": { "id": 5, "email": "owner@example.com", "fullName": "Jane Doe", "avatarUrl": null },
+        "createdAt": "2024-01-01T00:00:00.000Z"
+      }
+    ],
+    "createdAt": "2024-01-01T00:00:00.000Z",
+    "updatedAt": "2024-01-01T00:00:00.000Z"
+  }
+}
+```
+
+`limit` and `remaining` are `null` for a quota without a limit.
 
 ### Update Tenant
 
@@ -1547,6 +2173,8 @@ PUT /api/v1/tenants/:id
   "name": "New Name"
 }
 ```
+
+**Response:** `data` with `id`, `name`, `slug` and `updatedAt`, and a `message`.
 
 ### Switch to Tenant
 
@@ -1594,6 +2222,14 @@ PUT /api/v1/tenants/:id/members/:userId/role
 }
 ```
 
+`role` is `admin`, `member` or `viewer`.
+
+**Response:** `data` with `userId`, `previousRole` and `role`, and a `message`.
+
+**Errors:**
+- `400` `ValidationError` - The caller's own role, or the role of the owner
+- `404` `NotFound` - Not a member of the tenant
+
 ### Remove Member
 
 ```
@@ -1602,6 +2238,10 @@ DELETE /api/v1/tenants/:id/members/:userId
 
 **Authentication:** Required (must be admin)
 
+**Response:** `200` with a `message`.
+
+**Errors:** `400` `ValidationError` (the owner cannot be removed), `404` `NotFound` (not a member of the tenant)
+
 ### Get Tenant Quotas
 
 ```
@@ -1609,6 +2249,8 @@ GET /api/v1/tenants/:id/quotas
 ```
 
 **Authentication:** Required (must be tenant member)
+
+**Response:** `data` with `tenantId`, `maxMembers`, `quotaOverrides` and `quotas`, the last one as in [Get Tenant](#get-tenant).
 
 ### Update Tenant Quotas
 
@@ -1628,6 +2270,10 @@ POST /api/v1/tenants/:id/leave
 
 **Authentication:** Required (must be member, cannot leave if owner)
 
+**Response:** `200` with a `message`.
+
+**Errors:** `404` `NotFound` (not a member), `400` `ValidationError` (the owner cannot leave)
+
 ### Delete Tenant
 
 ```
@@ -1639,7 +2285,8 @@ DELETE /api/v1/tenants/:id
 Cancels the active subscription at the payment provider first.
 
 **Errors:**
-- `403` `Forbidden` - Not a member of the tenant, or not its owner
+- `403` `Forbidden` - Not a member of the tenant
+- `403` `RbacDenied` - Not the owner of the tenant
 - `404` `NotFound` - The tenant does not exist
 - `409` `SubscriptionCancellationFailed` - The provider refused the cancellation; the tenant was not deleted
 
@@ -1674,9 +2321,16 @@ POST /api/v1/tenants/:id/invitations
 }
 ```
 
+`role` is `admin`, `member` (default) or `viewer`. The invitation expires after 7 days.
+
 The email is stored in its canonical form, so it can differ from the submitted spelling.
 
 `invitationLink` is returned only here. The token is stored hashed and cannot be shown again.
+
+**Errors:**
+- `403` `Forbidden` - The tenant has no paid subscription
+- `400` `LimitReached` - The tenant has no room for another member or pending invitation
+- `400` `ValidationError` - The person is already a member or already invited
 
 ### List Invitations
 
@@ -1686,6 +2340,26 @@ GET /api/v1/tenants/:id/invitations
 
 **Authentication:** Required (must be admin)
 
+**Response:** invitations of every status, newest first.
+```json
+{
+  "data": [
+    {
+      "id": 7,
+      "email": "invitee@example.com",
+      "role": "viewer",
+      "status": "pending",
+      "expiresAt": "2025-01-08T00:00:00.000Z",
+      "isExpired": false,
+      "invitedBy": { "id": 1, "email": "owner@example.com", "fullName": "Jane Doe" },
+      "createdAt": "2025-01-01T00:00:00.000Z"
+    }
+  ]
+}
+```
+
+The fields of `invitedBy` are `null` when the account of the inviter no longer exists.
+
 ### Cancel Invitation
 
 ```
@@ -1693,6 +2367,10 @@ DELETE /api/v1/tenants/:id/invitations/:invitationId
 ```
 
 **Authentication:** Required (must be admin)
+
+**Response:** `200` with a `message`.
+
+**Errors:** `404` `NotFound`
 
 ### Get Invitation by Token (Public)
 
@@ -1702,7 +2380,23 @@ GET /api/v1/invitations/:token
 
 **Authentication:** Not required
 
-The inviter is `null` when their account no longer exists.
+**Response:**
+```json
+{
+  "data": {
+    "id": 7,
+    "email": "invitee@example.com",
+    "role": "viewer",
+    "tenant": { "id": 2, "name": "Acme Corp", "slug": "acme-corp" },
+    "invitedBy": { "id": 1, "email": "owner@example.com", "fullName": "Jane Doe" },
+    "expiresAt": "2025-01-08T00:00:00.000Z"
+  }
+}
+```
+
+The fields of `invitedBy` are `null` when the account of the inviter no longer exists.
+
+**Errors:** `404` `NotFound`, `400` `InvalidInvitation` (expired or already used)
 
 ### Accept Invitation
 
@@ -1712,11 +2406,15 @@ POST /api/v1/invitations/:token/accept
 
 **Authentication:** Required
 
+The tenant becomes the current tenant of the user.
+
+**Response:** `data` with `tenantId`, `tenantName` and `role`, and a `message`.
+
 **Errors:**
 - `404` `NotFound` - Unknown token
 - `403` `Forbidden` - The invitation was sent to another email address
 - `400` `InvalidInvitation` - Expired or already used
-- `400` `AlreadyMember`
+- `400` `AlreadyMember` - The invitation is used up
 - `400` `LimitReached` - The tenant has no room for another member
 
 ### Decline Invitation
@@ -1727,7 +2425,190 @@ POST /api/v1/invitations/:token/decline
 
 **Authentication:** Required
 
+**Response:** `200` with a `message`. An expired invitation can still be declined.
+
 **Errors:** `404` `NotFound`, `403` `Forbidden` (other email address), `400` `InvalidInvitation` (already used)
+
+---
+
+## Auth Tokens
+
+Tokens that give access to a plugin on behalf of a tenant. The plugin declares the kinds and scopes that exist. Owners and admins of the tenant see and revoke every token, other members their own.
+
+**Errors** of every endpoint: `400` `ValidationError` (`pluginId` missing, unknown `kind`, or a plugin without tokens), `404` `NotFound` (plugin not registered)
+
+### List Auth Tokens
+
+```
+GET /api/v1/auth-tokens?pluginId=my-plugin
+```
+
+**Authentication:** Required
+**Headers:**
+- `X-Tenant-ID`: Required tenant ID
+
+**Query Parameters:**
+- `pluginId` (required): Plugin that owns the tokens
+- `kind` (optional): Only the tokens of this kind
+
+**Response:**
+```json
+{
+  "data": [
+    {
+      "id": "3f0c2f0e-6c1b-4a55-9d53-0b7f3b1f7c11",
+      "kind": "integration",
+      "name": "CI",
+      "scopes": ["items:read"],
+      "metadata": null,
+      "lastUsedAt": null,
+      "expiresAt": null,
+      "createdAt": "2024-01-01T00:00:00.000Z"
+    }
+  ]
+}
+```
+
+### Create Auth Token
+
+```
+POST /api/v1/auth-tokens
+```
+
+**Authentication:** Required
+**Headers:**
+- `X-Tenant-ID`: Required tenant ID
+
+**Request Body:**
+```json
+{
+  "pluginId": "my-plugin",
+  "kind": "integration",
+  "name": "CI",                              // 1 to 255 characters
+  "scopes": ["items:read"],                  // At least one
+  "expiresAt": "2027-01-01T00:00:00.000Z"    // Optional: in the future
+}
+```
+
+**Response (201):** `{ "data": { "token": { ... }, "tokenValue": "..." } }`, where `token` is the token as in the list. `tokenValue` is returned only here: it is stored hashed and cannot be shown again.
+
+**Errors:**
+- `400` `ValidationError` - Also for an unknown scope or an invalid expiration
+- `400` `LimitReached` - The token limit of the tenant or of the user is reached
+- `403` `PolicyViolation` - An installed policy refuses the token; `errors` lists each `rule` and `message`
+
+### Revoke Auth Token
+
+```
+DELETE /api/v1/auth-tokens/:id?pluginId=my-plugin&kind=integration
+```
+
+**Authentication:** Required
+**Headers:**
+- `X-Tenant-ID`: Required tenant ID
+
+**Query Parameters:** `pluginId` (required) and `kind` (optional), as for the list.
+
+**Response:** `{ "data": { "id": "..." }, "message": "Token revoked" }`
+
+**Errors:** `404` `NotFound` - Unknown token, or the token of another member
+
+---
+
+## Notifications
+
+In-app notifications of the signed-in user in one tenant.
+
+### List Notifications
+
+```
+GET /api/v1/notifications
+```
+
+**Authentication:** Required
+**Headers:**
+- `X-Tenant-ID`: Required tenant ID
+
+**Query Parameters:**
+- `unreadOnly`: `true` or `1` for unread notifications only
+- `limit`: 1 to 100 (default: 50)
+- `beforeId`: Only notifications older than this id, to get the next page
+
+**Response:** newest first.
+```json
+{
+  "data": [
+    {
+      "id": 1,
+      "tenantId": 1,
+      "recipientId": 1,
+      "pluginId": "my-plugin",
+      "type": "item.shared",
+      "title": "An item was shared with you",
+      "body": null,
+      "url": null,
+      "meta": null,
+      "readAt": null,
+      "createdAt": "2024-01-01T00:00:00.000Z",
+      "updatedAt": "2024-01-01T00:00:00.000Z"
+    }
+  ]
+}
+```
+
+**Errors:** `400` `ValidationError` - Invalid query parameter
+
+### Get Unread Count
+
+```
+GET /api/v1/notifications/unread-count
+```
+
+**Authentication:** Required
+**Headers:**
+- `X-Tenant-ID`: Required tenant ID
+
+**Response:** `{ "data": { "unreadCount": 3 } }`
+
+### Mark All Notifications as Read
+
+```
+POST /api/v1/notifications/read-all
+```
+
+**Authentication:** Required
+**Headers:**
+- `X-Tenant-ID`: Required tenant ID
+
+**Response:** `{ "data": { "updatedCount": 3 } }` with a `message`.
+
+### Get Notification
+
+```
+GET /api/v1/notifications/:id
+```
+
+**Authentication:** Required
+**Headers:**
+- `X-Tenant-ID`: Required tenant ID
+
+**Response:** the notification as in the list.
+
+**Errors:** `400` `ValidationError` (invalid id), `404` `NotFound`
+
+### Mark Notification as Read
+
+```
+POST /api/v1/notifications/:id/read
+```
+
+**Authentication:** Required
+**Headers:**
+- `X-Tenant-ID`: Required tenant ID
+
+**Response:** the notification, with a `message`.
+
+**Errors:** `400` `ValidationError` (invalid id), `404` `NotFound`
 
 ---
 
@@ -1789,6 +2670,8 @@ GET /api/v1/navigation/model
 }
 ```
 
+In safe mode, `isSafeMode` is `true` and `designId` is `null`.
+
 **Error Response (503 - Design Not Registered):**
 ```json
 {
@@ -1801,7 +2684,7 @@ GET /api/v1/navigation/model
 ```json
 {
   "error": "NavigationBuildFailed",
-  "message": "Navigation model could not be built: [collision details]"
+  "message": "Navigation model could not be built. Please contact support if this persists."
 }
 ```
 
@@ -1862,15 +2745,19 @@ GET /api/v1/admin/stats
 {
   "data": {
     "totalUsers": 150,
-    "totalTenants": 45,
-    "activeSubscriptions": 78,
-    "revenue": {
-      "monthly": 15000,
-      "yearly": 180000
-    }
+    "verifiedUsers": 120,
+    "mfaEnabledUsers": 30,
+    "newUsersThisMonth": 12,
+    "activeUsersThisWeek": 64,
+    "usersByRole": [
+      { "role": "user", "count": 148 },
+      { "role": "admin", "count": 2 }
+    ]
   }
 }
 ```
+
+`newUsersThisMonth` covers the last 30 days and `activeUsersThisWeek` the last 7 days.
 
 ---
 
@@ -1937,6 +2824,10 @@ GET /api/v1/plugins/:pluginId/status
 }
 ```
 
+`config` is returned only to an owner or admin, with its secret values redacted.
+
+**Errors:** `404` `PluginNotFound`
+
 ### Enable Plugin
 
 ```
@@ -1958,6 +2849,8 @@ POST /api/v1/plugins/:pluginId/enable
 }
 ```
 
+**Errors:** `403` `Forbidden` (other roles), `404` `PluginNotFound`, `400` `PluginNotActive`
+
 ### Disable Plugin
 
 ```
@@ -1978,6 +2871,8 @@ POST /api/v1/plugins/:pluginId/disable
   }
 }
 ```
+
+**Errors:** `403` `Forbidden` (other roles), `404` `PluginNotFound`
 
 ### Update Plugin Config
 
@@ -2013,6 +2908,8 @@ PUT /api/v1/plugins/:pluginId/config
 
 Secret values are returned as `[REDACTED]`. Sending `[REDACTED]` back keeps the stored value; it returns `422` when no value is stored for that key.
 
+**Errors:** `403` `Forbidden` (other roles), `404` `PluginNotInstalled`, `422` `ValidationError` (also for a config over 64 KB)
+
 ---
 
 ## Plugin: Notes (Example)
@@ -2023,7 +2920,9 @@ The Notes plugin demonstrates a Tier B plugin with CRUD operations and a one-off
 
 **Note:** This plugin requires the tenant to have it enabled first via `POST /api/v1/plugins/notes/enable`.
 
-**Errors:** `404` for a note id that is not a positive integer, `422` `ValidationError` for invalid input.
+Every role can read notes. Owners, admins and members can create and update them; owners and admins can delete them.
+
+**Errors:** `404` for a note id that is not a positive integer, `404` `NoteNotFound`, `403` `AuthzDenied` (role), `403` `PluginDisabled` (not enabled for the tenant), `503` `PluginNotActive` or `PluginQuarantined`, `422` `ValidationError` for invalid input.
 
 ### List Notes
 
@@ -2042,7 +2941,15 @@ GET /api/v1/apps/notes/notes
 **Response:** newest first. `content` is limited to the first 300 characters: get the note to read it in full.
 ```json
 {
-  "data": [{ "id": 1, "title": "My Note", "content": "Note content here" }],
+  "data": [
+    {
+      "id": 1,
+      "title": "My Note",
+      "content": "Note content here",
+      "createdAt": "2024-01-01T00:00:00.000Z",
+      "updatedAt": "2024-01-01T00:00:00.000Z"
+    }
+  ],
   "meta": { "total": 1, "perPage": 50, "currentPage": 1, "lastPage": 1 }
 }
 ```
@@ -2056,6 +2963,8 @@ GET /api/v1/apps/notes/notes/:id
 **Authentication:** Required
 **Headers:**
 - `X-Tenant-ID`: Required tenant ID
+
+**Response:** the note, with its full `content`.
 
 ### Create Note
 
@@ -2077,6 +2986,8 @@ POST /api/v1/apps/notes/notes
 
 `title` is required (1 to 255 characters). `content` is optional (up to 50,000 characters).
 
+**Response (201):** the note.
+
 ### Update Note
 
 ```
@@ -2095,7 +3006,9 @@ PUT /api/v1/apps/notes/notes/:id
 }
 ```
 
-Same limits as creation. `"content": null` clears the content.
+Same limits as creation; both fields are optional. `"content": null` clears the content.
+
+**Response:** the note.
 
 ### Delete Note
 
@@ -2106,6 +3019,8 @@ DELETE /api/v1/apps/notes/notes/:id
 **Authentication:** Required
 **Headers:**
 - `X-Tenant-ID`: Required tenant ID
+
+**Response:** `204` without a body.
 
 ### Get Credit Balance
 
