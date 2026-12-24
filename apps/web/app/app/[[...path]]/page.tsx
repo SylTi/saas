@@ -10,20 +10,13 @@ import { Suspense } from 'react'
 import { getMainAppPluginId, loadClientPluginManifest, hasClientEntrypoint, clientPluginLoaders } from '@saas/config/plugins/client'
 import { requireSessionUser } from '@/lib/server/require-session'
 import { getServerI18n } from '@/lib/i18n/server'
+import type { PluginClientModule } from '@/lib/server/load-plugin-module'
+import { isSafeMode } from '@/lib/server/safe-mode'
 
 interface MainAppDispatcherPageProps {
   params: Promise<{
     path?: string[]
   }>
-}
-
-interface PageMatch {
-  component: React.ComponentType<{ params: Record<string, string> }>
-  params: Record<string, string>
-}
-
-function isSafeMode(): boolean {
-  return process.env.SAFE_MODE === '1' || process.env.SAFE_MODE === 'true'
 }
 
 export default async function MainAppDispatcherPage({
@@ -57,14 +50,12 @@ export default async function MainAppDispatcherPage({
     notFound()
   }
 
-  const pluginModule = await loader()
+  const { default: PluginApp, matchPage } = (await loader()) as PluginClientModule
 
-  const PluginApp = (pluginModule as { default?: React.ComponentType<{ path: string }> }).default
   if (PluginApp && typeof PluginApp === 'function') {
     return <PluginApp key={workspaceKey} path={fullPath} />
   }
 
-  const matchPage = (pluginModule as { matchPage?: (pathname: string) => PageMatch | null }).matchPage
   if (matchPage && typeof matchPage === 'function') {
     const pageMatch = matchPage(fullPath)
     if (!pageMatch) {

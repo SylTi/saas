@@ -43,6 +43,7 @@ import { verifyUserFromApi, buildNavContextFromUser } from '@/lib/server/auth'
 import { cookies } from 'next/headers'
 import { getApiBaseUrl } from '@/lib/server/api-base-url'
 import { buildAuthCookieHeader } from '@/lib/server/auth-cookies'
+import { isSafeMode } from '@/lib/server/safe-mode'
 
 /**
  * DEPRECATED: Client-supplied context is no longer trusted for auth fields.
@@ -96,14 +97,6 @@ export interface ServerNavResult {
   designId: string | null
   /** Whether running in safe mode */
   isSafeMode: boolean
-}
-
-/**
- * Check if running in safe mode.
- * Uses server-only environment variable (not NEXT_PUBLIC_).
- */
-function isSafeMode(): boolean {
-  return process.env.SAFE_MODE === '1' || process.env.SAFE_MODE === 'true'
 }
 
 /**
@@ -295,18 +288,4 @@ export async function buildNavigationServerSide(
   throw new Error(
     'Navigation service unavailable. The API must be running for navigation to work correctly.'
   )
-}
-
-/**
- * Validate navigation for collisions.
- *
- * Per spec §5.3: Collision detection is boot-fatal.
- * This function is provided for edge cases where additional validation
- * is needed, but primary collision detection happens in buildNavigationServerSide.
- *
- * @param nav - Navigation model to validate
- * @throws Error if collision detected
- */
-export async function validateNavigationCollisions(nav: NavModel): Promise<void> {
-  assertNoIdCollisions(nav)
 }
