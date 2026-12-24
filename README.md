@@ -390,6 +390,10 @@ Mise à jour d'un déploiement existant, dans l'ordre :
    cd apps/api && node ace migration:run
    ```
 
+   Une migration retire aussi les en-têtes et les cookies de requête que l'ancien code enregistrait dans la
+   configuration des plugins. Elle ne s'exécute qu'une fois : une ancienne instance encore active en
+   enregistrerait de nouveaux, qui resteraient dans la base.
+
    Sur Supabase, les migrations retirent à l'API Data (`anon`, `authenticated`) l'accès au schéma `public`.
 6. **Prévenir les utilisateurs.** Tout le monde est déconnecté une fois. Les liens d'invitation déjà envoyés
    restent valables.
