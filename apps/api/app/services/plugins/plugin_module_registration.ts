@@ -82,6 +82,7 @@ export async function registerHooks(
           : detachActionHandler(manifest.pluginId, hookReg.hook, handler as ActionCallback),
         {
           priority: hookReg.priority,
+          tenantless: hookReg.tenantless,
         }
       )
     } else {
@@ -91,6 +92,7 @@ export async function registerHooks(
         handler as (data: unknown) => unknown,
         {
           priority: hookReg.priority,
+          tenantless: hookReg.tenantless,
         }
       )
     }

@@ -24,6 +24,7 @@ import { EventEmitter } from 'node:events'
 import logger from '@adonisjs/core/services/logger'
 import type { AuditEvent, AuditEventType } from '@saas/shared'
 import { hookRegistry } from '@saas/plugins-core'
+import { trackBackgroundWork } from '#utils/background_work'
 import { runAfterTransaction } from '#utils/rls_transaction'
 
 /**
@@ -122,12 +123,16 @@ class AuditEventBus {
 
   private deliver(event: AuditEvent): void {
     // Non-blocking emission using setImmediate
-    setImmediate(() => {
-      // Emit to type-specific channel
-      this.emitter.emit(getEventChannel(event.type), event)
-      // Emit to catch-all channel
-      this.emitter.emit(ALL_EVENTS_CHANNEL, event)
+    const emission = new Promise<void>((resolve) => {
+      setImmediate(() => {
+        // Emit to type-specific channel
+        this.emitter.emit(getEventChannel(event.type), event)
+        // Emit to catch-all channel
+        this.emitter.emit(ALL_EVENTS_CHANNEL, event)
+        resolve()
+      })
     })
+    trackBackgroundWork(emission)
 
     // Also emit to plugin hook system (fire-and-forget)
     void hookRegistry.doAction('audit:record', {
@@ -176,9 +181,10 @@ class AuditEventBus {
         const result = handler(event)
         // Handle async handlers
         if (result instanceof Promise) {
-          result.catch((error) => {
+          const handled = result.catch((error) => {
             logger.error({ err: error, eventType: event.type }, '[AuditEventBus] Handler error')
           })
+          trackBackgroundWork(handled)
         }
       } catch (error) {
         logger.error({ err: error, eventType: event.type }, '[AuditEventBus] Handler error')

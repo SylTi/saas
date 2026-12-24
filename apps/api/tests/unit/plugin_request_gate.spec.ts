@@ -26,7 +26,7 @@ const MIDDLEWARES = [
 
 type Reply = { status: number; body: unknown }
 
-function createCtx(): { ctx: HttpContext; replies: Reply[] } {
+function createCtx(name = 'authenticated'): { ctx: HttpContext; replies: Reply[] } {
   const replies: Reply[] = []
   const reply =
     (status: number) =>
@@ -34,8 +34,8 @@ function createCtx(): { ctx: HttpContext; replies: Reply[] } {
       replies.push({ status, body })
     }
   const ctx = {
-    tenant: { id: 7 },
-    tenantDb: {},
+    // Public routes have no tenant context: their middleware opens the transaction
+    ...(name === 'public' ? {} : { tenant: { id: 7 }, tenantDb: {} }),
     request: {
       param: (key: string) => (key === 'tenantId' ? '7' : undefined),
       header: () => undefined,
@@ -73,7 +73,7 @@ for (const { name, Middleware } of MIDDLEWARES) {
     }
 
     test('answers 500 without a plugin id', async ({ assert }) => {
-      const { ctx, replies } = createCtx()
+      const { ctx, replies } = createCtx(name)
       const next = sandbox.stub().resolves()
 
       await new Middleware().handle(ctx, next, {})
@@ -94,7 +94,7 @@ for (const { name, Middleware } of MIDDLEWARES) {
       .with(['unregistered', 'quarantined', 'pending', 'booting', 'disabled'])
       .run(async ({ assert }, status) => {
         stubPlugin(status === 'unregistered' ? null : status)
-        const { ctx, replies } = createCtx()
+        const { ctx, replies } = createCtx(name)
         const next = sandbox.stub().resolves()
 
         await new Middleware().handle(ctx, next, { guards: ['calendar'] })
@@ -137,7 +137,7 @@ for (const { name, Middleware } of MIDDLEWARES) {
       .run(async ({ assert }, { load }) => {
         stubPlugin('active')
         stubState(load())
-        const { ctx, replies } = createCtx()
+        const { ctx, replies } = createCtx(name)
         const next = sandbox.stub().resolves()
 
         await new Middleware().handle(ctx, next, { guards: ['calendar'] })
@@ -150,7 +150,7 @@ for (const { name, Middleware } of MIDDLEWARES) {
     test('lets other database errors through', async ({ assert }) => {
       stubPlugin('active')
       stubState(sandbox.stub().rejects(new Error('connection lost')))
-      const { ctx, replies } = createCtx()
+      const { ctx, replies } = createCtx(name)
 
       await assert.rejects(
         () => new Middleware().handle(ctx, sandbox.stub(), { guards: ['calendar'] }),
@@ -162,7 +162,7 @@ for (const { name, Middleware } of MIDDLEWARES) {
     test('names the first disabled feature', async ({ assert }) => {
       stubPlugin('active')
       stubState(sandbox.stub().resolves({ enabled: true, config: null }))
-      const { ctx, replies } = createCtx()
+      const { ctx, replies } = createCtx(name)
       const next = sandbox.stub().resolves()
 
       await new Middleware().handle(ctx, next, {
@@ -186,7 +186,7 @@ for (const { name, Middleware } of MIDDLEWARES) {
       const state = { enabled: true, config: null }
       stubPlugin('active')
       stubState(sandbox.stub().resolves(state))
-      const { ctx, replies } = createCtx()
+      const { ctx, replies } = createCtx(name)
       const next = sandbox.stub().resolves()
 
       await new Middleware().handle(ctx, next, {

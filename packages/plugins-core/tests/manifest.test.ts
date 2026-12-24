@@ -110,6 +110,7 @@ describe('validatePluginManifest', () => {
       ['null hook', { hooks: [null] }],
       ['hook without name', { hooks: [{ handler: 'run' }] }],
       ['non-string handler', { hooks: [{ hook: 'auth:registered', handler: 1 }] }],
+      ['non-boolean tenantless', { hooks: [{ hook: 'auth:registered', handler: 'run', tenantless: 'yes' }] }],
       ['non-finite priority', { hooks: [{ hook: 'auth:registered', handler: 'run', priority: '1' }] }],
     ])('reports %s without throwing', (_name, overrides) => {
       const result = validateRaw(overrides)

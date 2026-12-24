@@ -1,5 +1,6 @@
 import app from '@adonisjs/core/services/app'
 import { HttpContext, ExceptionHandler } from '@adonisjs/core/http'
+import { PluginActorRequiredError } from '@saas/plugins-core'
 import { isRbacDeniedError } from '#services/rbac_guard'
 import { AuditContext } from '#services/audit_context'
 import { AUDIT_EVENT_TYPES } from '#constants/audit_events'
@@ -34,7 +35,7 @@ export default class HttpExceptionHandler extends ExceptionHandler {
       return ctx.response.forbidden(error.toResponse())
     }
 
-    if (error instanceof PluginBillingError) {
+    if (error instanceof PluginBillingError || error instanceof PluginActorRequiredError) {
       return ctx.response.status(error.status).send(error.toResponse())
     }
 

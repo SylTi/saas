@@ -95,6 +95,28 @@ test.group('PluginRouteMounter audit adapter', (group) => {
     assert.equal(emit.firstCall.args[0].tenantId, 7)
   })
 
+  test('records the event of a public tenant route', async ({ assert }) => {
+    const emit = sandbox.stub(auditEventEmitter, 'emit')
+    let routeHandler: RouteHandler = () => {}
+    const registrar = createRoutesRegistrar('demo', {
+      post: (_path: string, handler: RouteHandler) => {
+        routeHandler = handler
+        return { use: () => {} }
+      },
+    } as unknown as typeof router)
+    await registrar.post(
+      '/public/:tenantId/items',
+      (ctx) => createAuditAdapter('demo').record(ctx, { action: 'sent', resourceType: 'item' }),
+      { public: true }
+    )
+    await registrar.commit()
+
+    await routeHandler({ plugin: { id: 'demo', tenantId: 9 } } as unknown as HttpContext)
+
+    assert.equal(emit.firstCall.args[0].tenantId, 9)
+    assert.deepEqual(emit.firstCall.args[0].actor, { type: 'plugin', id: 'demo' })
+  })
+
   test('refuses a context the host did not issue', async ({ assert }) => {
     const emit = sandbox.stub(auditEventEmitter, 'emit')
 

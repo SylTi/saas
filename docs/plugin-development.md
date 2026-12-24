@@ -140,6 +140,7 @@ The host refuses these uses when the capability is not declared:
 
 - Listening to a navigation or dashboard UI hook without its `ui:filter:*` capability.
 - Registering a job without `app:jobs`.
+- Sending a request through `http` without `app:http`.
 - Using the request database client (`ctx.tenantDb`) without `app:db:read` or `app:db:write`. The two are not told apart.
 - Listening to a server action hook from a Tier A plugin.
 
@@ -162,7 +163,8 @@ A refusal during boot quarantines the plugin (see [Quarantine](#quarantine)).
 | `app:routes` | Register API routes |
 | `app:db:read` | Read from plugin tables |
 | `app:db:write` | Write to plugin tables |
-| `app:jobs` | Register background jobs |
+| `app:jobs` | Register background jobs (see [Background Jobs](#background-jobs-appjobs)) |
+| `app:http` | Send requests to external URLs (see [Outbound HTTP Requests](#outbound-http-requests-apphttp)) |
 | `app:authz` | Register authorization resolver |
 | `app:billing:read` | Read the current tenant's subscription tier (`billing.getSubscription`) |
 | `app:billing:purchase` | Sell declared one-off purchasables, fulfil them and claw back refunds (`billing.*Purchase*`) |
@@ -273,16 +275,132 @@ The third argument of `routes.get()` and the other methods accepts:
 | Option | Effect |
 |--------|--------|
 | `requiredFeatures: string[]` | The route answers `403` when one of these plugin features is disabled for the tenant |
-| `public: true` | Reachable without signing in. The request must name a tenant that has the plugin enabled, or it gets `400` `TenantRequired`. The checked tenant is `ctx.plugin.tenantId` |
-| `public: true, tenantless: true` | Public route that serves no tenant. The handler gets neither a tenant nor a `tenantDb`, and must check by itself any tenant it looks up |
+| `public: true` | Reachable without signing in. The request must name a tenant that has the plugin enabled, or it gets `400` `TenantRequired`. The checked tenant is `ctx.plugin.tenantId`. See [Public Tenant Routes](#public-tenant-routes) |
+| `public: true, tenantless: true` | Public route that serves no tenant. The handler gets neither a tenant nor a `tenantDb`, and must check by itself any tenant it looks up, with [`pluginState.isEnabledForTenant()`](#tenantless-listeners) |
 
 Private routes accept 300 requests per minute per user, and public routes 20 per minute per IP address. Above that the caller gets `429`.
+
+### Public Tenant Routes
+
+A `public: true` route runs like a private one, in a transaction bound to the tenant that is rolled back when the handler throws. The visitor is unknown, even when signed in: `ctx.tenant` is absent and there is no acting user.
+
+Without a user, `tenantDb` only reaches rows that belong to the tenant. In the core tables this also hides the rows that depend on who is asking: `tenants`, the tenant's own row included, and `login_history`. Use `app_get_tenant_public(id)` to read the name and slug of a tenant. The same applies to the `tenantDb` of [background jobs](#background-jobs-appjobs). Do not set `app.user_id` to `0` yourself: that is the identity of the system, and it opens these tables for every tenant.
+
+Keep the handler short. It holds a database connection until it ends, and one API process runs at most five public tenant routes at a time: the others wait. Do not await `http.request()`, `http.assertUrlAllowed()` or any other slow call in it. Store the work, and do it in a [background job](#background-jobs-appjobs).
+
+| Available | Refused with `PluginActorRequiredError` |
+|-----------|------------------------------------------|
+| `ctx.tenantDb`: the request transaction. Do not open your own: the request would hold two connections | `core.forRequest(ctx).users` |
+| `core.forRequest(ctx).hooks` | `core.forRequest(ctx).permissions` |
+| `core.forRequest(ctx).notifications`: the recipient must be a member of the tenant | `core.forRequest(ctx).resources` (`getRegisteredTypes()` works) |
+| `audit.record(ctx, ...)`: the actor is the plugin | `authTokens` |
+| `featurePolicy`, `entitlements` | |
+
+The usual capabilities still apply: a facade without its capability is `null`, and `ctx.tenantDb` needs `app:db:read` or `app:db:write`. `billing` refuses public routes with `E_BILLING_UNTRUSTED_CONTEXT`. If you let a `PluginActorRequiredError` propagate, the host answers `403` with `E_PLUGIN_ACTOR_REQUIRED`.
+
+On a `tenantless` route every facade is `null` and `audit` throws.
 
 ### Quarantine
 
 A plugin that fails to boot (invalid manifest, error thrown by `register()`, refused capability, navigation or resource type collision) is quarantined. The API starts without it, removes what it had registered, and answers `503` `PluginQuarantined` when its public or private routes are called. The reason is in the startup logs.
 
 Navigation is checked for collisions in a limited number of plan, role and plugin combinations. `PLUGIN_NAV_VALIDATION_MAX_CONTEXTS` raises that limit; when it is reached, the API logs a warning and starts.
+
+## Outbound HTTP Requests (`app:http`)
+
+`register()` receives an `http` service (`PluginHttpService` from `@saas/plugins-core`). Use it instead of `fetch` for every URL that a tenant or a user can choose: a check made before a separate `fetch` can be bypassed by a host name whose address changes in between.
+
+```typescript
+import { OutboundRequestError, type ServerPluginContext } from '@saas/plugins-core'
+
+export function register({ http }: ServerPluginContext): void {
+  async function deliver(url: string, payload: string): Promise<'done' | 'retry' | 'give-up'> {
+    try {
+      const response = await http.request(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: payload,
+        timeoutMs: 5000,
+      })
+      return response.ok ? 'done' : 'retry'
+    } catch (error) {
+      if (error instanceof OutboundRequestError && error.code === 'E_OUTBOUND_REFUSED') {
+        return 'give-up'
+      }
+      return 'retry'
+    }
+  }
+}
+```
+
+The service:
+
+- accepts `http:` and `https:` URLs without credentials. A plugin that only wants `https:` checks that itself.
+- refuses the ports 21, 22, 23, 25, 465, 587, 6379 and 11211 (FTP, SSH, Telnet, SMTP, Redis, Memcached).
+- resolves the name once, refuses it if any address is not public (loopback, private, link-local, carrier-grade NAT, multicast, reserved, cloud metadata), and connects to the addresses it checked. Outside production, `http://localhost`, `http://127.0.0.1` and `http://[::1]` are accepted.
+- waits 5 seconds at most for the name to resolve, then fails with `E_OUTBOUND_NETWORK`.
+- does not follow redirects: you get the 3xx response.
+- limits the whole exchange to `timeoutMs` (10 seconds by default, 60 at most).
+- reads at most `maxResponseBytes` of the body (1 MiB by default, 10 MiB at most). A longer body is cut and `truncated` is `true`.
+- ignores the headers that frame the connection, such as `Host`, `Content-Length` and `Transfer-Encoding`, and asks for an uncompressed body.
+
+`response` has `status`, `ok` (2xx), `headers` (lower-case names), `body` (text) and `truncated`. Any status is a response, not an error. Without a response, the call rejects with an `OutboundRequestError`:
+
+| `code` | Meaning |
+|--------|---------|
+| `E_OUTBOUND_REFUSED` | The rules above refuse the request. Retrying the same request does not help |
+| `E_OUTBOUND_TIMEOUT` | No complete response in time |
+| `E_OUTBOUND_NETWORK` | Name resolution, connection or TLS failure |
+
+`http.assertUrlAllowed(url)` makes the same checks without sending anything, to validate a URL when it is saved. Send with `http.request()` afterwards all the same: the address can change.
+
+## Background Jobs (`app:jobs`)
+
+Register jobs in `register()`:
+
+```typescript
+export function register({ jobs }: ServerPluginContext): void {
+  jobs.register('my-plugin:cleanup', async (job) => {
+    const db = job.tenantDb as TransactionClientContract
+    const { rows } = await db.rawQuery(
+      `DELETE FROM plugin_my_plugin_items WHERE tenant_id = ? AND expires_at < NOW() RETURNING id`,
+      [job.tenant.id]
+    )
+    job.logger.info({ deleted: rows.length }, 'Expired items deleted')
+  })
+}
+```
+
+A run calls the handler once for each tenant that has the plugin enabled, one after the other. The handler receives a `PluginJobContext`:
+
+| Property | Content |
+|----------|---------|
+| `jobName` | The name of the job |
+| `tenant.id` | The tenant of this call |
+| `tenantDb` | Transaction bound to that tenant. Needs `app:db:read` or `app:db:write` |
+| `plugin.state.config` | The configuration of the plugin for that tenant |
+| `logger` | `info`, `warn` and `error`. Every line names the plugin, the job and the tenant |
+
+`core.forRequest(job)`, `featurePolicy` and `audit` accept the job context like a route context. `billing` and `authTokens` refuse it, because no user is signed in.
+
+- Let errors propagate. The host rolls back the work for that tenant, logs the error and goes on with the next tenant. If you catch a database error, the transaction is lost without a trace.
+- Two runs of a job do not overlap, even with several servers. There are two rare exceptions: a handler that passed its time limit can still be executing, and a run that loses the database connection of its lock only stops before the next tenant. It can run at any time and more than once a day, so select the work that is due instead of assuming a schedule.
+- Keep each call short: it holds a database transaction.
+- One call may take 2 minutes. After that it counts as failed for that tenant, and the host stops waiting for the handler, closes the connection of its `tenantDb` (its work is rolled back) and goes on with the next tenant. Process large amounts in small batches. The order of the tenants is random. JavaScript cannot stop the handler's own code: whatever else it does, such as sending requests, goes on until the command exits. A handler that never gives control back, such as an endless loop, blocks the command itself, and no limit applies.
+- The host waits for the hooks and audit events that a handler starts, within the same limit, even if the handler does not await them. It cannot see other promises: await them.
+- A name can be registered once per plugin. A second registration quarantines the plugin.
+- Like the rest of `register()`, jobs need `app:routes` to be granted: the host does not call `register()` without it.
+
+The API process does not run jobs. The operator starts them with a command, from a scheduler (see "Tâches planifiées des plugins" in the README). Document how often yours should run:
+
+```bash
+cd apps/api
+node ace plugins:run-jobs                                # Every job of every plugin
+node ace plugins:run-jobs my-plugin                      # Every job of one plugin
+node ace plugins:run-jobs my-plugin my-plugin:cleanup    # One job
+```
+
+The command loads the plugins and calls `register()`, but does not fire `app:boot`, `app:ready` or `app:shutdown`.
 
 ## Billing (Subscription Tier and One-off Purchases)
 
@@ -299,7 +417,7 @@ routes.get('/limits', async (ctx) => {
 })
 ```
 
-`source: 'default'` means the tenant has no active, unexpired subscription and is on the host free tier. Map tier slugs (or `level`) to your plugin's plans in your own config.
+`source: 'default'` means the tenant has no active, unexpired subscription and is on the host free tier, or on "No plan" (also `isFree: true`, slug `free`, level 0) when the administrator removed the free tier. Map tier slugs (or `level`) to your plugin's plans in your own config.
 
 ### Selling one-off purchases (`app:billing:purchase`)
 
@@ -519,6 +637,42 @@ Action hooks let plugins react to core events (fire-and-forget, side effects onl
 
 Handlers of core events run after the transaction of the request commits, on their own database connection. They do not run when the request is rolled back. An error in a handler is logged and does not affect the request.
 
+### Which tenants a handler runs for
+
+A hook dispatched for a tenant only reaches the plugins enabled for that tenant. The tenant is the `tenantId` of the payload, or the tenant of the request for hooks dispatched by a plugin. This applies to actions and to filters: a disabled plugin must neither act on the data of the tenant nor change what it sees, navigation items included. If the check itself fails, no plugin handler runs.
+
+- Without a tenant (`app:*`, `auth:logged_out`, `auth:mfa_verified`, `auth:password_reset`, a `null` `tenantId`), every handler runs.
+- `team:deleted` reaches every plugin, because the plugin states are deleted with the tenant.
+- No plugin is enabled yet for a new tenant, so `team:created` and the `auth:registered` of its owner only reach [tenantless listeners](#tenantless-listeners).
+
+### Tenantless listeners
+
+A plugin that acts on another tenant than the one of the event, such as the tenant that referred a new customer, opts out of this check for one listener with `tenantless: true`:
+
+```typescript
+export function register({ hooks, pluginState }: ServerPluginContext): void {
+  hooks.registerAction(
+    'auth:registered',
+    async (data) => {
+      const referrerTenantId = await findReferrer(data)
+      if (!referrerTenantId || !(await pluginState.isEnabledForTenant(referrerTenantId))) {
+        return
+      }
+      await creditReferral(referrerTenantId)
+    },
+    { tenantless: true }
+  )
+}
+```
+
+```json
+{ "hook": "auth:registered", "handler": "onRegistered", "tenantless": true }
+```
+
+The core does not check the tenant: the handler receives the events of every tenant, those that disabled the plugin included, and must check by itself that the plugin is enabled for the tenant it ends up acting on. `pluginState.isEnabledForTenant(tenantId)` answers for your own plugin only. It is part of the `register()` context, so keep a reference to it when the handler is declared in the manifest. It is also meant for `tenantless` routes. Always await it. For another tenant than the one of the request it uses a second connection, so do not call it in a loop.
+
+The option works for actions and filters, and only for the listener that declares it. For `team:deleted` you do not need it, and `isEnabledForTenant` is `false` by then.
+
 ### Subscribing to hooks
 
 **Programmatic (in `register()`):**
@@ -538,6 +692,8 @@ export function register({ hooks }: ServerPluginContext): void {
   })
 }
 ```
+
+The third argument is a priority (`50` by default, lower runs first) or options: `{ priority, tenantless }`.
 
 Register through the `hooks` argument: the shared `hookRegistry` skips the capability checks and the isolation described above.
 
@@ -633,6 +789,23 @@ export function register({ hooks }: ServerPluginContext): void {
   })
 }
 ```
+
+## Dispatching Your Own Hooks
+
+A Tier C plugin granted `core:hooks:define` can define hooks for other plugins. Declare them in `definedHooks` (actions) or `definedFilters`, prefixed with your plugin ID, and dispatch them from a route handler:
+
+```typescript
+const { hooks } = core.forRequest(ctx)
+const outcome = await hooks?.dispatchAction('chatbot:conversation.escalated', payload)
+
+if (outcome && outcome.succeeded > 0) {
+  // At least one plugin handled the escalation
+}
+```
+
+`dispatchAction` resolves to `{ succeeded, failed }`, the number of handlers that ran and that threw. Both are `0` when no plugin enabled for the tenant listens and there is no [tenantless listener](#tenantless-listeners). It never rejects because of a handler, and does not tell which plugins ran or why one failed.
+
+A handler that catches its own error counts as succeeded. When you listen to a hook of another plugin, let the error propagate if the work was not done: it is logged, and the other handlers still run.
 
 ## Registering Your Plugin
 

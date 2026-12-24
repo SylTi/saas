@@ -7,12 +7,13 @@
 
 import type {
   HookListenerRegistry,
+  HookRegistrationOptions,
   PluginAuditService,
   PluginAuthTokensService,
   PluginEntitlementsService,
   PluginManifest,
 } from '@saas/plugins-core'
-import { pluginRegistry, hookRegistry } from '@saas/plugins-core'
+import { pluginRegistry, hookRegistry, PluginActorRequiredError } from '@saas/plugins-core'
 import app from '@adonisjs/core/services/app'
 import logger from '@adonisjs/core/services/logger'
 import type { HttpRouterService } from '@adonisjs/core/types'
@@ -22,6 +23,8 @@ import {
   RoutesRegistrar,
   createRoutesRegistrar,
   getTrustedPluginRequestScope,
+  getTrustedPluginTenantId,
+  type TrustedPluginRequestScope,
 } from './routes_registrar.js'
 import { pluginCapabilityService } from './plugin_capability_service.js'
 import { assertHookAllowed, detachActionHandler } from './plugin_hook_capabilities.js'
@@ -29,6 +32,9 @@ import { isServerTier } from './plugin_module_registration.js'
 import { createCoreFacadeFactory } from './core_facade_factory.js'
 import { createPluginFeaturePolicyService } from './plugin_feature_policy_service.js'
 import { createPluginBillingService } from './plugin_billing_service.js'
+import { createPluginHttpService } from './plugin_http_service.js'
+import { createPluginStateService } from './plugin_state_service.js'
+import { pluginJobRegistry, type PluginJobHandler } from './plugin_job_registry.js'
 import { authzService } from '#services/authz/authz_service'
 import { auditEventEmitter } from '#services/audit_event_emitter'
 import { TENANT_ROLES } from '#constants/roles'
@@ -50,28 +56,23 @@ function createHooksAdapter(manifest: PluginManifest): HookListenerRegistry {
     registerAction: (
       hook: string,
       handler: (...args: unknown[]) => void | Promise<void>,
-      priority?: number
+      options?: number | HookRegistrationOptions
     ) => {
       assertHookAllowed(manifest, hook)
       return hookRegistry.addAction(
         hook,
         pluginId,
         detachActionHandler(pluginId, hook, handler),
-        priority !== undefined ? { priority } : undefined
+        options
       )
     },
     registerFilter: (
       hook: string,
       handler: (value: unknown, ...args: unknown[]) => unknown | Promise<unknown>,
-      priority?: number
+      options?: number | HookRegistrationOptions
     ) => {
       assertHookAllowed(manifest, hook)
-      return hookRegistry.addFilter(
-        hook,
-        pluginId,
-        handler as (data: unknown) => unknown,
-        priority !== undefined ? { priority } : undefined
-      )
+      return hookRegistry.addFilter(hook, pluginId, handler as (data: unknown) => unknown, options)
     },
   }
 }
@@ -113,13 +114,13 @@ export function createAuditAdapter(pluginId: string): PluginAuditService {
         metadata?: Record<string, unknown>
       }
     ): Promise<void> => {
-      const scope = getTrustedPluginRequestScope(ctx)
-      if (!scope) {
+      const tenantId = getTrustedPluginTenantId(ctx)
+      if (tenantId === null) {
         throw new Error('audit operations require trusted plugin route context')
       }
 
       await auditEventEmitter.emit({
-        tenantId: scope.tenantId,
+        tenantId,
         type: AUDIT_EVENT_TYPES.PLUGIN_CUSTOM,
         actor: { type: 'plugin', id: pluginId },
         resource: {
@@ -133,6 +134,20 @@ export function createAuditAdapter(pluginId: string): PluginAuditService {
       })
     },
   }
+}
+
+/**
+ * Scope of a request made by a signed-in tenant member.
+ */
+function requireActorScope(pluginId: string, ctx: unknown): TrustedPluginRequestScope {
+  const scope = getTrustedPluginRequestScope(ctx)
+  if (scope) {
+    return scope
+  }
+  if (getTrustedPluginTenantId(ctx) !== null) {
+    throw new PluginActorRequiredError(pluginId, 'authTokens')
+  }
+  throw new Error('authTokens operations require trusted plugin route context')
 }
 
 /**
@@ -165,10 +180,7 @@ function createAuthTokensAdapter(pluginId: string): PluginAuthTokensService {
         userId?: number
       }
     ): Promise<AuthTokenRecordDTO[]> => {
-      const scope = getTrustedPluginRequestScope(ctx)
-      if (!scope) {
-        throw new Error('authTokens operations require trusted plugin route context')
-      }
+      const scope = requireActorScope(pluginId, ctx)
       const requestedUserId = input?.userId
       if (typeof requestedUserId === 'number') {
         assertTargetUserAccess(scope.actorUserId, requestedUserId, scope.actorRole)
@@ -193,10 +205,7 @@ function createAuthTokensAdapter(pluginId: string): PluginAuthTokensService {
         metadata?: Record<string, unknown> | null
       }
     ) => {
-      const scope = getTrustedPluginRequestScope(ctx)
-      if (!scope) {
-        throw new Error('authTokens operations require trusted plugin route context')
-      }
+      const scope = requireActorScope(pluginId, ctx)
       const tokenOwnerUserId = input.userId ?? scope.actorUserId
       assertTargetUserAccess(scope.actorUserId, tokenOwnerUserId, scope.actorRole)
 
@@ -215,10 +224,7 @@ function createAuthTokensAdapter(pluginId: string): PluginAuthTokensService {
       })
     },
     revokeToken: (ctx: unknown, input: { tokenId: string; kind?: string; userId?: number }) => {
-      const scope = getTrustedPluginRequestScope(ctx)
-      if (!scope) {
-        throw new Error('authTokens operations require trusted plugin route context')
-      }
+      const scope = requireActorScope(pluginId, ctx)
       const targetUserId = input.userId ?? scope.actorUserId
       assertTargetUserAccess(scope.actorUserId, targetUserId, scope.actorRole)
 
@@ -239,10 +245,7 @@ function createAuthTokensAdapter(pluginId: string): PluginAuthTokensService {
         requiredScopes?: string[]
       }
     ): Promise<ValidateAuthTokenResult> => {
-      const scope = getTrustedPluginRequestScope(ctx)
-      if (!scope) {
-        throw new Error('authTokens operations require trusted plugin route context')
-      }
+      const scope = requireActorScope(pluginId, ctx)
       return authTokenService.validateToken({
         pluginId,
         tokenValue: input.tokenValue,
@@ -419,19 +422,19 @@ export default class PluginRouteMounter {
         await pluginModule.register({
           routes: registrar,
           hooks,
+          pluginState: createPluginStateService(pluginId),
           entitlements,
           audit,
           authTokens,
           authz: authzService,
           db: null,
           jobs: {
-            register: (_name: string, _handler: (payload: unknown) => Promise<void> | void) => {
+            register: (name: string, handler: PluginJobHandler): void => {
               pluginCapabilityService.requireCapability(pluginId, 'app:jobs')
-              logger.warn(
-                `[PluginRouteMounter] Plugin "${pluginId}" attempted to register a background job, but jobs runtime is not wired yet.`
-              )
+              pluginJobRegistry.register(pluginId, name, handler)
             },
           },
+          http: createPluginHttpService(pluginId),
           featurePolicy,
           billing,
           core,

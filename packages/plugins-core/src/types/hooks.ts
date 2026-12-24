@@ -43,6 +43,8 @@ export interface HookHandler<T = unknown> {
   priority: HookPriority
   /** Order of registration (for stable sorting) */
   registrationOrder: number
+  /** Runs whether or not the plugin is enabled for the tenant of the event */
+  tenantless: boolean
 }
 
 /**
@@ -51,6 +53,12 @@ export interface HookHandler<T = unknown> {
 export interface HookRegistrationOptions {
   /** Execution priority (default: NORMAL) */
   priority?: HookPriority
+  /**
+   * Receive the hook whatever the state of the plugin for the tenant of the event. The core
+   * does not check the tenant: the handler must check by itself that the plugin is enabled
+   * for the tenant it ends up acting on, with `pluginState.isEnabledForTenant()`.
+   */
+  tenantless?: boolean
 }
 
 /**
@@ -63,6 +71,8 @@ export interface HookRegistration {
   handler: string
   /** Execution priority */
   priority?: HookPriority
+  /** Same as `tenantless` in HookRegistrationOptions */
+  tenantless?: boolean
 }
 
 /**
@@ -75,6 +85,7 @@ export interface ClientFilterHooks {}
 /**
  * Plugin-facing hook contract: listener registration only.
  * Dispatch methods are intentionally excluded from this surface.
+ * The last argument is a priority, or the options of the registration.
  */
 export interface HookListenerRegistry {
   registerAction<H extends keyof ServerActionHooks & string>(
@@ -82,12 +93,12 @@ export interface HookListenerRegistry {
     cb: (
       ...args: ServerActionHooks[H] extends unknown[] ? ServerActionHooks[H] : unknown[]
     ) => void | Promise<void>,
-    priority?: number
+    options?: number | HookRegistrationOptions
   ): () => void
   registerAction(
     hook: string,
     cb: (...args: unknown[]) => void | Promise<void>,
-    priority?: number
+    options?: number | HookRegistrationOptions
   ): () => void
 
   registerFilter<H extends keyof ServerFilterHooks & string>(
@@ -95,12 +106,12 @@ export interface HookListenerRegistry {
     cb: (
       ...args: ServerFilterHooks[H] extends unknown[] ? ServerFilterHooks[H] : unknown[]
     ) => unknown | Promise<unknown>,
-    priority?: number
+    options?: number | HookRegistrationOptions
   ): () => void
   registerFilter(
     hook: string,
     cb: (...args: unknown[]) => unknown | Promise<unknown>,
-    priority?: number
+    options?: number | HookRegistrationOptions
   ): () => void
 }
 
@@ -123,10 +134,33 @@ export interface ClientHookListenerRegistry {
 }
 
 /**
+ * Outcome of an action dispatch. Both are 0 when nothing handled the action.
+ * A handler that catches its own error counts as succeeded: to report a failure, it must throw.
+ */
+export interface HookDispatchResult {
+  /** Handlers that ran without throwing */
+  succeeded: number
+  /** Handlers that threw. Their errors are logged, never passed to the dispatcher */
+  failed: number
+}
+
+/**
+ * Decides which plugins may handle a hook dispatched for a tenant.
+ * Called at most once per dispatch, before the first handler runs, with the plugins that have
+ * a handler that is not tenantless. Returns the allowed plugin IDs, or null when the event was
+ * rolled back: then no plugin handler runs, tenantless ones included.
+ */
+export type HookTenantGate = (dispatch: {
+  hookName: string
+  tenantId: number
+  pluginIds: string[]
+}) => Promise<ReadonlySet<string> | null>
+
+/**
  * Core-internal hook contract with dispatch APIs.
  */
 export interface HookRegistryInternal extends HookListenerRegistry {
-  dispatchAction(hookName: string, ...args: unknown[]): Promise<void>
+  dispatchAction(hookName: string, ...args: unknown[]): Promise<HookDispatchResult>
   applyFilters<T>(hookName: string, initial: T, ...args: unknown[]): Promise<T>
 }
 

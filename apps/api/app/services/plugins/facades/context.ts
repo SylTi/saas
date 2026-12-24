@@ -30,8 +30,17 @@ export function assertFreshContext(pluginId: string, boundContext: PluginHttpCon
   }
 }
 
+/**
+ * Whether the request came through a public route that acts for a tenant. A visitor who is
+ * signed in is still not known to be a member of that tenant, so there is no acting user.
+ */
+export function isPublicTenantContext(ctx: PluginHttpContext): boolean {
+  return !ctx.tenant && ctx.plugin?.tenantId !== undefined
+}
+
 export function getTenantContext(ctx: PluginHttpContext): TenantContext | null {
-  const tenantId = ctx.tenant?.id
+  const isPublic = isPublicTenantContext(ctx)
+  const tenantId = isPublic ? ctx.plugin?.tenantId : ctx.tenant?.id
   const tenantDb = ctx.tenantDb
   if (!tenantId || !tenantDb) {
     return null
@@ -40,7 +49,7 @@ export function getTenantContext(ctx: PluginHttpContext): TenantContext | null {
   return {
     tenantId,
     tenantDb,
-    userId: ctx.auth?.user?.id ?? null,
+    userId: isPublic ? null : (ctx.auth?.user?.id ?? null),
   }
 }
 

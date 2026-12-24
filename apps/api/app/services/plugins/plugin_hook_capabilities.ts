@@ -40,19 +40,27 @@ export function assertHookAllowed(manifest: PluginManifest, hook: string): void 
 }
 
 /**
+ * Whether plugin handlers of this hook run detached from the request: every core action
+ * except resource registration, whose errors must reach the boot service.
+ */
+export function isDetachedAction(hook: string): boolean {
+  return ACTION_HOOK_NAMES.has(hook) && hook !== ACTION_HOOKS['app:resources.register']
+}
+
+/**
  * Make a plugin handler safe to call from a request that does not wait for it.
  *
  * Core actions are fired without being awaited: the handler runs after the transaction in
  * progress commits, on its own connection, and its errors are logged. Actions defined by
  * plugins are left unchanged, because the plugin that fires them may await them inside its
- * transaction. So is resource registration, whose errors must reach the boot service.
+ * transaction.
  */
 export function detachActionHandler(
   pluginId: string,
   hook: string,
   handler: ActionCallback
 ): ActionCallback {
-  if (!ACTION_HOOK_NAMES.has(hook) || hook === ACTION_HOOKS['app:resources.register']) {
+  if (!isDetachedAction(hook)) {
     return handler
   }
 

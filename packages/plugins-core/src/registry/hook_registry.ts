@@ -11,10 +11,40 @@
 import type {
   FilterCallback,
   ActionCallback,
+  HookDispatchResult,
   HookHandler,
   HookRegistrationOptions,
+  HookTenantGate,
 } from '../types/hooks.js'
 import { HOOK_PRIORITY } from '../types/hooks.js'
+
+/** Owner of the handlers registered by the core. They run for every tenant. */
+const CORE_HANDLER_ID = '__core__'
+
+/**
+ * Tenant named by a hook payload or context: the `tenantId` of the first one that has a
+ * valid ID. The navigation context carries it as a string.
+ */
+function findTenantId(candidates: unknown[]): number | null {
+  for (const candidate of candidates) {
+    if (typeof candidate !== 'object' || candidate === null || !('tenantId' in candidate)) {
+      continue
+    }
+    const { tenantId } = candidate
+    const id = typeof tenantId === 'string' ? Number(tenantId) : tenantId
+    if (typeof id === 'number' && Number.isInteger(id) && id > 0) {
+      return id
+    }
+  }
+  return null
+}
+
+function resolveOptions(
+  options: number | HookRegistrationOptions = {}
+): Pick<HookHandler, 'priority' | 'tenantless'> {
+  const { priority, tenantless } = typeof options === 'number' ? { priority: options } : options
+  return { priority: priority ?? HOOK_PRIORITY.NORMAL, tenantless: tenantless === true }
+}
 
 /**
  * Hook Registry for managing filters and actions.
@@ -23,6 +53,24 @@ export class HookRegistry {
   private filters: Map<string, HookHandler<unknown>[]> = new Map()
   private actions: Map<string, HookHandler<unknown>[]> = new Map()
   private registrationCounter: number = 0
+  private tenantGate: HookTenantGate | null = null
+  private actionTracker: ((dispatch: Promise<HookDispatchResult>) => void) | null = null
+
+  /**
+   * Install the check that limits the hooks dispatched for a tenant to the plugins enabled
+   * for it. Without one, every handler runs.
+   */
+  setTenantGate(gate: HookTenantGate | null): void {
+    this.tenantGate = gate
+  }
+
+  /**
+   * Install a function that receives the promise of every action dispatch. Callers often do
+   * not await it, and a process that is about to exit may have to.
+   */
+  setActionTracker(tracker: ((dispatch: Promise<HookDispatchResult>) => void) | null): void {
+    this.actionTracker = tracker
+  }
 
   /**
    * Register a filter hook.
@@ -32,13 +80,12 @@ export class HookRegistry {
     hookName: string,
     pluginId: string,
     callback: FilterCallback<T>,
-    options?: HookRegistrationOptions
+    options?: number | HookRegistrationOptions
   ): () => void {
-    const priority = options?.priority ?? HOOK_PRIORITY.NORMAL
     const handler: HookHandler<unknown> = {
       pluginId,
       callback: callback as FilterCallback<unknown>,
-      priority,
+      ...resolveOptions(options),
       registrationOrder: this.registrationCounter++,
     }
 
@@ -60,13 +107,12 @@ export class HookRegistry {
     hookName: string,
     pluginId: string,
     callback: ActionCallback<T>,
-    options?: HookRegistrationOptions
+    options?: number | HookRegistrationOptions
   ): () => void {
-    const priority = options?.priority ?? HOOK_PRIORITY.NORMAL
     const handler: HookHandler<unknown> = {
       pluginId,
       callback: callback as ActionCallback<unknown>,
-      priority,
+      ...resolveOptions(options),
       registrationOrder: this.registrationCounter++,
     }
 
@@ -87,16 +133,9 @@ export class HookRegistry {
   registerAction(
     hookName: string,
     callback: (...args: unknown[]) => void | Promise<void>,
-    priority?: number
+    options?: number | HookRegistrationOptions
   ): () => void {
-    return this.addAction(
-      hookName,
-      '__core__',
-      callback,
-      {
-        priority,
-      }
-    )
+    return this.addAction(hookName, CORE_HANDLER_ID, callback, options)
   }
 
   /**
@@ -106,16 +145,9 @@ export class HookRegistry {
   registerFilter(
     hookName: string,
     callback: (...args: unknown[]) => unknown | Promise<unknown>,
-    priority?: number
+    options?: number | HookRegistrationOptions
   ): () => void {
-    return this.addFilter(
-      hookName,
-      '__core__',
-      callback,
-      {
-        priority,
-      }
-    )
+    return this.addFilter(hookName, CORE_HANDLER_ID, callback, options)
   }
 
   /**
@@ -160,9 +192,22 @@ export class HookRegistry {
    * Apply filters to data.
    * Runs all registered filter callbacks in priority order.
    * If a filter throws, the error is logged and the next filter is called.
+   * When an argument after the value names a tenant, plugins disabled for it are skipped.
    */
   async applyFilters<T>(hookName: string, value: T, ...args: unknown[]): Promise<T> {
-    return this.runFilters(hookName, value, async (callback, current) => {
+    return this.applyFiltersForTenant(findTenantId(args), hookName, value, ...args)
+  }
+
+  /**
+   * Apply filters for a tenant the caller already verified. Null runs every filter.
+   */
+  async applyFiltersForTenant<T>(
+    tenantId: number | null,
+    hookName: string,
+    value: T,
+    ...args: unknown[]
+  ): Promise<T> {
+    return this.runFilters(hookName, tenantId, value, async (callback, current) => {
       return (await callback(current, ...args)) as T
     })
   }
@@ -178,7 +223,7 @@ export class HookRegistry {
     contract: { clone: (value: T) => T; isValid: (value: unknown) => value is T },
     ...args: unknown[]
   ): Promise<T> {
-    return this.runFilters(hookName, value, async (callback, current) => {
+    return this.runFilters(hookName, findTenantId(args), value, async (callback, current) => {
       const next = await callback(contract.clone(current), ...args)
       if (!contract.isValid(next)) {
         throw new Error('Filter returned an invalid value; its result was discarded')
@@ -192,13 +237,11 @@ export class HookRegistry {
    */
   private async runFilters<T>(
     hookName: string,
+    tenantId: number | null,
     value: T,
     runFilter: (callback: (...args: unknown[]) => unknown, current: T) => Promise<T>
   ): Promise<T> {
-    const handlers = this.filters.get(hookName)
-    if (!handlers || handlers.length === 0) {
-      return value
-    }
+    const handlers = await this.selectHandlers(this.filters, hookName, tenantId)
 
     let result = value
     for (const handler of handlers) {
@@ -221,6 +264,7 @@ export class HookRegistry {
    * Runs all registered action callbacks in priority order.
    * If an action throws, the error is logged and the next action is called.
    * The promise never rejects, so callers that do not wait for it need no catch.
+   * Do not await a core action inside a transaction: its plugin handlers wait for the commit.
    */
   async doAction<T>(hookName: string, data: T, context?: Record<string, unknown>): Promise<void> {
     await this.dispatchAction(hookName, data, context)
@@ -229,18 +273,39 @@ export class HookRegistry {
   /**
    * Dispatch an action hook, passing every argument to each callback.
    * Same ordering and error isolation as doAction.
+   * When an argument names a tenant, plugins disabled for it are skipped.
    */
-  async dispatchAction(hookName: string, ...args: unknown[]): Promise<void> {
-    const handlers = this.actions.get(hookName)
-    if (!handlers || handlers.length === 0) {
-      return
-    }
+  async dispatchAction(hookName: string, ...args: unknown[]): Promise<HookDispatchResult> {
+    return this.dispatchActionForTenant(findTenantId(args), hookName, ...args)
+  }
 
-    for (const handler of handlers) {
+  /**
+   * Dispatch an action for a tenant the caller already verified. Null runs every handler.
+   */
+  async dispatchActionForTenant(
+    tenantId: number | null,
+    hookName: string,
+    ...args: unknown[]
+  ): Promise<HookDispatchResult> {
+    const dispatch = this.runActions(tenantId, hookName, args)
+    this.actionTracker?.(dispatch)
+    return dispatch
+  }
+
+  private async runActions(
+    tenantId: number | null,
+    hookName: string,
+    args: unknown[]
+  ): Promise<HookDispatchResult> {
+    const result: HookDispatchResult = { succeeded: 0, failed: 0 }
+
+    for (const handler of await this.selectHandlers(this.actions, hookName, tenantId)) {
       try {
         const callback = handler.callback as (...args: unknown[]) => void | Promise<void>
         await callback(...args)
+        result.succeeded++
       } catch (error) {
+        result.failed++
         // Log error but continue with other actions (error isolation)
         console.error(
           `[HookRegistry] Action error in plugin "${handler.pluginId}" for hook "${hookName}":`,
@@ -248,6 +313,8 @@ export class HookRegistry {
         )
       }
     }
+
+    return result
   }
 
   /**
@@ -308,6 +375,38 @@ export class HookRegistry {
       filters: Array.from(this.filters.keys()),
       actions: Array.from(this.actions.keys()),
     }
+  }
+
+  /**
+   * Handlers of a hook that may run for the tenant, in order. The gate is asked once for all
+   * the handlers that depend on it. When it fails, none of them runs.
+   */
+  private async selectHandlers(
+    registry: Map<string, HookHandler<unknown>[]>,
+    hookName: string,
+    tenantId: number | null
+  ): Promise<HookHandler<unknown>[]> {
+    const handlers = registry.get(hookName) ?? []
+    const gated = handlers.filter((h) => h.pluginId !== CORE_HANDLER_ID && !h.tenantless)
+    if (tenantId === null || !this.tenantGate || gated.length === 0) {
+      return handlers
+    }
+
+    const pluginIds = [...new Set(gated.map((h) => h.pluginId))]
+    let allowed: ReadonlySet<string> | null = new Set()
+    try {
+      allowed = await this.tenantGate({ hookName, tenantId, pluginIds })
+    } catch (error) {
+      console.error(
+        `[HookRegistry] Plugin handlers of hook "${hookName}" skipped, tenant check failed:`,
+        error
+      )
+    }
+    return handlers.filter(
+      (h) =>
+        h.pluginId === CORE_HANDLER_ID ||
+        (allowed !== null && (h.tenantless || allowed.has(h.pluginId)))
+    )
   }
 
   /**

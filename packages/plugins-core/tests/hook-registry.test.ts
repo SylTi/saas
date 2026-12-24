@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { HookRegistry } from '../src/registry/hook_registry.js'
-import { HOOK_PRIORITY } from '../src/types/hooks.js'
+import { HOOK_PRIORITY, type HookTenantGate } from '../src/types/hooks.js'
 
 describe('HookRegistry', () => {
   let registry: HookRegistry
@@ -168,5 +168,181 @@ describe('HookRegistry', () => {
 
     expect(result).toBe('value')
     expect(coreFilter).toHaveBeenCalledWith('value', 'a', 'b')
+  })
+
+  it('reports how many action handlers succeeded and failed', async () => {
+    const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    registry.addAction('x:created', 'plugin-a', () => {})
+    registry.addAction('x:created', 'plugin-bad', async () => { throw new Error('boom') })
+    registry.addAction('x:created', 'plugin-c', async () => {})
+
+    expect(await registry.dispatchAction('x:created', {})).toEqual({ succeeded: 2, failed: 1 })
+    expect(await registry.dispatchAction('x:unhandled', {})).toEqual({ succeeded: 0, failed: 0 })
+
+    consoleSpy.mockRestore()
+  })
+
+  it('gives every action dispatch to the tracker, awaited or not', async () => {
+    const tracked: Promise<unknown>[] = []
+    registry.setActionTracker((dispatch) => tracked.push(dispatch))
+    let finished = false
+    registry.addAction('x:created', 'plugin-a', async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      finished = true
+    })
+
+    void registry.doAction('x:created', {})
+    expect(tracked).toHaveLength(1)
+    await Promise.all(tracked)
+    expect(finished).toBe(true)
+
+    registry.setActionTracker(null)
+    await registry.doAction('x:created', {})
+    expect(tracked).toHaveLength(1)
+  })
+
+  describe('tenant gate', () => {
+    const calls: string[] = []
+    const gate = vi.fn<HookTenantGate>(async () => new Set(['enabled']))
+
+    beforeEach(() => {
+      calls.length = 0
+      gate.mockClear()
+      registry.setTenantGate(gate)
+      registry.addAction('x:created', 'enabled', () => { calls.push('enabled-1') })
+      registry.addAction('x:created', 'disabled', () => { calls.push('disabled') })
+      registry.addAction('x:created', 'enabled', () => { calls.push('enabled-2') })
+      registry.registerAction('x:created', () => { calls.push('core') })
+    })
+
+    it('runs the core and enabled plugins only, with one check per dispatch', async () => {
+      const result = await registry.dispatchAction('x:created', { tenantId: 7 })
+
+      expect(calls).toEqual(['enabled-1', 'enabled-2', 'core'])
+      expect(result).toEqual({ succeeded: 3, failed: 0 })
+      expect(gate).toHaveBeenCalledTimes(1)
+      expect(gate).toHaveBeenCalledWith({
+        hookName: 'x:created',
+        tenantId: 7,
+        pluginIds: ['enabled', 'disabled'],
+      })
+    })
+
+    it('runs every handler without a tenant', async () => {
+      for (const data of [undefined, {}, { tenantId: null }, { tenantId: 'validation' }]) {
+        calls.length = 0
+        await registry.doAction('x:created', data)
+        expect(calls).toHaveLength(4)
+      }
+      expect(gate).not.toHaveBeenCalled()
+    })
+
+    it('is not asked when only the core listens', async () => {
+      const listener = vi.fn()
+      registry.registerAction('x:core', listener)
+
+      await registry.doAction('x:core', { tenantId: 7 })
+
+      expect(listener).toHaveBeenCalledTimes(1)
+      expect(gate).not.toHaveBeenCalled()
+    })
+
+    it('uses the verified tenant instead of the one in the payload', async () => {
+      await registry.dispatchActionForTenant(7, 'x:created', { tenantId: 8 })
+
+      expect(gate.mock.calls[0][0].tenantId).toBe(7)
+    })
+
+    it('runs no plugin handler when the check fails', async () => {
+      const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+      gate.mockRejectedValueOnce(new Error('database down'))
+
+      const result = await registry.dispatchAction('x:created', { tenantId: 7 })
+
+      expect(calls).toEqual(['core'])
+      expect(result).toEqual({ succeeded: 1, failed: 0 })
+      expect(consoleSpy).toHaveBeenCalledTimes(1)
+      consoleSpy.mockRestore()
+    })
+
+    it('always runs a tenantless handler, without naming its plugin to the check', async () => {
+      registry.addAction('x:created', 'global', () => { calls.push('tenantless') }, { tenantless: true })
+
+      const result = await registry.dispatchAction('x:created', { tenantId: 7 })
+
+      expect(calls).toEqual(['enabled-1', 'enabled-2', 'core', 'tenantless'])
+      expect(result).toEqual({ succeeded: 4, failed: 0 })
+      expect(gate).toHaveBeenCalledTimes(1)
+      expect(gate.mock.calls[0][0].pluginIds).toEqual(['enabled', 'disabled'])
+    })
+
+    it('checks the other handlers of a plugin that has a tenantless one', async () => {
+      registry.addAction('x:created', 'disabled', () => { calls.push('tenantless') }, { tenantless: true })
+
+      await registry.dispatchAction('x:created', { tenantId: 7 })
+
+      expect(calls).toEqual(['enabled-1', 'enabled-2', 'core', 'tenantless'])
+    })
+
+    it('is not asked when every handler is tenantless', async () => {
+      registry.addAction('x:global', 'disabled', () => { calls.push('action') }, { tenantless: true })
+      registry.addFilter<string>('x:global', 'disabled', (value) => `${value}-filtered`, {
+        tenantless: true,
+      })
+
+      await registry.doAction('x:global', { tenantId: 7 })
+
+      expect(calls).toEqual(['action'])
+      expect(await registry.applyFilters('x:global', 'a', { tenantId: 7 })).toBe('a-filtered')
+      expect(gate).not.toHaveBeenCalled()
+    })
+
+    it('runs no plugin handler for an event that was rolled back', async () => {
+      registry.addAction('x:created', 'global', () => { calls.push('tenantless') }, { tenantless: true })
+      gate.mockResolvedValueOnce(null)
+
+      await registry.dispatchAction('x:created', { tenantId: 7 })
+
+      expect(calls).toEqual(['core'])
+    })
+
+    it('keeps tenantless handlers when the check fails', async () => {
+      const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+      registry.addAction('x:created', 'global', () => { calls.push('tenantless') }, { tenantless: true })
+      gate.mockRejectedValueOnce(new Error('database down'))
+
+      await registry.dispatchAction('x:created', { tenantId: 7 })
+
+      expect(calls).toEqual(['core', 'tenantless'])
+      consoleSpy.mockRestore()
+    })
+
+    it('takes a priority or options as the last argument of a registration', async () => {
+      registry.registerAction('x:order', () => { calls.push('second') }, { priority: 20 })
+      registry.registerAction('x:order', () => { calls.push('first') }, 10)
+
+      await registry.doAction('x:order', {})
+
+      expect(calls).toEqual(['first', 'second'])
+    })
+
+    it('skips the filters of disabled plugins, for the tenant of the context', async () => {
+      registry.addFilter<string>('x:filter', 'enabled', (value) => `${value}-enabled`)
+      registry.addFilter<string>('x:filter', 'disabled', (value) => `${value}-disabled`)
+      const contract = {
+        clone: (value: string) => value,
+        isValid: (value: unknown): value is string => typeof value === 'string',
+      }
+
+      expect(await registry.applyFilters('x:filter', 'a', { tenantId: 7 })).toBe('a-enabled')
+      expect(await registry.applyFiltersForTenant(7, 'x:filter', 'a')).toBe('a-enabled')
+      expect(
+        await registry.applyValidatedFilters('x:filter', 'a', contract, { tenantId: '7' })
+      ).toBe('a-enabled')
+      expect(await registry.applyFilters('x:filter', 'a')).toBe('a-enabled-disabled')
+      // The filtered value is data, not the context of the dispatch
+      expect(await registry.applyFilters<unknown>('x:other', { tenantId: 7 })).toEqual({ tenantId: 7 })
+      expect(gate).toHaveBeenCalledTimes(3)
+    })
   })
 })

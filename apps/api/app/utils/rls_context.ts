@@ -32,7 +32,9 @@ import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
  *
  * @param trx - The transaction to set context on
  * @param tenantId - The tenant ID to set (required for tenant-scoped tables)
- * @param userId - Optional user ID (for user-scoped tables, defaults to 0 = system)
+ * @param userId - Optional user ID (for user-scoped tables, defaults to 0 = system).
+ *   The system identity reaches the core tables of every tenant: never hand such a
+ *   transaction to code that serves an anonymous request, see setTenantOnlyRlsContext()
  */
 export async function setRlsContext(
   trx: TransactionClientContract,
@@ -46,6 +48,22 @@ export async function setRlsContext(
   // IMPORTANT: RLS policies must explicitly handle user_id = 0 for system operations
   const effectiveUserId = userId ?? 0
   await trx.rawQuery("SELECT set_config('app.user_id', ?, true)", [String(effectiveUserId)])
+}
+
+/**
+ * Set RLS context for work of a tenant that has no acting user: anonymous requests, plugin
+ * jobs. It is not the system identity, whose user ID (0) opens the core tables of every
+ * tenant. An empty user ID reads as NULL in the policies, which matches nobody, so only the
+ * conditions on the tenant can grant access.
+ */
+export async function setTenantOnlyRlsContext(
+  trx: TransactionClientContract,
+  tenantId: number
+): Promise<void> {
+  await trx.rawQuery(
+    "SELECT set_config('app.tenant_id', ?, true), set_config('app.user_id', '', true)",
+    [String(tenantId)]
+  )
 }
 
 /**

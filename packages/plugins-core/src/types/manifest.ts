@@ -312,6 +312,10 @@ function validateHooks(
       errors.push(`hooks["${entry.hook}"].priority must be a finite number if provided`)
     }
 
+    if (entry.tenantless !== undefined && typeof entry.tenantless !== 'boolean') {
+      errors.push(`hooks["${entry.hook}"].tenantless must be a boolean if provided`)
+    }
+
     const requiredCapability = getRequiredHookCapability(entry.hook)
     if (requiredCapability && !capabilityIds.includes(requiredCapability)) {
       warnings.push(

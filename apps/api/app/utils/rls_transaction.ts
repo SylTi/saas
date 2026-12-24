@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { HttpContext } from '@adonisjs/core/http'
 import db from '@adonisjs/lucid/services/db'
 import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
+import { trackBackgroundWork } from '#utils/background_work'
 
 interface RlsScope {
   /** Transaction of the innermost runInRlsTransaction() call */
@@ -110,13 +111,30 @@ export function runAfterTransaction<T>(
   }
 
   const start = (): void => {
-    runDetachedFromRequest(work)
+    trackBackgroundWork(runDetachedFromRequest(work))
   }
   trx.after('commit', start)
   if (options.evenOnRollback) {
     trx.after('rollback', start)
   }
   return undefined
+}
+
+/**
+ * Wait for the open transaction to end. Resolves to false when it is rolled back, and to true
+ * at once without an open transaction. Never await it from the code that runs in the
+ * transaction: neither would finish.
+ */
+export async function waitForCommit(): Promise<boolean> {
+  const trx = outermostTransaction()
+  if (!trx) {
+    return true
+  }
+
+  return new Promise((resolve) => {
+    trx.after('commit', () => resolve(true))
+    trx.after('rollback', () => resolve(false))
+  })
 }
 
 interface RlsSettings {

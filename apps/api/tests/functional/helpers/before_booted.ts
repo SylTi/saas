@@ -27,10 +27,35 @@ export async function runBeforeBooted(script: string): Promise<string> {
     await child.boot()
     await child.terminate()
   `
+  return runScript(source)
+}
+
+/**
+ * Run an ace command in a separate process, as `node ace` does.
+ *
+ * @param setup - Body of an async function that runs once the application has booted
+ * @returns what the process printed. Rejects when it exits with an error or does not exit
+ */
+export async function runAce(argv: string[], setup: string): Promise<string> {
+  return runScript(`
+    import 'reflect-metadata'
+    import { Ignitor } from '@adonisjs/core'
+    const root = new URL('./', ${JSON.stringify(app.appRoot.href)})
+    await new Ignitor(root, { importer: (path) => import(path.startsWith('.') ? new URL(path, root).href : path) })
+      .tap((app) => {
+        app.booting(async () => { await import('#start/env') })
+        app.booted(async () => { ${setup} })
+      })
+      .ace()
+      .handle(${JSON.stringify(argv)})
+  `)
+}
+
+async function runScript(source: string): Promise<string> {
   const { stdout, stderr } = await promisify(execFile)(
     process.execPath,
     ['--import', '@poppinss/ts-exec', '--input-type=module', '--eval', source],
-    { cwd: app.makePath(), timeout: 25_000 }
+    { cwd: app.makePath(), timeout: 25_000, killSignal: 'SIGKILL' }
   )
   return stdout + stderr
 }

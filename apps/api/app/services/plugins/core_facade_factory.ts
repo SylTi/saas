@@ -4,7 +4,8 @@ import type {
   PluginManifest,
   RequestScopedFacades,
 } from '@saas/plugins-core'
-import { getTenantContext } from './facades/context.js'
+import { createActorRequiredFacades } from './facades/actor_required.js'
+import { getTenantContext, isPublicTenantContext } from './facades/context.js'
 import { createHooksFacade } from './facades/hooks.js'
 import { createNotificationsFacade } from './facades/notifications.js'
 import { createBootPermissionsRegistrar, createPermissionsFacade } from './facades/permissions.js'
@@ -37,15 +38,17 @@ function createRequestScopedFacades(
     }
   }
 
+  const refused = isPublicTenantContext(boundContext) ? createActorRequiredFacades(pluginId) : null
+
   const users = requestCapabilities.has(CAP_USERS)
-    ? createUsersFacade(pluginId, boundContext)
+    ? (refused?.users ?? createUsersFacade(pluginId, boundContext))
     : null
   const resources = requestCapabilities.has(CAP_RESOURCES)
-    ? createResourcesFacade(pluginId, boundContext)
+    ? (refused?.resources ?? createResourcesFacade(pluginId, boundContext))
     : null
 
   const permissions = requestCapabilities.has(CAP_PERMISSIONS)
-    ? createPermissionsFacade(pluginId, boundContext)
+    ? (refused?.permissions ?? createPermissionsFacade(pluginId, boundContext))
     : null
   const notifications = requestCapabilities.has(CAP_NOTIFICATIONS)
     ? createNotificationsFacade(pluginId, boundContext)

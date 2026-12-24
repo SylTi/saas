@@ -7,8 +7,10 @@ import {
   pluginRegistry,
   type AppDesign,
   type NavSection,
+  type PluginCapability,
   type PluginManifest,
   type ResourceProviderRegistry,
+  type ServerPluginContext,
 } from '@saas/plugins-core'
 import {
   serverPluginLoaders,
@@ -19,6 +21,7 @@ import SubscriptionTier from '#models/subscription_tier'
 import { namespaceRegistry } from '#services/authz/namespace_registry'
 import PluginBootService from '#services/plugins/plugin_boot_service'
 import { pluginRouteMounter } from '#services/plugins/plugin_route_mounter'
+import { pluginJobRegistry } from '#services/plugins/plugin_job_registry'
 import { resourceProviderRegistry } from '#services/plugins/resource_provider_registry'
 
 type TestPlugin = { manifest: PluginManifest; module: PluginServerModule }
@@ -101,6 +104,28 @@ function resourcePlugin(pluginId: string, type: string): TestPlugin {
   )
 }
 
+/** Plugin registering one job per name. */
+function jobPlugin(
+  pluginId: string,
+  jobNames: string[],
+  capabilities: PluginCapability[]
+): TestPlugin {
+  return plugin(
+    pluginId,
+    {
+      requestedCapabilities: capabilities.map((capability) => ({ capability, reason: 'Test' })),
+    },
+    {
+      register: (context: unknown) => {
+        const { jobs } = context as ServerPluginContext
+        for (const name of jobNames) {
+          jobs.register(name, () => {})
+        }
+      },
+    }
+  )
+}
+
 function clearRegistries(): void {
   pluginRegistry.clear()
   hookRegistry.clear()
@@ -108,6 +133,7 @@ function clearRegistries(): void {
   namespaceRegistry.clear()
   resourceProviderRegistry.clear()
   pluginRouteMounter.clear()
+  pluginJobRegistry.clear()
 }
 
 function replaceEntries<T>(target: Record<string, T>, entries: Record<string, T>): void {
@@ -316,6 +342,45 @@ test.group('PluginBootService isolation', (group) => {
     assert.notExists(namespaceRegistry.getRegistration('gated.'))
   })
 
+  test('a manifest hook declared tenantless skips the tenant check', async ({ assert }) => {
+    const ran: string[] = []
+    const record =
+      (name: string) =>
+      (value: unknown): unknown => {
+        ran.push(name)
+        return value
+      }
+    install([
+      mainApp(),
+      plugin(
+        'watcher',
+        {
+          requestedCapabilities: [{ capability: 'ui:filter:nav', reason: 'Navigation' }],
+          hooks: [
+            { hook: 'team:created', handler: 'strictAction' },
+            { hook: 'team:created', handler: 'openAction', tenantless: true },
+            { hook: 'ui:user:menu', handler: 'strictFilter' },
+            { hook: 'ui:user:menu', handler: 'openFilter', tenantless: true },
+          ],
+        },
+        {
+          strictAction: record('strictAction'),
+          openAction: record('openAction'),
+          strictFilter: record('strictFilter'),
+          openFilter: record('openFilter'),
+        }
+      ),
+    ])
+    await new PluginBootService().boot()
+    ran.length = 0
+    hookRegistry.setTenantGate(async () => new Set())
+
+    await hookRegistry.doAction('team:created', { tenantId: 7 })
+    await hookRegistry.applyFilters('ui:user:menu', [], { tenantId: 7 })
+
+    assert.deepEqual(ran, ['openAction', 'openFilter'])
+  }).teardown(() => hookRegistry.setTenantGate(null))
+
   test('a throwing register() quarantines the plugin and mounts none of its routes', async ({
     assert,
   }) => {
@@ -350,5 +415,30 @@ test.group('PluginBootService isolation', (group) => {
     assert.equal(pluginRegistry.get('healthy')?.status, 'active')
     assert.isFalse(hookRegistry.hasAction('team:created'))
     assert.lengthOf(pluginRouteMounter.getAllRoutes(), 0)
+  })
+
+  test('keeps the jobs of a plugin and drops those of a quarantined one', async ({ assert }) => {
+    install([
+      mainApp(),
+      jobPlugin('healthy', ['cleanup', 'digest'], ['app:routes', 'app:jobs']),
+      jobPlugin('other', ['cleanup'], ['app:routes', 'app:jobs']),
+      jobPlugin('duplicate', ['cleanup', 'cleanup'], ['app:routes', 'app:jobs']),
+      jobPlugin('undeclared', ['cleanup'], ['app:routes']),
+    ])
+    const service = new PluginBootService()
+    await service.boot()
+
+    const { warnings } = await service.mountRoutes()
+
+    assert.deepEqual(
+      pluginJobRegistry.list().map(({ pluginId, name }) => `${pluginId} ${name}`),
+      ['healthy cleanup', 'healthy digest', 'other cleanup']
+    )
+    assert.deepEqual(warnings, [
+      'Route mount warning for duplicate: Plugin "duplicate" registered the job "cleanup" twice',
+      'Route mount warning for undeclared: Plugin "undeclared" does not have capability "app:jobs"',
+    ])
+    assert.equal(pluginRegistry.get('duplicate')?.status, 'quarantined')
+    assert.equal(pluginRegistry.get('undeclared')?.status, 'quarantined')
   })
 })

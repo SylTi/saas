@@ -31,6 +31,8 @@ export type TrustedPluginRequestScope = {
 }
 
 const trustedPluginRequestScopes = new WeakMap<object, TrustedPluginRequestScope>()
+/** Tenant of each plugin request, public tenant routes included */
+const trustedPluginTenants = new WeakMap<object, number>()
 
 type PluginAwareHttpContext = HttpContext & {
   tenant?: { id?: number; membership?: { role?: string } }
@@ -51,6 +53,12 @@ function captureTrustedPluginRequestScope(ctx: HttpContext): void {
   const tenantId = pluginCtx.tenant?.id
   const actorUserId = pluginCtx.auth?.user?.id
 
+  const requestTenantId = tenantId ?? pluginCtx.plugin?.tenantId
+  if (typeof requestTenantId === 'number') {
+    trustedPluginTenants.set(ctx, requestTenantId)
+    forgetTrustWhenSent(pluginCtx)
+  }
+
   if (typeof tenantId !== 'number' || typeof actorUserId !== 'number') {
     return
   }
@@ -69,11 +77,14 @@ function captureTrustedPluginRequestScope(ctx: HttpContext): void {
     requestIp,
     requestUserAgent,
   })
+}
 
-  const response = pluginCtx.response?.response
+function forgetTrustWhenSent(ctx: PluginAwareHttpContext): void {
+  const response = ctx.response?.response
   if (response && typeof response.once === 'function') {
     const cleanup = (): void => {
       trustedPluginRequestScopes.delete(ctx)
+      trustedPluginTenants.delete(ctx)
     }
     response.once('finish', cleanup)
     response.once('close', cleanup)
@@ -87,6 +98,24 @@ export function getTrustedPluginRequestScope(ctx: unknown): TrustedPluginRequest
   return trustedPluginRequestScopes.get(resolveHostContext(ctx)) ?? null
 }
 
+/**
+ * Tenant of a context the host issued, or null. Unlike the request scope, it is also known on
+ * public tenant routes, which have no acting user.
+ */
+export function getTrustedPluginTenantId(ctx: unknown): number | null {
+  if (typeof ctx !== 'object' || ctx === null) {
+    return null
+  }
+  return trustedPluginTenants.get(resolveHostContext(ctx)) ?? null
+}
+
+/**
+ * Mark the context the host built for a job run as acting for a tenant, without a user.
+ */
+export function trustPluginJobContext(ctx: object, tenantId: number): void {
+  trustedPluginTenants.set(ctx, tenantId)
+}
+
 /** Host context behind each guarded context handed to a plugin. */
 const hostContexts = new WeakMap<object, object>()
 
@@ -98,10 +127,10 @@ export function resolveHostContext<T extends object>(ctx: T): T {
 }
 
 /**
- * Context handed to a plugin handler. Without a database capability, reading the
- * request transaction from it is refused.
+ * Context handed to a plugin route or job handler. Without a database capability, reading the
+ * tenant transaction from it is refused.
  */
-function createPluginContext(ctx: HttpContext, pluginId: string): HttpContext {
+export function createPluginContext<T extends object>(ctx: T, pluginId: string): T {
   if (pluginCapabilityService.canAccessDatabase(pluginId)) {
     return ctx
   }

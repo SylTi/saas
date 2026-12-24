@@ -2,6 +2,7 @@ import { test } from '@japa/runner'
 import sinon from 'sinon'
 import { HttpContext } from '@adonisjs/core/http'
 import {
+  PluginActorRequiredError,
   StaleFacadeUsageError,
   hookRegistry,
   type PluginHttpContext,
@@ -265,8 +266,9 @@ test.group('Core facades', (group) => {
   })
 
   test('hooks only run when namespaced and declared', async ({ assert }) => {
-    const dispatch = sandbox.stub(hookRegistry, 'dispatchAction').resolves()
-    sandbox.stub(hookRegistry, 'applyFilters').resolves('filtered')
+    const outcome = { succeeded: 1, failed: 0 }
+    const dispatch = sandbox.stub(hookRegistry, 'dispatchActionForTenant').resolves(outcome)
+    const filter = sandbox.stub(hookRegistry, 'applyFiltersForTenant').resolves('filtered')
     const hooks = createFacades().hooks!
 
     await assert.rejects(
@@ -287,9 +289,69 @@ test.group('Core facades', (group) => {
     )
     assert.isFalse(dispatch.called)
 
-    await hooks.dispatchAction('wiki:page.saved', 1, 2)
-    assert.deepEqual(dispatch.args, [['wiki:page.saved', 1, 2]])
+    assert.deepEqual(await hooks.dispatchAction('wiki:page.saved', 1, 2), outcome)
+    assert.deepEqual(dispatch.args, [[7, 'wiki:page.saved', 1, 2]])
     assert.equal(await hooks.applyFilters<unknown>('wiki:page.render', 'raw'), 'filtered')
+    assert.deepEqual(filter.args, [[7, 'wiki:page.render', 'raw']])
+  })
+
+  /** Request of a public route. The visitor is signed in, but was not checked as a member. */
+  function createPublicFacades(tenantId?: number): RequestScopedFacades {
+    return createCoreFacadeFactory({
+      pluginId: PLUGIN_ID,
+      manifest: MANIFEST,
+      deploymentGrantedCapabilities: new Set(CAPABILITIES),
+    }).forRequest({
+      tenantDb: tenantId ? {} : undefined,
+      auth: { user: { id: OWNER_ID } },
+      plugin: { id: PLUGIN_ID, tenantId, grantedCapabilities: CAPABILITIES },
+    })
+  }
+
+  test('a public tenant route gets hooks and notifications for its tenant', async ({ assert }) => {
+    const dispatch = sandbox
+      .stub(hookRegistry, 'dispatchActionForTenant')
+      .resolves({ succeeded: 0, failed: 0 })
+    stubMembership({ role: 'member' })
+    const send = sandbox.stub(notificationService, 'send').resolves()
+    sandbox.stub(auditEventEmitter, 'emit').resolves()
+    const { hooks, notifications } = createPublicFacades(9)
+
+    await hooks!.dispatchAction('wiki:page.saved')
+    await notifications!.send(NOTIFICATION)
+
+    assert.deepEqual(dispatch.args, [[9, 'wiki:page.saved']])
+    assert.equal(send.firstCall.args[0].tenantId, 9)
+  })
+
+  test('a public tenant route is refused the services that need a user', async ({ assert }) => {
+    const query = stubMembership({ role: 'member' })
+    const { users, resources, permissions } = createPublicFacades(9)
+
+    for (const call of [
+      () => users!.findById(1),
+      () => users!.findByIds([1]),
+      () => users!.search('alice'),
+      () => users!.currentUser(),
+      () => resources!.resolve('wiki.page', 1),
+      () => resources!.exists('wiki.page', 1),
+      () => permissions!.check(1, 'wiki.page.read'),
+      () => permissions!.require(1, 'wiki.page.read'),
+      () => permissions!.grant({ ...GRANT, grantedBy: 1 }),
+      () => permissions!.revoke(GRANT),
+    ]) {
+      await assert.rejects(call, PluginActorRequiredError)
+    }
+    assert.isFalse(query.called)
+  })
+
+  test('a tenantless public route gets no facade', ({ assert }) => {
+    const { grantedCapabilities, hooks, notifications, users } = createPublicFacades()
+
+    assert.equal(grantedCapabilities.size, 0)
+    assert.isNull(hooks)
+    assert.isNull(notifications)
+    assert.isNull(users)
   })
 
   test('resources are resolved for the tenant and user of the request', async ({ assert }) => {

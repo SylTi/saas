@@ -6,17 +6,11 @@
  *
  * SECURITY NOTES:
  *
- * 1. This validator should be called at request time, not just at config save time.
- *    Call validateExternalUrl() immediately before each outbound request.
+ * 1. To send a request, use sendOutboundRequest() (#services/outbound_http_client): it
+ *    connects to the addresses checked here.
  *
- * 2. TOCTOU (Time-of-Check-Time-of-Use) Limitation:
- *    There is a theoretical window between DNS validation and the actual HTTP
- *    request where an attacker controlling DNS could return a different IP.
- *    Full mitigation would require pinning resolved IPs in HTTP clients.
- *    Current mitigations:
- *    - Validation happens immediately before requests (minimal window)
- *    - Node.js DNS cache provides some protection (default 60s TTL)
- *    - HTTPS certificate validation provides additional verification
+ * 2. validateExternalUrl() only checks. A client that resolves the name again afterwards
+ *    can be given another address (DNS rebinding), so it does not protect the request.
  *
  * 3. Hostname normalization strips trailing dots to prevent 'localhost.' bypass.
  */
@@ -39,6 +33,7 @@ const BLOCKED_IPV4_SUBNETS: ReadonlyArray<[network: string, prefix: number]> = [
   ['172.16.0.0', 12], // Private Class B
   ['192.0.0.0', 24], // IETF protocol assignments
   ['192.0.2.0', 24], // Documentation (TEST-NET-1)
+  ['192.88.99.0', 24], // 6to4 relay anycast (deprecated)
   ['192.168.0.0', 16], // Private Class C
   ['198.18.0.0', 15], // Benchmarking
   ['198.51.100.0', 24], // Documentation (TEST-NET-2)
@@ -55,9 +50,12 @@ const BLOCKED_IPV6_SUBNETS: ReadonlyArray<[network: string, prefix: number]> = [
   ['::ffff:0:0:0', 96], // IPv4-translated
   ['64:ff9b:1::', 48], // Local-use NAT64
   ['100::', 64], // Discard-only
-  ['2001::', 32], // Teredo
+  ['100:0:0:1::', 64], // Dummy prefix
+  ['2001::', 23], // IETF protocol assignments (Teredo, benchmarking, ORCHID)
   ['2001:db8::', 32], // Documentation
   ['2002::', 16], // 6to4
+  ['3fff::', 20], // Documentation
+  ['5f00::', 16], // Segment routing (SRv6)
   ['fc00::', 7], // Unique local
   ['fe80::', 10], // Link-local
   ['fec0::', 10], // Site-local (deprecated)
@@ -85,6 +83,9 @@ function buildBlockedAddresses(): BlockList {
 }
 
 const BLOCKED_ADDRESSES = buildBlockedAddresses()
+
+/** Without it, a name server that never answers holds the caller for almost a minute */
+const RESOLUTION_TIMEOUT_MS = 5000
 
 /**
  * Hostnames that should be blocked
@@ -143,6 +144,64 @@ function isBlockedHostname(hostname: string): boolean {
   return false
 }
 
+/** The URL points to a host that must not be reached. */
+export class BlockedUrlError extends Error {}
+
+/**
+ * Resolve a URL hostname once and return its addresses, all of them checked.
+ * Connect to these addresses: resolving the name again can give another answer.
+ *
+ * @throws BlockedUrlError if the name or any of its addresses is blocked
+ * @throws Error if the name cannot be resolved, or not in time
+ */
+export async function resolvePublicAddresses(hostname: string): Promise<string[]> {
+  if (isBlockedHostname(hostname)) {
+    throw new BlockedUrlError(`URL hostname is blocked: ${hostname}`)
+  }
+
+  // Strip brackets from IPv6 addresses (URL class includes them)
+  const cleanHostname =
+    hostname.startsWith('[') && hostname.endsWith(']') ? hostname.slice(1, -1) : hostname
+
+  if (isIP(cleanHostname)) {
+    if (isBlockedIp(cleanHostname)) {
+      throw new BlockedUrlError(`URL IP address is in a blocked range: ${cleanHostname}`)
+    }
+    return [cleanHostname]
+  }
+
+  const addresses = await resolveAddresses(hostname)
+  if (addresses.length === 0) {
+    throw new Error(`Failed to validate URL hostname: ${hostname}`)
+  }
+
+  for (const addr of addresses) {
+    if (isBlockedIp(addr)) {
+      logger.warn({ hostname, ip: addr }, 'SSRF protection: URL hostname resolves to blocked IP')
+      throw new BlockedUrlError(`URL hostname resolves to blocked IP range: ${hostname} -> ${addr}`)
+    }
+  }
+  return addresses
+}
+
+async function resolveAddresses(hostname: string): Promise<string[]> {
+  const { promise: timedOut, reject } = Promise.withResolvers<never>()
+  const timer = setTimeout(
+    () => reject(new Error(`Timed out resolving URL hostname: ${hostname}`)),
+    RESOLUTION_TIMEOUT_MS
+  )
+  try {
+    // A name may have only one of the two families
+    const answers = await Promise.race([
+      Promise.allSettled([dns.resolve4(hostname), dns.resolve6(hostname)]),
+      timedOut,
+    ])
+    return answers.flatMap((answer) => (answer.status === 'fulfilled' ? answer.value : []))
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 /**
  * Validate that a URL is safe for external requests
  *
@@ -167,57 +226,5 @@ export async function validateExternalUrl(url: string): Promise<void> {
     throw new Error(`URL must use HTTPS protocol, got: ${parsed.protocol}`)
   }
 
-  const hostname = parsed.hostname
-
-  // Check hostname blocklist
-  if (isBlockedHostname(hostname)) {
-    throw new Error(`URL hostname is blocked: ${hostname}`)
-  }
-
-  // Strip brackets from IPv6 addresses (URL class includes them)
-  const cleanHostname =
-    hostname.startsWith('[') && hostname.endsWith(']') ? hostname.slice(1, -1) : hostname
-
-  // Check if hostname is an IP address
-  if (isIP(cleanHostname)) {
-    if (isBlockedIp(cleanHostname)) {
-      throw new Error(`URL IP address is in a blocked range: ${cleanHostname}`)
-    }
-    return // IP is allowed
-  }
-
-  // Resolve DNS and check all returned IPs
-  try {
-    const addresses: string[] = []
-
-    try {
-      const ipv4 = await dns.resolve4(hostname)
-      addresses.push(...ipv4)
-    } catch {
-      // IPv4 resolution failed, continue
-    }
-
-    try {
-      const ipv6 = await dns.resolve6(hostname)
-      addresses.push(...ipv6)
-    } catch {
-      // IPv6 resolution failed, continue
-    }
-
-    if (addresses.length === 0) {
-      throw new Error(`URL hostname cannot be resolved: ${hostname}`)
-    }
-
-    for (const addr of addresses) {
-      if (isBlockedIp(addr)) {
-        logger.warn({ hostname, ip: addr }, 'SSRF protection: URL hostname resolves to blocked IP')
-        throw new Error(`URL hostname resolves to blocked IP range: ${hostname} -> ${addr}`)
-      }
-    }
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('blocked')) {
-      throw error
-    }
-    throw new Error(`Failed to validate URL hostname: ${hostname}`)
-  }
+  await resolvePublicAddresses(parsed.hostname)
 }

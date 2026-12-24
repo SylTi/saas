@@ -35,7 +35,7 @@ Projet SaaS fullstack avec architecture monorepo, TypeScript strict et stack mod
 - Node.js 24
 - pnpm (version déclarée dans `package.json`)
 - **Docker** (pour les tests avec PostgreSQL local)
-- PostgreSQL (via Supabase pour dev/prod)
+- PostgreSQL 14 ou plus récent (via Supabase pour dev/prod)
 
 ### Setup Initial
 
@@ -333,6 +333,30 @@ Les migrations gardent le rôle propriétaire :
 ```bash
 node ace migration:run --connection=postgres_admin
 ```
+
+#### Tâches planifiées des plugins
+
+L'API n'exécute pas elle-même les tâches de fond des plugins. Lancer cette commande depuis un planificateur externe
+(cron, tâche planifiée de l'hébergeur), avec les mêmes variables d'environnement que l'API :
+
+```bash
+node ace plugins:run-jobs                                      # toutes les tâches
+node ace plugins:run-jobs support support:auto-close-resolved  # une seule tâche d'un plugin
+```
+
+Exemple de crontab, une fois par heure, depuis l'API compilée :
+
+```
+0 * * * * cd /srv/app/apps/api/build && node ace plugins:run-jobs
+```
+
+- Chaque tâche s'exécute une fois pour chaque tenant qui a activé le plugin.
+- Une tâche déjà en cours, même sur un autre serveur, est ignorée : la commande peut être planifiée sur plusieurs machines.
+- L'échec d'une tâche est journalisé avec le plugin, la tâche et le tenant. Les autres continuent et la commande se termine avec le code 1. C'est aussi le cas si le plugin ou la tâche nommés dans la commande ne peuvent pas s'exécuter (inconnus, plugin en quarantaine).
+- Avec un serveur PostgreSQL antérieur à la version 14, la commande échoue : la limite de temps n'y fonctionnerait pas.
+- Chaque exécution utilise deux connexions à la base.
+- Une tâche est limitée à 2 minutes par tenant. Au-delà, elle est notée en échec pour ce tenant, sa connexion à la base est fermée et la commande passe au tenant suivant. L'ordre des tenants est aléatoire : une exécution interrompue ne pénalise pas toujours les mêmes. Le code de la tâche ne peut pas être interrompu : il s'arrête seulement quand la commande se termine. Une boucle sans fin bloque la commande : prévoir aussi une limite de temps dans le planificateur.
+- Sans planification, rien ne s'exécute : par exemple, le plugin support ne ferme jamais les tickets résolus.
 
 ### Frontend
 
