@@ -208,10 +208,12 @@ export default class PluginsController {
       data: request.body(),
     })
 
-    // Check if plugin exists and is enabled
+    // Check if plugin exists and is enabled. Locked: the whole config is written back, and a
+    // key rotation in between would be undone
     const state = await PluginState.query({ client: tenantDb })
       .where('tenant_id', tenant!.id)
       .where('plugin_id', pluginId)
+      .forUpdate()
       .first()
 
     if (!state) {

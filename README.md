@@ -305,7 +305,7 @@ mais leur valeur par défaut ne convient pas à tous les déploiements :
 | Variable | Quand la définir |
 |----------|------------------|
 | `USER_COOKIE_SECRET` | Recommandé. Sans elle, `APP_KEY` est utilisée : le serveur web détient alors la clé qui protège les sessions de l'API. Même valeur pour l'API et le serveur web. |
-| `ENCRYPTION_MASTER_KEY` | Recommandé. Sans elle, `APP_KEY` est utilisée : changer `APP_KEY` rend les données chiffrées illisibles. Sur un déploiement existant, la définir d'abord à la valeur actuelle de `APP_KEY`, puis faire une rotation. Une clé définie de moins de 32 caractères empêche le démarrage. |
+| `ENCRYPTION_MASTER_KEY` | Recommandé. Sans elle, `APP_KEY` est utilisée : changer `APP_KEY` rend les données chiffrées illisibles. Sur un déploiement existant, la définir d'abord à la valeur actuelle de `APP_KEY`, puis faire une rotation avec `node ace encryption:rotate`, qui couvre aussi les clés API du plugin chatbot. Relancer la commande jusqu'à ce qu'elle n'affiche plus aucune ligne mise à jour ni erreur, et seulement ensuite retirer l'ancienne clé. Une clé définie de moins de 32 caractères empêche le démarrage. |
 | `TRUST_PROXY` | L'API est derrière un répartiteur de charge sur une autre machine. Sinon tous les clients partagent son adresse et ses limites de débit. |
 | `LIMITER_STORE=database` | Plusieurs instances de l'API tournent. Par défaut, les compteurs restent dans la mémoire de chaque processus. |
 | `DB_SSL`, `DB_SSL_CA` | La base est jointe par le réseau. Le certificat du serveur est toujours vérifié. |

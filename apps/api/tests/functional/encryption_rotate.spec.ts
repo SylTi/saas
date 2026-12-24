@@ -3,6 +3,8 @@
  */
 
 import { test } from '@japa/runner'
+import sinon from 'sinon'
+import request from 'supertest'
 import ace from '@adonisjs/core/services/ace'
 import db from '@adonisjs/lucid/services/db'
 import env from '#start/env'
@@ -11,7 +13,15 @@ import User from '#models/user'
 import { encryptedColumnRegistry, type EncryptedColumn } from '#services/encrypted_columns'
 import { EncryptionService, encryptionService } from '#services/encryption_service'
 import EncryptionRotate from '../../commands/encryption_rotate.js'
+import { systemOps } from '#services/system_operation_service'
 import { truncateAllTables } from '../bootstrap.js'
+import { waitForBlockedQueries } from './helpers/database_locks.js'
+import {
+  BASE_URL,
+  adminDb,
+  createTenant,
+  loginAndGetCookie,
+} from './helpers/plugin_purchase_fixtures.js'
 
 const OLD_KEY = 'old-master-key-at-least-32-characters-long'
 const NEW_KEY = 'new-master-key-at-least-32-characters-long'
@@ -154,6 +164,125 @@ test.group('encryption:rotate', (group) => {
 
     command.assertExitCode(1)
     assert.equal(await storedMfaSecret(userId), concurrentValue)
+  })
+})
+
+test.group('encryption:rotate with the API keys of the chatbot plugin', (group) => {
+  const originalMasterKey = env.get('ENCRYPTION_MASTER_KEY')
+  const AAD = 'table:plugin_chatbot_provider_configs|field:api_key'
+
+  group.each.setup(async () => {
+    await truncateAllTables()
+    ace.ui.switchMode('raw')
+    restartWithMasterKey(`${NEW_KEY},${OLD_KEY}`)
+
+    return () => {
+      sinon.restore()
+      ace.ui.switchMode('normal')
+      restartWithMasterKey(originalMasterKey)
+    }
+  })
+
+  /** The tests may connect as a superuser, which bypasses RLS: production uses this role */
+  function useRuntimeRole(): void {
+    const withSystemContext = systemOps.withSystemContext.bind(systemOps)
+    sinon.stub(systemOps, 'withSystemContext').callsFake((callback) =>
+      withSystemContext(async (trx) => {
+        await trx.rawQuery('SET LOCAL ROLE app_user')
+        return callback(trx)
+      })
+    )
+  }
+
+  async function storeConfig(pluginId: string, config: object): Promise<number> {
+    const { tenant } = await createTenant()
+    await adminDb()
+      .table('plugin_states')
+      .insert({ tenant_id: tenant.id, plugin_id: pluginId, version: '1.0.0', config })
+    return tenant.id
+  }
+
+  async function readConfig(tenantId: number, pluginId: string): Promise<Record<string, unknown>> {
+    const row = await adminDb()
+      .from('plugin_states')
+      .where({ tenant_id: tenantId, plugin_id: pluginId })
+      .firstOrFail()
+    return row.config
+  }
+
+  test('moves the key of every tenant and changes nothing else', async ({ assert }) => {
+    const configOf = (apiKey: string): Record<string, unknown> => ({
+      features: { chat: true },
+      providerConfig: { provider: 'openai', api_key_encrypted: apiKey, max_tokens: 4096 },
+    })
+    const encrypt = (apiKey: string): string => new EncryptionService(OLD_KEY).encrypt(apiKey, AAD)
+    const first = await storeConfig('chatbot', configOf(encrypt('sk-first')))
+    const second = await storeConfig('chatbot', configOf(encrypt('sk-second')))
+    const unconfigured = await storeConfig('chatbot', { features: { chat: true } })
+    const otherPlugin = await storeConfig('other', configOf('not ours'))
+    useRuntimeRole()
+
+    const command = await runRotation(['--table=plugin_states'])
+    command.assertSucceeded()
+
+    restartWithMasterKey(NEW_KEY)
+    for (const [tenantId, apiKey] of [
+      [first, 'sk-first'],
+      [second, 'sk-second'],
+    ] as const) {
+      const config = await readConfig(tenantId, 'chatbot')
+      const { api_key_encrypted: stored } = config.providerConfig as { api_key_encrypted: string }
+      assert.isTrue(encryptionService.isEncryptedWithPrimaryKey(stored))
+      assert.equal(encryptionService.decrypt(stored, AAD), apiKey)
+      assert.deepEqual(config, configOf(stored))
+    }
+    assert.deepEqual(await readConfig(unconfigured, 'chatbot'), { features: { chat: true } })
+    assert.deepEqual(await readConfig(otherPlugin, 'other'), configOf('not ours'))
+  })
+
+  test('a config saved during the rotation does not bring the old value back', async ({
+    assert,
+  }) => {
+    const { tenant, owner } = await createTenant()
+    const encrypted = new EncryptionService(OLD_KEY).encrypt('sk-first', AAD)
+    await adminDb()
+      .table('plugin_states')
+      .insert({
+        tenant_id: tenant.id,
+        plugin_id: 'chatbot',
+        version: '1.0.0',
+        config: { providerConfig: { provider: 'openai', api_key_encrypted: encrypted } },
+      })
+    const cookies = await loginAndGetCookie(owner.email)
+    // The client only knows the redacted key, so the stored one is saved again
+    const saveConfig = async (): Promise<number> => {
+      const { status } = await request(BASE_URL)
+        .put('/api/v1/plugins/chatbot/config')
+        .set('Cookie', cookies)
+        .set('X-Tenant-ID', String(tenant.id))
+        .send({ providerConfig: { provider: 'mistral', api_key_encrypted: '[REDACTED]' } })
+      return status
+    }
+
+    // Save between the update of the row and the commit of the batch
+    const command = await ace.create(EncryptionRotate, ['--table=plugin_states'])
+    const processRow = Reflect.get(command, 'processRow') as (...args: unknown[]) => Promise<void>
+    let saving: Promise<number> | undefined
+    Reflect.set(command, 'processRow', async (...args: unknown[]): Promise<void> => {
+      await processRow.apply(command, args)
+      saving = saveConfig()
+      await waitForBlockedQueries(1)
+    })
+    await command.exec()
+    command.assertSucceeded()
+    assert.equal(await saving, 200)
+
+    restartWithMasterKey(NEW_KEY)
+    const { providerConfig } = await readConfig(tenant.id, 'chatbot')
+    const { provider, api_key_encrypted: stored } = providerConfig as Record<string, string>
+    assert.equal(provider, 'mistral')
+    assert.isTrue(encryptionService.isEncryptedWithPrimaryKey(stored))
+    assert.equal(encryptionService.decrypt(stored, AAD), 'sk-first')
   })
 })
 

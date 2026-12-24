@@ -24,6 +24,11 @@ interface RotationResult {
   errors: number
 }
 
+interface StoredValue {
+  sql: string
+  bindings: Array<string | string[]>
+}
+
 export default class EncryptionRotate extends BaseCommand {
   static commandName = 'encryption:rotate'
   static description = 'Re-encrypt all sensitive data with the current primary key'
@@ -112,13 +117,19 @@ export default class EncryptionRotate extends BaseCommand {
   }
 
   private async processColumn(columnDef: EncryptedColumn): Promise<RotationResult> {
-    const { table, column, idColumn, tenantIdColumn } = columnDef
+    const { table, column, idColumn, tenantIdColumn, rowFilter = {} } = columnDef
+    const stored = this.storedValue(columnDef)
 
     this.logger.info(`Processing ${table}.${column}...`)
 
     // Get total count
     const total = await systemOps.withSystemContext(async (trx) => {
-      const countResult = await trx.from(table).whereNotNull(column).count('* as total').first()
+      const countResult = await trx
+        .from(table)
+        .where(rowFilter)
+        .whereRaw(`${stored.sql} IS NOT NULL`, stored.bindings)
+        .count('* as total')
+        .first()
       return Number(countResult?.total || 0)
     })
 
@@ -138,8 +149,10 @@ export default class EncryptionRotate extends BaseCommand {
       lastId = await systemOps.withSystemContext(async (trx) => {
         const rows = await trx
           .from(table)
-          .select(tenantIdColumn ? [idColumn, column, tenantIdColumn] : [idColumn, column])
-          .whereNotNull(column)
+          .select(tenantIdColumn ? [idColumn, tenantIdColumn] : [idColumn])
+          .select(trx.raw(`${stored.sql} AS ??`, [...stored.bindings, column]))
+          .where(rowFilter)
+          .whereRaw(`${stored.sql} IS NOT NULL`, stored.bindings)
           .where(idColumn, '>', afterId)
           .orderBy(idColumn)
           .limit(this.batchSize)
@@ -185,14 +198,8 @@ export default class EncryptionRotate extends BaseCommand {
     }
 
     if (!this.dryRun) {
-      // Only replace the value that was read, never a concurrent change
-      const updatedRows = await trx
-        .from(table)
-        .where(idColumn, rowId)
-        .where(column, value)
-        .update({ [column]: newValue }, idColumn)
-
-      if (updatedRows.length === 0) {
+      const updated = await this.replaceValue(trx, columnDef, row, newValue)
+      if (!updated) {
         totals.errors++
         this.logger.error(`  Skipped ${table}.${column} id=${rowId}: changed during rotation`)
         return
@@ -200,6 +207,45 @@ export default class EncryptionRotate extends BaseCommand {
     }
 
     totals.updated++
+  }
+
+  /**
+   * Only replace the value that was read, never a concurrent change. Returns false after one.
+   */
+  private async replaceValue(
+    trx: TransactionClientContract,
+    columnDef: EncryptedColumn,
+    row: Record<string, unknown>,
+    newValue: string
+  ): Promise<boolean> {
+    const { table, column, jsonPath, idColumn, tenantIdColumn } = columnDef
+    const stored = this.storedValue(columnDef)
+
+    const update = async (client: TransactionClientContract): Promise<boolean> => {
+      const replacement = jsonPath
+        ? client.raw('jsonb_set(??, ?::text[], to_jsonb(?::text))', [column, jsonPath, newValue])
+        : newValue
+      const updatedRows = await client
+        .from(table)
+        .where(idColumn, row[idColumn] as number)
+        .whereRaw(`${stored.sql} = ?`, [...stored.bindings, row[column] as string])
+        .update({ [column]: replacement }, idColumn)
+      return updatedRows.length > 0
+    }
+
+    // The system identity reads the rows of every tenant, but may not change all of them
+    return tenantIdColumn
+      ? systemOps.withTenantContext(row[tenantIdColumn] as number, update)
+      : update(trx)
+  }
+
+  /**
+   * SQL of the encrypted text of a row: the column, or a value inside a JSONB column.
+   */
+  private storedValue({ column, jsonPath }: EncryptedColumn): StoredValue {
+    return jsonPath
+      ? { sql: '(?? #>> ?::text[])', bindings: [column, jsonPath] }
+      : { sql: '??', bindings: [column] }
   }
 
   /**

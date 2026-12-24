@@ -1,3 +1,4 @@
+import { EncryptionService } from '#services/encryption_service'
 import { importOptional } from '#utils/optional_import'
 
 /**
@@ -6,10 +7,15 @@ import { importOptional } from '#utils/optional_import'
 export interface EncryptedColumn {
   table: string
   column: string
+  // For a JSONB column: path of the encrypted text inside it
+  jsonPath?: string[]
+  // Only the rows with these values hold the encrypted value (all rows when undefined)
+  rowFilter?: Readonly<Record<string, string>>
   idColumn: string
+  // Set it when the policies let only the tenant of a row change it
   tenantIdColumn: string | null
   // Must build the same AAD as the model that owns the column (undefined = no AAD).
-  // The row holds idColumn, column and, when set, tenantIdColumn.
+  // The row holds idColumn, the encrypted value under column and, when set, tenantIdColumn.
   aadTemplate: (row: Record<string, unknown>) => string | undefined
 }
 
@@ -40,6 +46,18 @@ const CORE_ENCRYPTED_COLUMNS: readonly EncryptedColumn[] = [
     idColumn: 'id',
     tenantIdColumn: null,
     aadTemplate: () => undefined,
+  },
+  {
+    // API key of the AI provider, written by encryption_helper.ts of the chatbot plugin. The
+    // AAD names a table that the plugin does not use: the key is in the config of the tenant.
+    table: 'plugin_states',
+    column: 'config',
+    jsonPath: ['providerConfig', 'api_key_encrypted'],
+    rowFilter: { plugin_id: 'chatbot' },
+    idColumn: 'id',
+    tenantIdColumn: 'tenant_id',
+    aadTemplate: () =>
+      EncryptionService.buildAAD({ table: 'plugin_chatbot_provider_configs', field: 'api_key' }),
   },
 ]
 

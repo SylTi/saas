@@ -71,6 +71,7 @@ test.group('PluginsController', (group) => {
   function stubState(state: object | null, updatedRows = 1): sinon.SinonStub {
     const query = {
       where: sandbox.stub().returnsThis(),
+      forUpdate: sandbox.stub().returnsThis(),
       first: sandbox.stub().resolves(state),
       update: sandbox.stub().resolves([updatedRows]),
     }
