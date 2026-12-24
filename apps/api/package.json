@@ -31,8 +31,6 @@
     "#middleware/*": "./app/middleware/*.js",
     "#validators/*": "./app/validators/*.js",
     "#providers/*": "./providers/*.js",
-    "#policies/*": "./app/policies/*.js",
-    "#abilities/*": "./app/abilities/*.js",
     "#constants/*": "./app/constants/*.js",
     "#database/*": "./database/*.js",
     "#start/*": "./start/*.js",
@@ -68,7 +66,6 @@
   "dependencies": {
     "@adonisjs/ally": "^6.3.2",
     "@adonisjs/auth": "^10.1.1",
-    "@adonisjs/bouncer": "^4.0.1",
     "@adonisjs/core": "^7.7.2",
     "@adonisjs/cors": "^3.0.1",
     "@adonisjs/limiter": "^3.1.0",

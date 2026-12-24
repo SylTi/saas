@@ -1,9 +1,8 @@
-import { indexPolicies } from '@adonisjs/bouncer'
 import { defineConfig } from '@adonisjs/core/app'
 import { indexEntities } from '@adonisjs/core/generators'
 
 export default defineConfig({
-  hooks: { init: [indexEntities(), indexPolicies()] },
+  hooks: { init: [indexEntities()] },
   /*
   |--------------------------------------------------------------------------
   | Experimental flags
@@ -32,7 +31,6 @@ export default defineConfig({
     () => import('@adonisjs/core/commands'),
     () => import('@adonisjs/lucid/commands'),
     () => import('@adonisjs/session/commands'),
-    () => import('@adonisjs/bouncer/commands'),
   ],
 
   /*
@@ -57,7 +55,6 @@ export default defineConfig({
     () => import('@adonisjs/session/session_provider'),
     () => import('@adonisjs/auth/auth_provider'),
     () => import('@adonisjs/ally/ally_provider'),
-    () => import('@adonisjs/bouncer/bouncer_provider'),
     () => import('@adonisjs/limiter/limiter_provider'),
     () => import('@adonisjs/shield/shield_provider'),
     // Warns when the database role bypasses RLS, refuses to start when DB_ENFORCE_RLS is on
