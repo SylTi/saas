@@ -19,9 +19,8 @@ import {
   sendInvitationValidator,
 } from '#validators/tenant'
 import { TENANT_ROLES } from '#constants/roles'
-import { RbacGuard } from '#services/rbac_guard'
+import { requireTenantAction, requireTenantMembership } from '#services/tenant_authorization'
 import { ACTIONS } from '#constants/permissions'
-import type { TenantRole } from '#constants/roles'
 import { AuditContext } from '#services/audit_context'
 import { AUDIT_EVENT_TYPES } from '#constants/audit_events'
 import { systemOps } from '#services/system_operation_service'
@@ -46,36 +45,6 @@ const INVITATION_REFUSALS: Record<InvitationRefusal, { status: number; error: st
 
 export default class TenantsController {
   private mailService = new MailService()
-
-  /**
-   * Helper to get membership and create RbacGuard.
-   * Returns null if user is not a member of the tenant.
-   */
-  private async getMembershipWithGuard(
-    userId: number,
-    tenantId: number
-  ): Promise<{ membership: TenantMembership; guard: RbacGuard } | null> {
-    const membership = await TenantMembership.query()
-      .where('userId', userId)
-      .where('tenantId', tenantId)
-      .first()
-
-    if (!membership) {
-      return null
-    }
-
-    const guard = new RbacGuard({
-      id: tenantId,
-      membership: {
-        id: membership.id,
-        tenantId: membership.tenantId,
-        userId: membership.userId,
-        role: membership.role as TenantRole,
-      },
-    })
-
-    return { membership, guard }
-  }
 
   /**
    * Delete the integration tokens a user issued for a tenant they no longer belong to,
@@ -208,9 +177,11 @@ export default class TenantsController {
     })
 
     // Emit plugin hook
-    hookRegistry
-      .doAction('team:created', { tenantId: tenant.id, ownerId: user.id, type: 'team' })
-      .catch(() => {})
+    void hookRegistry.doAction('team:created', {
+      tenantId: tenant.id,
+      ownerId: user.id,
+      type: 'team',
+    })
 
     response.created({
       data: {
@@ -227,27 +198,19 @@ export default class TenantsController {
   /**
    * Get tenant details
    */
-  async show({ auth, params, response }: HttpContext): Promise<void> {
+  async show(ctx: HttpContext): Promise<void> {
+    const { auth, params, response } = ctx
     const user = auth.user!
     const tenantId = Number(params.id)
 
-    // Check membership and RBAC permission
-    const result = await this.getMembershipWithGuard(user.id, tenantId)
-    if (!result) {
-      return response.forbidden({
-        error: 'Forbidden',
-        message: 'You are not a member of this tenant',
-      })
-    }
-
     // Verify TENANT_READ permission (all roles have this, but enforces consistency)
-    if (!result.guard.can(ACTIONS.TENANT_READ)) {
-      return response.forbidden({
-        error: 'RbacDenied',
-        message: 'You do not have permission to view this tenant',
-        deniedActions: [ACTIONS.TENANT_READ],
-      })
-    }
+    const actor = await requireTenantAction(
+      ctx,
+      tenantId,
+      ACTIONS.TENANT_READ,
+      'You do not have permission to view this tenant'
+    )
+    if (!actor) return
 
     // The other members, the subscription and the usage are only visible in tenant context
     const { tenant, quotas } = await systemOps.withTenantContext(
@@ -297,28 +260,18 @@ export default class TenantsController {
    * Update tenant
    */
   async update(ctx: HttpContext): Promise<void> {
-    const { auth, params, request, response } = ctx
+    const { params, request, response } = ctx
     const audit = new AuditContext(ctx)
-    const user = auth.user!
     const tenantId = params.id
 
-    // Check membership and RBAC permission
-    const result = await this.getMembershipWithGuard(user.id, tenantId)
-    if (!result) {
-      return response.forbidden({
-        error: 'Forbidden',
-        message: 'You are not a member of this tenant',
-      })
-    }
-
     // Check TENANT_UPDATE permission (owner + admin)
-    if (!result.guard.can(ACTIONS.TENANT_UPDATE)) {
-      return response.forbidden({
-        error: 'RbacDenied',
-        message: 'You do not have permission to update this tenant',
-        deniedActions: [ACTIONS.TENANT_UPDATE],
-      })
-    }
+    const actor = await requireTenantAction(
+      ctx,
+      tenantId,
+      ACTIONS.TENANT_UPDATE,
+      'You do not have permission to update this tenant'
+    )
+    if (!actor) return
 
     const tenant = await Tenant.findOrFail(tenantId)
     const data = await request.validateUsing(updateTenantValidator)
@@ -338,9 +291,10 @@ export default class TenantsController {
     )
 
     // Emit plugin hook
-    hookRegistry
-      .doAction('team:updated', { tenantId: tenant.id, updatedFields: Object.keys(data) })
-      .catch(() => {})
+    void hookRegistry.doAction('team:updated', {
+      tenantId: tenant.id,
+      updatedFields: Object.keys(data),
+    })
 
     response.json({
       data: {
@@ -356,25 +310,18 @@ export default class TenantsController {
   /**
    * Get tenant quota snapshot (effective limits + current usage)
    */
-  async getQuotas({ auth, params, response }: HttpContext): Promise<void> {
+  async getQuotas(ctx: HttpContext): Promise<void> {
+    const { auth, params, response } = ctx
     const user = auth.user!
     const tenantId = Number(params.id)
 
-    const result = await this.getMembershipWithGuard(user.id, tenantId)
-    if (!result) {
-      return response.forbidden({
-        error: 'Forbidden',
-        message: 'You are not a member of this tenant',
-      })
-    }
-
-    if (!result.guard.can(ACTIONS.TENANT_READ)) {
-      return response.forbidden({
-        error: 'RbacDenied',
-        message: 'You do not have permission to view this tenant quotas',
-        deniedActions: [ACTIONS.TENANT_READ],
-      })
-    }
+    const actor = await requireTenantAction(
+      ctx,
+      tenantId,
+      ACTIONS.TENANT_READ,
+      'You do not have permission to view this tenant quotas'
+    )
+    if (!actor) return
 
     const tenant = await Tenant.findOrFail(tenantId)
     // The subscription and the usage are only visible in tenant context
@@ -416,17 +363,7 @@ export default class TenantsController {
     const previousTenantId = user.currentTenantId
 
     // Check if user is a member
-    const membership = await TenantMembership.query()
-      .where('userId', user.id)
-      .where('tenantId', tenantId)
-      .first()
-
-    if (!membership) {
-      return response.forbidden({
-        error: 'Forbidden',
-        message: 'You are not a member of this tenant',
-      })
-    }
+    if (!(await requireTenantMembership(ctx, tenantId))) return
 
     user.currentTenantId = tenantId
     await user.save()
@@ -442,9 +379,11 @@ export default class TenantsController {
     )
 
     // Emit plugin hook
-    hookRegistry
-      .doAction('team:switched', { userId: user.id, tenantId: tenant.id, previousTenantId })
-      .catch(() => {})
+    void hookRegistry.doAction('team:switched', {
+      userId: user.id,
+      tenantId: tenant.id,
+      previousTenantId,
+    })
 
     response.json({
       data: {
@@ -463,27 +402,18 @@ export default class TenantsController {
    * Adding a member directly is no longer possible: an account joins a tenant only by
    * accepting an invitation. The answer never depends on whether the email is registered.
    */
-  async addMember({ auth, params, response }: HttpContext): Promise<void> {
-    const user = auth.user!
+  async addMember(ctx: HttpContext): Promise<void> {
+    const { params, response } = ctx
     const tenantId = params.id
 
-    // Check membership and RBAC permission
-    const result = await this.getMembershipWithGuard(user.id, tenantId)
-    if (!result) {
-      return response.forbidden({
-        error: 'Forbidden',
-        message: 'You are not a member of this tenant',
-      })
-    }
-
     // Check MEMBER_ADD permission (owner + admin)
-    if (!result.guard.can(ACTIONS.MEMBER_ADD)) {
-      return response.forbidden({
-        error: 'RbacDenied',
-        message: 'You do not have permission to add members',
-        deniedActions: [ACTIONS.MEMBER_ADD],
-      })
-    }
+    const actor = await requireTenantAction(
+      ctx,
+      tenantId,
+      ACTIONS.MEMBER_ADD,
+      'You do not have permission to add members'
+    )
+    if (!actor) return
 
     response.gone({
       error: 'InvitationRequired',
@@ -501,21 +431,13 @@ export default class TenantsController {
     const { id: tenantId, userId: memberUserId } = params
     const targetUserId = Number(memberUserId)
 
-    const result = await this.getMembershipWithGuard(user.id, tenantId)
-    if (!result) {
-      return response.forbidden({
-        error: 'Forbidden',
-        message: 'You are not a member of this tenant',
-      })
-    }
-
-    if (!result.guard.can(ACTIONS.MEMBER_UPDATE_ROLE)) {
-      return response.forbidden({
-        error: 'RbacDenied',
-        message: 'You do not have permission to update member roles',
-        deniedActions: [ACTIONS.MEMBER_UPDATE_ROLE],
-      })
-    }
+    const actor = await requireTenantAction(
+      ctx,
+      tenantId,
+      ACTIONS.MEMBER_UPDATE_ROLE,
+      'You do not have permission to update member roles'
+    )
+    if (!actor) return
 
     const { role } = await request.validateUsing(updateMemberRoleValidator)
 
@@ -612,23 +534,14 @@ export default class TenantsController {
     const user = auth.user!
     const { id: tenantId, userId: memberUserId } = params
 
-    // Check membership and RBAC permission
-    const result = await this.getMembershipWithGuard(user.id, tenantId)
-    if (!result) {
-      return response.forbidden({
-        error: 'Forbidden',
-        message: 'You are not a member of this tenant',
-      })
-    }
-
     // Check MEMBER_REMOVE permission (owner + admin)
-    if (!result.guard.can(ACTIONS.MEMBER_REMOVE)) {
-      return response.forbidden({
-        error: 'RbacDenied',
-        message: 'You do not have permission to remove members',
-        deniedActions: [ACTIONS.MEMBER_REMOVE],
-      })
-    }
+    const actor = await requireTenantAction(
+      ctx,
+      tenantId,
+      ACTIONS.MEMBER_REMOVE,
+      'You do not have permission to remove members'
+    )
+    if (!actor) return
 
     // Use tenant context for RLS-protected operations
     const removedRole = await systemOps.withTenantContext(
@@ -689,13 +602,11 @@ export default class TenantsController {
     )
 
     // Emit plugin hook
-    hookRegistry
-      .doAction('team:member_removed', {
-        tenantId: Number(tenantId),
-        userId: Number(memberUserId),
-        role: removedRole,
-      })
-      .catch(() => {})
+    void hookRegistry.doAction('team:member_removed', {
+      tenantId: Number(tenantId),
+      userId: Number(memberUserId),
+      role: removedRole,
+    })
 
     response.json({
       message: 'Member removed successfully',
@@ -757,13 +668,11 @@ export default class TenantsController {
     )
 
     // Emit plugin hook
-    hookRegistry
-      .doAction('team:member_left', {
-        tenantId,
-        userId: user.id,
-        role: membership.role,
-      })
-      .catch(() => {})
+    void hookRegistry.doAction('team:member_left', {
+      tenantId,
+      userId: user.id,
+      role: membership.role,
+    })
 
     response.json({
       message: 'Left tenant successfully',
@@ -790,23 +699,14 @@ export default class TenantsController {
       })
     }
 
-    // Check membership and RBAC permission
-    const result = await this.getMembershipWithGuard(user.id, tenantId)
-    if (!result) {
-      return response.forbidden({
-        error: 'Forbidden',
-        message: 'You are not a member of this tenant',
-      })
-    }
-
     // Check TENANT_DELETE permission (owner only)
-    if (!result.guard.can(ACTIONS.TENANT_DELETE)) {
-      return response.forbidden({
-        error: 'RbacDenied',
-        message: 'Only the tenant owner can delete the tenant',
-        deniedActions: [ACTIONS.TENANT_DELETE],
-      })
-    }
+    const actor = await requireTenantAction(
+      ctx,
+      tenantId,
+      ACTIONS.TENANT_DELETE,
+      'Only the tenant owner can delete the tenant'
+    )
+    if (!actor) return
 
     // The rows that link to the provider go away with the tenant, so billing must stop first
     if (!(await this.cancelProviderSubscriptions(tenant, user.id))) {
@@ -834,9 +734,7 @@ export default class TenantsController {
       { tenantName: tenant.name }
     )
 
-    hookRegistry
-      .doAction('team:deleted', { tenantId: tenant.id, tenantName: tenant.name })
-      .catch(() => {})
+    void hookRegistry.doAction('team:deleted', { tenantId: tenant.id, tenantName: tenant.name })
 
     response.json({
       message: 'Tenant deleted successfully',
@@ -857,30 +755,19 @@ export default class TenantsController {
     const user = auth.user!
     const tenantId = params.id
 
-    // Check membership and RBAC permission
-    const result = await this.getMembershipWithGuard(user.id, tenantId)
-    if (!result) {
-      return response.forbidden({
-        error: 'Forbidden',
-        message: 'You are not a member of this tenant',
-      })
-    }
-
     // Check INVITATION_SEND permission (owner + admin)
-    if (!result.guard.can(ACTIONS.INVITATION_SEND)) {
-      return response.forbidden({
-        error: 'RbacDenied',
-        message: 'You do not have permission to send invitations',
-        deniedActions: [ACTIONS.INVITATION_SEND],
-      })
-    }
+    const actor = await requireTenantAction(
+      ctx,
+      tenantId,
+      ACTIONS.INVITATION_SEND,
+      'You do not have permission to send invitations'
+    )
+    if (!actor) return
 
-    const { email: submittedEmail, role = TENANT_ROLES.MEMBER } =
+    const { email: submittedEmail, role: inviteRole = TENANT_ROLES.MEMBER } =
       await request.validateUsing(sendInvitationValidator)
     const email = await canonicalizeEmail(submittedEmail)
     const accountEmails = await getEmailLookupCandidates(submittedEmail)
-
-    const inviteRole = role ?? TENANT_ROLES.MEMBER
 
     // Use tenant context with row locking to prevent race conditions
     try {
@@ -1040,27 +927,19 @@ export default class TenantsController {
    * - tenant_invitations table has RLS policies requiring tenant context
    * - Without tenant context, query would only return invitations to user's own email
    */
-  async listInvitations({ auth, params, response }: HttpContext): Promise<void> {
+  async listInvitations(ctx: HttpContext): Promise<void> {
+    const { auth, params, response } = ctx
     const user = auth.user!
     const tenantId = params.id
 
-    // Check membership and RBAC permission
-    const result = await this.getMembershipWithGuard(user.id, tenantId)
-    if (!result) {
-      return response.forbidden({
-        error: 'Forbidden',
-        message: 'You are not a member of this tenant',
-      })
-    }
-
     // Check INVITATION_LIST permission (owner + admin)
-    if (!result.guard.can(ACTIONS.INVITATION_LIST)) {
-      return response.forbidden({
-        error: 'RbacDenied',
-        message: 'You do not have permission to view invitations',
-        deniedActions: [ACTIONS.INVITATION_LIST],
-      })
-    }
+    const actor = await requireTenantAction(
+      ctx,
+      tenantId,
+      ACTIONS.INVITATION_LIST,
+      'You do not have permission to view invitations'
+    )
+    if (!actor) return
 
     // Use tenant context for RLS-protected query
     const invitations = await systemOps.withTenantContext(
@@ -1106,23 +985,14 @@ export default class TenantsController {
     const user = auth.user!
     const { id: tenantId, invitationId } = params
 
-    // Check membership and RBAC permission
-    const result = await this.getMembershipWithGuard(user.id, tenantId)
-    if (!result) {
-      return response.forbidden({
-        error: 'Forbidden',
-        message: 'You are not a member of this tenant',
-      })
-    }
-
     // Check INVITATION_CANCEL permission (owner + admin)
-    if (!result.guard.can(ACTIONS.INVITATION_CANCEL)) {
-      return response.forbidden({
-        error: 'RbacDenied',
-        message: 'You do not have permission to cancel invitations',
-        deniedActions: [ACTIONS.INVITATION_CANCEL],
-      })
-    }
+    const actor = await requireTenantAction(
+      ctx,
+      tenantId,
+      ACTIONS.INVITATION_CANCEL,
+      'You do not have permission to cancel invitations'
+    )
+    if (!actor) return
 
     // Use tenant context for RLS-protected operations
     const deleted = await systemOps.withTenantContext(
@@ -1211,7 +1081,7 @@ export default class TenantsController {
       // Update status using SECURITY DEFINER function
       await db.rawQuery('SELECT app_update_invitation_status(?, ?)', [tokenHash, 'expired'])
       return response.badRequest({
-        error: 'InvitationExpired',
+        error: 'InvalidInvitation',
         message: 'This invitation has expired',
       })
     }
@@ -1279,13 +1149,11 @@ export default class TenantsController {
     )
 
     // Emit plugin hook
-    hookRegistry
-      .doAction('team:member_added', {
-        tenantId: tenant.id,
-        userId: user.id,
-        role: invitation.role,
-      })
-      .catch(() => {})
+    void hookRegistry.doAction('team:member_added', {
+      tenantId: tenant.id,
+      userId: user.id,
+      role: invitation.role,
+    })
 
     response.json({
       data: {
