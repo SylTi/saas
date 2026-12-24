@@ -243,8 +243,8 @@ test.group('Notes demo plugin - credit pack', (group) => {
   })
 
   group.each.teardown(() => {
-    purchaseHandlerRegistry.clear()
-    refundHandlerRegistry.clear()
+    purchaseHandlerRegistry.unregister('notes')
+    refundHandlerRegistry.unregister('notes')
     pluginRegistry.unregister('notes')
   })
 
