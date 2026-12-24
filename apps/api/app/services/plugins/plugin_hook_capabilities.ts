@@ -5,7 +5,7 @@
  * of core actions from the request that triggers them.
  */
 
-import logger from '@adonisjs/core/services/logger'
+import app from '@adonisjs/core/services/app'
 import {
   ACTION_HOOKS,
   getRequiredHookCapability,
@@ -61,6 +61,8 @@ export function detachActionHandler(
       try {
         await handler(...args)
       } catch (error) {
+        // Not the logger service: it is not set yet when the 'app:boot' handlers run
+        const logger = await app.container.make('logger')
         logger.error({ err: error, pluginId, hook }, 'Plugin action handler failed')
       }
     })
