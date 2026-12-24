@@ -201,15 +201,11 @@ export async function truncateAllTables(): Promise<void> {
     'users',
   ]
 
-  // Truncate the optional tables that exist in this installation
-  for (const table of await existingTables([...extensionTables, ...pluginTables])) {
-    await adminDb.rawQuery(`TRUNCATE TABLE "${table}" RESTART IDENTITY CASCADE`)
-  }
-
-  // Truncate core tables
-  for (const table of coreTables) {
-    await adminDb.rawQuery(`TRUNCATE TABLE "${table}" RESTART IDENTITY CASCADE`)
-  }
+  // One statement empties each table once. One per table repeats the cascade of the others, which
+  // takes seconds, and two overlapping runs could deadlock on the tables they already locked
+  const tables = [...(await existingTables([...extensionTables, ...pluginTables])), ...coreTables]
+  const tableList = tables.map((table) => `"${table}"`).join(', ')
+  await adminDb.rawQuery(`TRUNCATE TABLE ${tableList} RESTART IDENTITY CASCADE`)
 
   // Re-seed base tiers after truncation
   await seedBaseTiers()
