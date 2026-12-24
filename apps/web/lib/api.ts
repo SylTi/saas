@@ -840,9 +840,6 @@ export const adminTenantsApi = {
   },
 }
 
-/** @deprecated Use adminTenantsApi instead */
-export const adminTeamsApi = adminTenantsApi
-
 /**
  * Admin API for managing discount codes
  */

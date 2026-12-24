@@ -10,7 +10,6 @@
 import {
   createContext,
   useContext,
-  useCallback,
   useLayoutEffect,
   useMemo,
   useSyncExternalStore,
@@ -113,9 +112,6 @@ interface DesignContextType {
 
   /** Whether running in safe mode */
   isSafeMode: boolean
-
-  /** Apply tokens for a specific area */
-  applyAreaTokens: (area: ShellArea) => void
 }
 
 const DesignContext = createContext<DesignContextType | undefined>(undefined)
@@ -198,18 +194,6 @@ export function DesignProvider({
     return getDefaultThemeTokens()
   }, [design, safeMode])
 
-  // Apply tokens for a specific area - now a no-op since area is derived from pathname
-  // Kept for API compatibility; if explicit area override needed, pass initialArea prop
-  // Memoized with useCallback to prevent context value from changing
-  const applyAreaTokens = useCallback(
-    // eslint-disable-next-line @typescript-eslint/no-unused-vars
-    (_area: ShellArea): void => {
-      // No-op: area is now derived synchronously from pathname
-      // For explicit area overrides, pass initialArea prop to DesignProvider
-    },
-    []
-  )
-
   // Apply CSS variables to document BEFORE paint using useLayoutEffect
   // This prevents visual flicker during client-side navigation
   useLayoutEffect(() => {
@@ -243,9 +227,8 @@ export function DesignProvider({
       isLoaded,
       isDefault: design === null || safeMode,
       isSafeMode: safeMode,
-      applyAreaTokens,
     }),
-    [design, themeTokens, isLoaded, safeMode, applyAreaTokens]
+    [design, themeTokens, isLoaded, safeMode]
   )
 
   return (
@@ -272,12 +255,4 @@ export function useDesign(): DesignContextType {
 export function useThemeTokens(): ThemeTokens {
   const { themeTokens } = useDesign()
   return themeTokens
-}
-
-/**
- * Hook to check if in safe mode.
- */
-export function useSafeMode(): boolean {
-  const { isSafeMode } = useDesign()
-  return isSafeMode
 }

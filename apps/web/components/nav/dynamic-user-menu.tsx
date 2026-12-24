@@ -15,7 +15,6 @@ import {
 import { useAuth } from '@/contexts/auth-context'
 import { useFramework } from '@/contexts/framework-context'
 import { useI18n } from '@/contexts/i18n-context'
-import { useUserMenuNav } from '@/contexts/navigation-context'
 import { THEME_COOKIE_NAME } from '@/lib/theme-config'
 import { cn } from '@saas/ui/utils'
 import type { NavSectionWithIcons } from '@/lib/nav/types'
@@ -138,7 +137,6 @@ function ThemeToggleMenuItem(): React.ReactElement {
  * Renders user menu items from provided sections.
  *
  * This component can be used outside NavigationProvider.
- * For automatic nav context integration, use DynamicUserMenuWithContext.
  */
 export function DynamicUserMenu({ sections }: DynamicUserMenuProps): React.ReactElement {
   const router = useRouter()
@@ -257,15 +255,4 @@ export function DynamicUserMenu({ sections }: DynamicUserMenuProps): React.React
       </DropdownMenuContent>
     </DropdownMenu>
   )
-}
-
-/**
- * Dynamic user menu with automatic navigation context integration.
- * MUST be used within NavigationProvider.
- *
- * This is a convenience wrapper that fetches sections from NavigationContext.
- */
-export function DynamicUserMenuWithContext(): React.ReactElement {
-  const sections = useUserMenuNav()
-  return <DynamicUserMenu sections={sections} />
 }

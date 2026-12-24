@@ -10,7 +10,7 @@ import {
   type ReactNode,
 } from 'react'
 import type { NavContext } from '@saas/plugins-core'
-import type { NavModelWithIcons, NavSectionWithIcons } from '@/lib/nav/types'
+import type { NavModelWithIcons } from '@/lib/nav/types'
 import { createMinimalNavModel, toNavModelWithIcons } from '@/lib/nav/build-nav-model'
 import { buildNavigationServerSide, type SerializableNavContext } from '@/lib/nav/actions'
 import { useAuth } from './auth-context'
@@ -214,44 +214,4 @@ export function useNavigation(): NavigationContextType {
     throw new Error('useNavigation must be used within a NavigationProvider')
   }
   return context
-}
-
-/**
- * Hook to get a specific nav section by ID.
- */
-export function useNavSection(sectionId: string): NavSectionWithIcons | undefined {
-  const { nav } = useNavigation()
-
-  return useMemo(() => {
-    // Search in all areas
-    for (const sections of [nav.main, nav.admin, nav.userMenu]) {
-      const section = sections.find((s) => s.id === sectionId)
-      if (section) return section
-    }
-    return undefined
-  }, [nav, sectionId])
-}
-
-/**
- * Hook to get main navigation sections.
- */
-export function useMainNav(): NavSectionWithIcons[] {
-  const { nav } = useNavigation()
-  return nav.main
-}
-
-/**
- * Hook to get admin navigation sections.
- */
-export function useAdminNav(): NavSectionWithIcons[] {
-  const { nav } = useNavigation()
-  return nav.admin
-}
-
-/**
- * Hook to get user menu sections.
- */
-export function useUserMenuNav(): NavSectionWithIcons[] {
-  const { nav } = useNavigation()
-  return nav.userMenu
 }
