@@ -65,21 +65,23 @@ function createCallbackContext(options?: {
     login: sinon.stub().resolves(),
     logout: sinon.stub().resolves(),
   }
+  const driver = {
+    stateMisMatch: () => false,
+    accessDenied: () => false,
+    hasError: () => false,
+    user: async () => ({ ...providerUser, ...options?.oauthUser }),
+  }
 
   return {
     ally: {
-      use: sinon.stub().returns({
-        stateMisMatch: () => false,
-        accessDenied: () => false,
-        hasError: () => false,
-        user: async () => ({ ...providerUser, ...options?.oauthUser }),
-      }),
+      use: sinon.stub().returns(driver),
     },
+    driver,
     auth: { use: () => guard },
     guard,
     params: { provider: 'google' },
     request: {
-      input: (key: string) => (key === 'state' ? 'test-state' : undefined),
+      input: (key: string): string | undefined => (key === 'state' ? 'test-state' : undefined),
       ip: () => '127.0.0.1',
       header: () => undefined,
     },
@@ -188,6 +190,15 @@ test.group('OAuthController callback', (group) => {
     return stub.resolves({ user, isNewUser })
   }
 
+  async function rejectUser(): Promise<never> {
+    throw new Error('Unreadable profile')
+  }
+
+  function denySignIn(): void {
+    stubSignedInUser(createUser(false))
+    sandbox.stub(signInPolicy, 'check').resolves({ error: 'Denied', message: 'No' })
+  }
+
   function redirectedTo(ctx: ReturnType<typeof createCallbackContext>): URL {
     return new URL(ctx.response.redirect.firstCall.args[0] as string)
   }
@@ -235,6 +246,44 @@ test.group('OAuthController callback', (group) => {
     assert.isFalse(complete.called)
     assert.equal(redirectedTo(ctx).searchParams.get('error'), 'sign_in_denied')
   })
+
+  for (const [code, name, setup] of [
+    ['invalid_provider', 'an unknown provider', (ctx) => (ctx.params.provider = 'unknown')],
+    ['session_expired', 'a state mismatch', (ctx) => (ctx.driver.stateMisMatch = () => true)],
+    ['access_denied', 'a refusal by the user', (ctx) => (ctx.driver.accessDenied = () => true)],
+    ['authentication_failed', 'a provider error', (ctx) => (ctx.driver.hasError = () => true)],
+    ['authentication_failed', 'an unreadable profile', (ctx) => (ctx.driver.user = rejectUser)],
+    ['sign_in_denied', 'a denial by the policy', denySignIn],
+  ] as Array<[string, string, (ctx: ReturnType<typeof createCallbackContext>) => unknown]>) {
+    test(`the login page gets the callbackUrl after ${name}`, async ({ assert }) => {
+      const ctx = createCallbackContext({
+        session: { oauth_callbacks: { 'test-state': '/apps/notes?id=1', 'other': '/other' } },
+      })
+      setup(ctx)
+
+      await controller.callback(ctx as never)
+
+      const url = redirectedTo(ctx)
+      assert.equal(url.pathname, '/login')
+      assert.equal(url.searchParams.get('error'), code)
+      assert.equal(url.searchParams.get('callbackUrl'), '/apps/notes?id=1')
+      assert.isFalse(complete.called)
+    })
+  }
+
+  for (const state of ['unknown-state', 'constructor', '__proto__']) {
+    test(`a failure with the state ${state} adds no callbackUrl`, async ({ assert }) => {
+      const ctx = createCallbackContext({
+        session: { oauth_callbacks: { 'test-state': '/apps/notes' } },
+      })
+      ctx.driver.stateMisMatch = () => true
+      ctx.request.input = (key: string) => (key === 'state' ? state : undefined)
+
+      await controller.callback(ctx as never)
+
+      assert.deepEqual([...redirectedTo(ctx).searchParams.keys()], ['error'])
+    })
+  }
 
   test('a denied first sign-in is rolled back and not reported as a registration', async ({
     assert,

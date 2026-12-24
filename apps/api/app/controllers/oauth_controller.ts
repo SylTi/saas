@@ -157,7 +157,7 @@ export default class OAuthController {
 
   /**
    * Retrieve callback URL using OAuth state as key (without consuming).
-   * Used to peek at the callback URL before OAuth validation completes.
+   * Used to peek at the callback URL before OAuth validation completes. redirect() validated it.
    *
    * @param state - OAuth state parameter from callback
    * @param session - HTTP session
@@ -172,7 +172,8 @@ export default class OAuthController {
     }
 
     const callbacks = (session.get(OAUTH_CALLBACKS_KEY) as Record<string, string>) || {}
-    return callbacks[state]
+    // The state is the one of the request, and may not have been checked yet
+    return Object.hasOwn(callbacks, state) ? callbacks[state] : undefined
   }
 
   /**
@@ -214,19 +215,19 @@ export default class OAuthController {
 
     // Get OAuth state from query params
     const state = request.input('state') as string | null
+    // Not consumed before oauth.user() succeeds. The login page gets it after a failure.
+    const callbackUrl = this.getCallbackUrl(state, session)
 
     if (!this.isValidProvider(provider)) {
-      return this.redirectToLoginWithError(response, 'invalid_provider')
+      return this.redirectToLoginWithError(response, 'invalid_provider', callbackUrl)
     }
 
     const oauth = ally.use(provider)
 
-    // Check for errors - don't consume callbackUrl yet so retry can preserve it
     if (oauth.stateMisMatch()) {
       // This happens when: (1) session expired, (2) user started OAuth in another tab
       // for the same provider (overwrites state cookie), or (3) potential CSRF attack.
-      // Note: callbackUrl is preserved in session for retry attempts
-      return this.redirectToLoginWithError(response, 'session_expired')
+      return this.redirectToLoginWithError(response, 'session_expired', callbackUrl)
     }
 
     const linkUserId = this.consumeLinkFlow(state, session)
@@ -235,15 +236,12 @@ export default class OAuthController {
     }
 
     if (oauth.accessDenied()) {
-      return this.redirectToLoginWithError(response, 'access_denied')
+      return this.redirectToLoginWithError(response, 'access_denied', callbackUrl)
     }
 
     if (oauth.hasError()) {
-      return this.redirectToLoginWithError(response, 'authentication_failed')
+      return this.redirectToLoginWithError(response, 'authentication_failed', callbackUrl)
     }
-
-    // Retrieve callbackUrl (but don't consume yet - wait for oauth.user() to succeed)
-    const callbackUrl = this.getCallbackUrl(state, session)
 
     try {
       const oauthUser = await oauth.user()
@@ -275,10 +273,10 @@ export default class OAuthController {
       }
       if (error instanceof SignInDeniedError) {
         this.consumeCallbackUrl(state, session)
-        return this.redirectToLoginWithError(response, 'sign_in_denied')
+        return this.redirectToLoginWithError(response, 'sign_in_denied', callbackUrl)
       }
       logger.error({ err: error }, 'OAuth callback error')
-      return this.redirectToLoginWithError(response, 'authentication_failed')
+      return this.redirectToLoginWithError(response, 'authentication_failed', callbackUrl)
     }
   }
 
@@ -695,8 +693,12 @@ export default class OAuthController {
    * Report a failed sign-in. The login page is reachable without a session, unlike
    * /auth/callback, and shows one generic message whatever the code is.
    */
-  private redirectToLoginWithError(response: HttpContext['response'], code: string): void {
-    this.redirectToFrontend(response, '/login', { error: code })
+  private redirectToLoginWithError(
+    response: HttpContext['response'],
+    code: string,
+    callbackUrl?: string
+  ): void {
+    this.redirectToFrontend(response, '/login', { error: code, callbackUrl })
   }
 
   /**

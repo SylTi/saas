@@ -22,6 +22,8 @@ import {
   type LoginFormData,
 } from "@/lib/validations";
 
+const DEFAULT_REDIRECT_PATH = "/dashboard";
+
 export default function LoginPage(): React.ReactElement {
   const { t } = useI18n("skeleton");
   const router = useRouter();
@@ -38,7 +40,7 @@ export default function LoginPage(): React.ReactElement {
   const redirectUrl = useMemo(() => {
     const callbackUrl = searchParams.get("callbackUrl");
     const returnTo = searchParams.get("returnTo");
-    return getSafeRedirectPath(callbackUrl ?? returnTo, "/dashboard");
+    return getSafeRedirectPath(callbackUrl ?? returnTo, DEFAULT_REDIRECT_PATH);
   }, [searchParams]);
 
   const {
@@ -151,7 +153,9 @@ export default function LoginPage(): React.ReactElement {
         </Button>
         <p className="text-center text-sm">
           <Link
-            href="/login"
+            href={redirectUrl === DEFAULT_REDIRECT_PATH
+              ? "/login"
+              : `/login?${new URLSearchParams({ returnTo: redirectUrl })}`}
             className="font-medium text-primary hover:text-primary/80"
           >
             {t("auth.oauth.backToLogin")}

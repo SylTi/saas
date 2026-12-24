@@ -24,6 +24,7 @@ function OAuthCallbackContent(): React.ReactElement {
 
   // Determine redirect URL - use callbackUrl if provided, otherwise default
   const redirectUrl = getSafeRedirectPath(callbackUrl, isNewUser ? '/profile' : '/dashboard')
+  const loginUrl = callbackUrl ? `/login?${new URLSearchParams({ returnTo: redirectUrl })}` : '/login'
 
   useEffect(() => {
     if (success === 'true') {
@@ -59,7 +60,7 @@ function OAuthCallbackContent(): React.ReactElement {
           <Alert variant="destructive">
             <AlertDescription>{displayError}</AlertDescription>
           </Alert>
-          <Button onClick={() => router.push('/login')}>{t('auth.oauth.backToLogin')}</Button>
+          <Button onClick={() => router.push(loginUrl)}>{t('auth.oauth.backToLogin')}</Button>
         </div>
       </div>
     )

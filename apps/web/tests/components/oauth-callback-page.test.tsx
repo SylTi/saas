@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import OAuthCallbackPage from '@/app/auth/callback/page'
 
@@ -59,5 +59,19 @@ describe('OAuth callback redirect', () => {
 
     expect(await screen.findByText('auth.oauth.refreshError')).toBeInTheDocument()
     expect(router.push).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['', '/login'],
+    ['&callbackUrl=%2Fapps%2Fnotes%3Fid%3D1', '/login?returnTo=%2Fapps%2Fnotes%3Fid%3D1'],
+    ['&callbackUrl=/%09/evil.com', '/login?returnTo=%2Fdashboard'],
+  ])('goes back to the login page with the target of "%s"', async (target, loginUrl) => {
+    navigation.query = new URLSearchParams(`success=true${target}`)
+    refreshUser.mockResolvedValue(null)
+
+    render(<OAuthCallbackPage />)
+    fireEvent.click(await screen.findByRole('button', { name: 'auth.oauth.backToLogin' }))
+
+    expect(router.push).toHaveBeenCalledExactlyOnceWith(loginUrl)
   })
 })

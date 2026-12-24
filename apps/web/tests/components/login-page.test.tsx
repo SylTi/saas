@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import LoginPage from '@/app/(auth)/login/page'
 import { ApiError } from '@/lib/api'
+import { oauthApi } from '@/lib/auth'
 
 const { auth, router, query, apiPost } = vi.hoisted(() => ({
   apiPost: vi.fn(),
@@ -141,6 +142,32 @@ describe('login page', () => {
 
     expect(screen.getByText('auth.oauth.refreshError')).toBeInTheDocument()
     expect(screen.queryByText(/injected/)).not.toBeInTheDocument()
+  })
+
+  it('starts the next provider sign-in with the target of the failed one', () => {
+    query.set('error', 'access_denied')
+    query.set('callbackUrl', '/apps/notes')
+
+    render(<LoginPage />)
+    fireEvent.click(screen.getByRole('button', { name: 'GitHub' }))
+
+    expect(oauthApi.getRedirectUrl).toHaveBeenCalledWith('github', '/apps/notes')
+  })
+
+  it.each([
+    [null, '/login'],
+    ['/apps/notes', '/login?returnTo=%2Fapps%2Fnotes'],
+    ['/\t/evil.com', '/login'],
+  ])('leaves the second factor step with the target %j', (callbackUrl, loginUrl) => {
+    query.set('mfaRequired', 'true')
+    if (callbackUrl) query.set('callbackUrl', callbackUrl)
+
+    render(<LoginPage />)
+
+    expect(screen.getByRole('link', { name: 'auth.oauth.backToLogin' })).toHaveAttribute(
+      'href',
+      loginUrl
+    )
   })
 
   it('completes a provider sign-in with the second factor only', async () => {

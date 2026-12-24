@@ -385,7 +385,7 @@ GET /api/v1/auth/oauth/:provider/callback
 
 ### OAuth Callback Errors
 
-`GET /auth/oauth/:provider/callback` answers with a redirect, except for a `503` when an installed sign-in policy cannot be checked. A failed sign-in goes to `/login?error=<code>` on the frontend: `invalid_provider`, `session_expired`, `access_denied`, `sign_in_denied` or `authentication_failed`. After `sign_in_denied` nothing is kept: no new account, no provider link and no session. A link started by a user who is no longer signed in also ends with `session_expired`.
+`GET /auth/oauth/:provider/callback` answers with a redirect, except for a `503` when an installed sign-in policy cannot be checked. A failed sign-in goes to `/login?error=<code>` on the frontend: `invalid_provider`, `session_expired`, `access_denied`, `sign_in_denied` or `authentication_failed`. When the sign-in was started with a `callbackUrl`, it is added to that address, so that the next attempt returns to the same page. After `sign_in_denied` nothing is kept: no new account, no provider link and no session. A link started by a user who is no longer signed in also ends with `session_expired`.
 
 ### List Linked OAuth Accounts
 
