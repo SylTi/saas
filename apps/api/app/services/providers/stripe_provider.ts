@@ -48,6 +48,16 @@ function subscriptionPeriodEnd(subscription: Stripe.Subscription): DateTime | nu
 }
 
 /**
+ * Whether the subscription ends with the current period. The customer portal only sets cancel_at
+ * for subscriptions in flexible billing mode. After a later date, it still renews first.
+ */
+function endsWithPeriod(subscription: Stripe.Subscription): boolean {
+  const { cancel_at: cancelAt, cancel_at_period_end: cancelAtPeriodEnd, items } = subscription
+  const periodEnd = items.data[0]?.current_period_end
+  return Boolean(cancelAtPeriodEnd || (cancelAt && periodEnd && cancelAt <= periodEnd))
+}
+
+/**
  * Subscription of an invoice. Since API version 2025-03-31.basil it is on the invoice parent.
  */
 function invoiceSubscriptionId(invoice: Stripe.Invoice): string | null {
@@ -314,7 +324,7 @@ export default class StripeProvider implements PaymentProvider {
    */
   async isSubscriptionCancelled(providerSubscriptionId: string): Promise<boolean> {
     const subscription = await this.stripe.subscriptions.retrieve(providerSubscriptionId)
-    return subscription.status === 'canceled' || subscription.cancel_at_period_end
+    return subscription.status === 'canceled' || endsWithPeriod(subscription)
   }
 
   /**
@@ -374,6 +384,7 @@ export default class StripeProvider implements PaymentProvider {
         providerSubscriptionId: stripeSubscription.id,
         status: mapProviderStatus(this.name, stripeSubscription.status),
         expiresAt: subscriptionPeriodEnd(stripeSubscription),
+        cancelAtPeriodEnd: endsWithPeriod(stripeSubscription),
         discount: readDiscountRedemption(session.metadata, session.id),
         cancelAtProvider: (id) => this.cancelSubscription(id),
       },
@@ -456,6 +467,7 @@ export default class StripeProvider implements PaymentProvider {
       {
         status,
         expiresAt: subscriptionPeriodEnd(stripeSubscription),
+        cancelAtPeriodEnd: endsWithPeriod(stripeSubscription),
         tierId: price?.product.tierId,
       },
       event,

@@ -10,7 +10,7 @@ export type ResolvedTenantSubscription = {
 
 /**
  * Effective tier of a tenant: its active unexpired subscription tier, else the
- * free tier.
+ * default tier.
  * Sets the RLS context of the tenant, so it works outside the tenant's own request.
  *
  * @param userId - Member the tier is read for; the system identity when omitted
@@ -26,7 +26,7 @@ export async function resolveTenantSubscription(
       if (activeSubscription?.tier && !activeSubscription.isExpired()) {
         return { tier: activeSubscription.tier, subscription: activeSubscription }
       }
-      return { tier: await SubscriptionTier.getFreeTier(trx), subscription: null }
+      return { tier: await SubscriptionTier.getDefaultTier(trx), subscription: null }
     },
     userId
   )

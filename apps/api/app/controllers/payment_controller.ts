@@ -214,6 +214,8 @@ export default class PaymentController {
         status: subscription.status,
         startsAt: subscription.startsAt.toISO(),
         expiresAt: subscription.expiresAt?.toISO() ?? null,
+        willRenew: subscription.willRenew(),
+        willPause: subscription.willPause(),
         providerName: subscription.providerName,
         providerSubscriptionId: subscription.providerSubscriptionId,
         createdAt: subscription.createdAt.toISO(),

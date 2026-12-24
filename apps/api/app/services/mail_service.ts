@@ -325,7 +325,7 @@ If you don't want to join this workspace, you can safely ignore this email.
   <div style="background: #f9f9f9; padding: 30px; border-radius: 0 0 10px 10px; border: 1px solid #eee; border-top: none;">
     <p>Hi ${safeName},</p>
     <p>Your <strong>${safeTier}</strong> subscription for <strong>${safeWorkspaceLabel}</strong> has expired.</p>
-    <p>Your workspace has moved to the default plan. Select <strong>${safeWorkspaceLabel}</strong> in the workspace switcher before choosing a plan.</p>
+    <p>Your workspace no longer has a paid plan. Select <strong>${safeWorkspaceLabel}</strong> in the workspace switcher before choosing a plan.</p>
     <div style="text-align: center; margin: 30px 0;">
       <a href="${renewUrl}" style="background: #fcb69f; color: #333; padding: 14px 28px; text-decoration: none; border-radius: 6px; font-weight: 600; display: inline-block;">Open billing</a>
     </div>
@@ -340,7 +340,7 @@ Hi ${userName || 'there'},
 
 Your ${expiredTier} subscription for "${workspaceLabel}" has expired.
 
-Your workspace has moved to the default plan. Select ${workspaceLabel} in the workspace switcher before choosing a plan.
+Your workspace no longer has a paid plan. Select ${workspaceLabel} in the workspace switcher before choosing a plan.
 
 Open billing:
 ${renewUrl}

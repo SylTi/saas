@@ -323,6 +323,7 @@ export default class PolarProvider implements PaymentProvider {
         case 'subscription.updated':
         case 'subscription.active':
         case 'subscription.canceled':
+        case 'subscription.uncanceled':
           await this.handleSubscriptionUpdated(data, claim, trx)
           break
 
@@ -357,6 +358,7 @@ export default class PolarProvider implements PaymentProvider {
       case 'subscription.updated':
       case 'subscription.active':
       case 'subscription.canceled':
+      case 'subscription.uncanceled':
       case 'subscription.revoked':
         return data.id as string
       case 'checkout.updated':
@@ -450,6 +452,7 @@ export default class PolarProvider implements PaymentProvider {
         providerSubscriptionId: subscriptionId,
         status: mapProviderStatus(this.name, polarSubscription.status),
         expiresAt: currentPeriodEnd ? DateTime.fromJSDate(currentPeriodEnd) : null,
+        cancelAtPeriodEnd: polarSubscription.cancelAtPeriodEnd,
         discount: readDiscountRedemption(metadata, data.id as string),
         cancelAtProvider: (id) => this.cancelSubscription(id),
       },
@@ -476,8 +479,8 @@ export default class PolarProvider implements PaymentProvider {
   }
 
   /**
-   * Handle subscription.updated / subscription.active / subscription.canceled event. A canceled
-   * subscription keeps its status until it ends; subscription.revoked reports the end.
+   * Handle subscription.updated / active / canceled / uncanceled event. A canceled subscription
+   * keeps its status until it ends; subscription.revoked reports the end.
    */
   private async handleSubscriptionUpdated(
     data: Record<string, unknown>,
@@ -508,6 +511,7 @@ export default class PolarProvider implements PaymentProvider {
       {
         status,
         expiresAt: parseProviderDate(data.ends_at) ?? parseProviderDate(data.current_period_end),
+        cancelAtPeriodEnd: data.cancel_at_period_end === true,
         tierId: price?.product.tierId,
       },
       event,

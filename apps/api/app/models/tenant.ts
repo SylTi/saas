@@ -107,7 +107,7 @@ export default class Tenant extends BaseModel {
   }
 
   /**
-   * Get the tier of the active, unexpired subscription of this tenant, else the free tier
+   * Get the tier of the active, unexpired subscription of this tenant, else the default tier
    *
    * @param trx - Optional transaction client with RLS context set
    */
@@ -116,7 +116,7 @@ export default class Tenant extends BaseModel {
     if (subscription?.tier && !subscription.isExpired()) {
       return subscription.tier
     }
-    return SubscriptionTier.getFreeTier(trx)
+    return SubscriptionTier.getDefaultTier(trx)
   }
 
   /**

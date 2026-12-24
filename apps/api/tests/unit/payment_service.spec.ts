@@ -13,6 +13,8 @@ import type { PaymentProvider } from '#services/types/payment_provider'
 import { DateTime } from 'luxon'
 
 const SUBSCRIPTION = {
+  id: 4,
+  tenantId: 7,
   providerName: 'stripe',
   providerSubscriptionId: 'sub_1',
 } as unknown as Subscription
@@ -25,7 +27,19 @@ function createService(isSubscriptionCancelled: sinon.SinonStub): PaymentService
   } as unknown as PaymentProvider)
 }
 
-test.group('PaymentService - cancelSubscription', () => {
+test.group('PaymentService - cancelSubscription', (group) => {
+  let update: sinon.SinonStub
+
+  group.each.setup(() => {
+    const context = sinon.stub(systemOps, 'withTenantContext')
+    context.callsFake((async (_tenantId: number, callback: (trx: never) => Promise<unknown>) =>
+      callback({} as never)) as typeof systemOps.withTenantContext)
+    update = sinon.stub().resolves()
+    const query = { where: sinon.stub().returnsThis(), update }
+    sinon.stub(Subscription, 'query').returns(query as never)
+  })
+  group.each.teardown(() => sinon.restore())
+
   test('succeeds when the subscription is already cancelled at the provider', async ({
     assert,
   }) => {
@@ -34,6 +48,8 @@ test.group('PaymentService - cancelSubscription', () => {
     await createService(lookup).cancelSubscription(SUBSCRIPTION)
 
     assert.isTrue(lookup.calledOnceWithExactly('sub_1'))
+    // Shown at once, before the webhook of the provider arrives
+    assert.deepEqual(update.args, [[{ cancelAtPeriodEnd: true, pauseAtPeriodEnd: false }]])
   })
 
   test('reports the provider error when the subscription is still running', async ({ assert }) => {
@@ -46,6 +62,7 @@ test.group('PaymentService - cancelSubscription', () => {
         'provider refused'
       )
     }
+    assert.isFalse(update.called)
   })
 })
 

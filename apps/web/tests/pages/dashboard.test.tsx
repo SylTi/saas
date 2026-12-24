@@ -93,6 +93,16 @@ describe('dashboard page', () => {
     await waitFor(() => expect(router.push).toHaveBeenCalledWith('/login'))
   })
 
+  it('names "No plan" and locks every plan when there is no free tier', async () => {
+    const none = { id: 0, slug: 'free', name: 'No plan', level: 0, features: null }
+    auth.user = { ...account(), effectiveSubscriptionTier: none }
+    getTiers.mockResolvedValue([tiers[1]])
+    render(<DashboardPage />)
+    expect(await screen.findAllByText('No plan')).toHaveLength(2)
+    expect(screen.getByText('dashboard.upgradeToUnlock(Pro)')).toBeInTheDocument()
+    expect(screen.queryByText('dashboard.haveAccessToTier(Pro)')).not.toBeInTheDocument()
+  })
+
   it('sums up the account', async () => {
     render(<DashboardPage />)
     for (const text of ['dashboard.days(3)', 'dashboard.memberSinceSignup', '4', 'dashboard.successfulSignIns', 'dashboard.basic', 'dashboard.twoFactorDisabled']) {

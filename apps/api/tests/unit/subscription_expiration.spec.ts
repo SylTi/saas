@@ -30,19 +30,11 @@ test.group('Subscription expiration notification', (group) => {
 
     const defaultTier = new SubscriptionTier()
     defaultTier.id = 1
-    const tierQuery = {
-      where: sinon.stub().returnsThis(),
-      orderBy: sinon.stub().returnsThis(),
-      first: sinon.stub().resolves(defaultTier),
-      firstOrFail: sinon.stub().resolves(defaultTier),
-    }
-    sinon
-      .stub(SubscriptionTier, 'query')
-      .returns(tierQuery as unknown as ReturnType<typeof SubscriptionTier.query>)
+    sinon.stub(SubscriptionTier, 'getFreeTierOrNull').resolves(defaultTier)
     const selected = Promise.resolve([])
     const query = {
       where: sinon.stub().returnsThis(),
-      whereNot: sinon.stub().returnsThis(),
+      whereHas: sinon.stub().returnsThis(),
       whereNotNull: sinon.stub().returnsThis(),
       orderBy: sinon.stub().returnsThis(),
       forUpdate: sinon.stub().returnsThis(),
@@ -69,10 +61,7 @@ test.group('Subscription expiration notification', (group) => {
       .callsFake((async (callback: (client: TransactionClientContract) => Promise<void>) =>
         callback(trx)) as typeof db.transaction)
     const defaultTier = Object.assign(new SubscriptionTier(), { id: 1 })
-    sinon.stub(SubscriptionTier, 'query').returns({
-      where: sinon.stub().returnsThis(),
-      firstOrFail: sinon.stub().resolves(defaultTier),
-    } as unknown as ReturnType<typeof SubscriptionTier.query>)
+    sinon.stub(SubscriptionTier, 'getFreeTierOrNull').resolves(defaultTier)
 
     const createRow = (
       id: number,
@@ -103,7 +92,7 @@ test.group('Subscription expiration notification', (group) => {
     const selected = Promise.resolve([local, renewing, overdue])
     sinon.stub(Subscription, 'query').returns({
       where: sinon.stub().returnsThis(),
-      whereNot: sinon.stub().returnsThis(),
+      whereHas: sinon.stub().returnsThis(),
       whereNotNull: sinon.stub().returnsThis(),
       orderBy: sinon.stub().returnsThis(),
       forUpdate: sinon.stub().returnsThis(),
@@ -162,7 +151,7 @@ test.group('Subscription expiration notification', (group) => {
     )
   })
 
-  test('names the default plan and explains how to select the workspace', async ({ assert }) => {
+  test('says the paid plan ended and how to select the workspace', async ({ assert }) => {
     const send = sinon.stub(MailService.prototype, 'send').resolves({ success: true })
     sinon.stub(console, 'warn')
 
@@ -174,8 +163,8 @@ test.group('Subscription expiration notification', (group) => {
     )
 
     const [{ html, text }] = send.firstCall.args
-    assert.include(html, 'default plan')
-    assert.include(text, 'default plan')
+    assert.include(html, 'no longer has a paid plan')
+    assert.include(text, 'no longer has a paid plan')
     assert.include(html, 'Professional')
     assert.include(text, 'Professional')
     assert.include(

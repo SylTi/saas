@@ -41,6 +41,7 @@ type SubscriptionRow = {
   tier_id: number
   status: string
   expires_at: Date | null
+  cancel_at_period_end: boolean
   provider_subscription_id: string | null
 }
 
@@ -97,7 +98,7 @@ async function createBuyer(provider: string): Promise<{
 }> {
   const { tenant } = await createTenant()
   await adminDb().from('subscriptions').where('tenant_id', tenant.id).delete()
-  const freeTier = await SubscriptionTier.getFreeTier()
+  const freeTier = await SubscriptionTier.findBySlugOrFail('free')
   await Subscription.createForTenant(tenant.id, freeTier.id)
   const { priceId, tierId } = await createSubscriptionPrice(provider, 'tier1')
   const input = {
@@ -157,6 +158,7 @@ for (const [name, createDriver] of Object.entries(DRIVERS)) {
       assert.equal(active[0].provider_subscription_id, input.subscriptionId)
       assert.equal(active[0].tier_id, tierId)
       assert.equal(active[0].expires_at?.getTime(), PERIOD_END.toMillis())
+      assert.isFalse(active[0].cancel_at_period_end)
       const customers = await adminDb().from('payment_customers').where('tenant_id', tenantId)
       assert.deepEqual(
         customers.map((row) => row.provider),
@@ -267,12 +269,26 @@ for (const [name, createDriver] of Object.entries(DRIVERS)) {
       const [scheduled] = await activeRows(tenantId)
       assert.equal(scheduled.provider_subscription_id, input.subscriptionId)
       assert.equal(scheduled.expires_at?.getTime(), PERIOD_END.toMillis())
+      assert.isTrue(scheduled.cancel_at_period_end)
       assert.isEmpty(await calledHooks('billing:subscription_cancelled'))
 
       await driver.deliver(driver.ended({ ...input, at: PERIOD_END }))
 
       assert.deepEqual(await activeTiers(tenantId), [freeTierId])
       assert.lengthOf(await calledHooks('billing:subscription_cancelled'), 1)
+    })
+
+    test('a revoked cancellation lets the subscription renew again', async ({ assert }) => {
+      const { input } = await createBuyer(name)
+      await driver.deliver(driver.started(input))
+      const cancelled = driver.cancellationScheduled({ ...input, at: START.plus({ days: 1 }) })
+      await driver.deliver(driver.cancellationRevoked({ ...input, at: START.plus({ days: 2 }) }))
+      // Delivered late: the customer has already changed their mind
+      await driver.deliver(cancelled)
+
+      const row = await providerRow(input.subscriptionId)
+      assert.equal(row.status, 'active')
+      assert.isFalse(row.cancel_at_period_end)
     })
 
     test('events of a replaced subscription do not touch the new one', async ({ assert }) => {

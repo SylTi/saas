@@ -67,6 +67,8 @@ export interface ProviderDriver {
   updated(input: SubscriptionEventInput): string
   /** The customer cancelled: the subscription ends at periodEnd */
   cancellationScheduled(input: SubscriptionEventInput): string
+  /** The customer changed their mind before periodEnd */
+  cancellationRevoked(input: SubscriptionEventInput): string
   ended(input: SubscriptionEventInput): string
   deliver(payload: string): Promise<WebhookResult>
   /** Provider statuses and the access each of them must give */
@@ -91,11 +93,13 @@ function hmac(secret: string | Buffer, content: string, encoding: 'hex' | 'base6
 
 // --- Stripe -------------------------------------------------------------------------------
 
-function stripeSubscription(input: SubscriptionEventInput): Record<string, unknown> {
+export function stripeSubscription(input: SubscriptionEventInput): Record<string, unknown> {
   return {
     id: input.subscriptionId,
     object: 'subscription',
     status: input.status,
+    cancel_at: null,
+    cancel_at_period_end: false,
     items: {
       data: [
         {
@@ -143,8 +147,11 @@ function stripeDriver(): ProviderDriver {
     cancellationScheduled: (input) =>
       stripeEvent('customer.subscription.updated', input.at, {
         ...stripeSubscription(input),
+        cancel_at: input.periodEnd.toUnixInteger(),
         cancel_at_period_end: true,
       }),
+    cancellationRevoked: (input) =>
+      stripeEvent('customer.subscription.updated', input.at, stripeSubscription(input)),
     ended: (input) =>
       stripeEvent('customer.subscription.deleted', input.at, stripeSubscription(input)),
     async deliver(payload) {
@@ -193,13 +200,22 @@ export function paddleEvent(type: string, at: DateTime, data: Record<string, unk
   })
 }
 
-function paddleSubscriptionEvent(type: string, input: SubscriptionEventInput): string {
+export function paddleSubscriptionEvent(
+  type: string,
+  input: SubscriptionEventInput,
+  scheduledAction: 'cancel' | 'pause' | null = null
+): string {
   const ended = input.status === 'canceled'
   return paddleEvent(type, input.at, {
     id: input.subscriptionId,
     status: input.status,
     customer_id: `ctm_${input.tenantId}`,
     billing_cycle: { interval: 'month', frequency: 1 },
+    scheduled_change: scheduledAction && {
+      action: scheduledAction,
+      effective_at: input.periodEnd.toISO(),
+      resume_at: null,
+    },
     current_billing_period: ended
       ? null
       : {
@@ -245,7 +261,9 @@ function paddleDriver(): ProviderDriver {
     name: 'paddle',
     started: (input) => paddleTransactionCompleted(input),
     updated: (input) => paddleSubscriptionEvent('subscription.updated', input),
-    cancellationScheduled: (input) => paddleSubscriptionEvent('subscription.updated', input),
+    cancellationScheduled: (input) =>
+      paddleSubscriptionEvent('subscription.updated', input, 'cancel'),
+    cancellationRevoked: (input) => paddleSubscriptionEvent('subscription.updated', input),
     ended: (input) =>
       paddleSubscriptionEvent('subscription.canceled', { ...input, status: 'canceled' }),
     deliver: (payload) => deliverPaddle(payload),
@@ -286,6 +304,7 @@ function lemonSqueezySubscriptionEvent(
       customer_id: input.customerId ?? input.tenantId,
       variant_id: Number(input.priceId),
       status: input.status,
+      cancelled: endsAt !== null,
       renews_at: input.periodEnd.toISO(),
       ends_at: endsAt?.toISO() ?? null,
       updated_at: input.at.toISO(),
@@ -305,6 +324,7 @@ function lemonSqueezyDriver(): ProviderDriver {
         { ...input, status: 'cancelled' },
         input.periodEnd
       ),
+    cancellationRevoked: (input) => lemonSqueezySubscriptionEvent('subscription_resumed', input),
     ended: (input) =>
       lemonSqueezySubscriptionEvent(
         'subscription_expired',
@@ -381,6 +401,7 @@ function polarDriver(): ProviderDriver {
         currency: 'usd',
         recurringInterval: 'month',
         currentPeriodEnd: input.periodEnd.toJSDate(),
+        cancelAtPeriodEnd: false,
         prices: [{ id: input.priceId }],
       })
       return polarEvent('checkout.updated', input.at, polarCheckout(input, 'succeeded'))
@@ -388,6 +409,7 @@ function polarDriver(): ProviderDriver {
     updated: (input) => polarSubscriptionEvent('subscription.updated', input),
     cancellationScheduled: (input) =>
       polarSubscriptionEvent('subscription.canceled', input, input.periodEnd),
+    cancellationRevoked: (input) => polarSubscriptionEvent('subscription.uncanceled', input),
     ended: (input) =>
       polarSubscriptionEvent('subscription.revoked', { ...input, status: 'canceled' }),
     async deliver(payload) {

@@ -264,7 +264,12 @@ export default class PaymentService {
       }
     }
 
-    // The webhook will handle updating the local subscription status
+    // The webhook reports the end; until it arrives, the subscription must not look renewable
+    await systemOps.withTenantContext(subscription.tenantId, async (trx) => {
+      await Subscription.query({ client: trx })
+        .where('id', subscription.id)
+        .update({ cancelAtPeriodEnd: true, pauseAtPeriodEnd: false })
+    })
   }
 
   private async isAlreadyCancelled(providerSubscriptionId: string): Promise<boolean> {

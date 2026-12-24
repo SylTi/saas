@@ -13,7 +13,7 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from '@saas/ui/alert-dialog'
-import type { BillingSubscriptionDTO } from '@saas/shared'
+import type { BillingSubscriptionDTO, SubscriptionDTO } from '@saas/shared'
 import { useI18n } from '@/contexts/i18n-context'
 import { formatDate } from '@/lib/format'
 import { cn } from '@saas/ui/utils'
@@ -26,6 +26,11 @@ interface SubscriptionStatusProps {
   pending: SubscriptionAction | null
   error: string | null
   onAction: (action: SubscriptionAction) => void
+}
+
+function endDateLabel({ willRenew, willPause }: SubscriptionDTO): string {
+  if (willRenew) return 'billing.renewsOn'
+  return willPause ? 'billing.pausesOn' : 'billing.accessUntil'
 }
 
 export function SubscriptionStatus({
@@ -82,7 +87,7 @@ export function SubscriptionStatus({
             {sub?.expiresAt && (
               <div className="text-sm">
                 <span className="text-muted-foreground">
-                  {sub.status === 'cancelled' ? t('billing.accessUntil') : t('billing.renewsOn')}
+                  {t(endDateLabel(sub))}
                 </span>
                 {formatDate(sub.expiresAt, locale)}
               </div>
@@ -127,7 +132,7 @@ export function SubscriptionStatus({
           </Button>
         )}
 
-        {sub?.providerSubscriptionId && sub.status === 'active' && canManage && (
+        {(sub?.willRenew || sub?.willPause) && canManage && (
           <AlertDialog>
             <AlertDialogTrigger asChild>
               <Button variant="destructive" disabled={pending !== null}>

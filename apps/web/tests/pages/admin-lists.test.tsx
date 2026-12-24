@@ -50,6 +50,7 @@ function adminTenant(id: number): Record<string, unknown> {
     type: 'team',
     memberCount: 1,
     subscriptionTier: 'free',
+    subscriptionTierName: 'Free',
     subscriptionExpiresAt: null,
     balance: 1000,
     balanceCurrency: 'jpy',
@@ -70,8 +71,8 @@ beforeEach(() => {
   api.get.mockReset()
   api.post.mockReset().mockResolvedValue({})
   listTiers.mockReset().mockResolvedValue([
-    { id: 1, slug: 'free', name: 'Free', level: 0 },
-    { id: 2, slug: 'pro', name: 'Pro', level: 1 },
+    { id: 1, slug: 'free', name: 'Free', level: 0, isActive: true },
+    { id: 2, slug: 'pro', name: 'Pro', level: 1, isActive: true },
   ])
 })
 
@@ -124,6 +125,61 @@ describe('admin tenants', () => {
       expect(tenants.updateTier).toHaveBeenCalledWith(1, { subscriptionTier: 'pro' })
     )
     await waitFor(() => expect(tenants.listPage).toHaveBeenCalledTimes(2))
+  })
+})
+
+describe('admin tenants without a free tier', () => {
+  it('tells a tenant without a plan from one that keeps the deactivated free tier', async () => {
+    tenants.listPage.mockResolvedValue({
+      data: [{ ...adminTenant(1), subscriptionTierName: 'No plan' }, adminTenant(2)],
+      meta: meta(1),
+    })
+    render(<AdminTenantsPage />)
+    expect(await screen.findByRole('combobox', { name: 'adminTenants.tierOf(Tenant 1)' })).toHaveTextContent('No plan')
+    expect(screen.getByRole('combobox', { name: 'adminTenants.tierOf(Tenant 2)' })).toHaveTextContent('Free')
+  })
+
+  it('offers "No plan" instead of inactive tiers, also to a tenant that keeps the free one', async () => {
+    listTiers.mockResolvedValue([
+      { id: 1, slug: 'free', name: 'Free', level: 0, isActive: false },
+      { id: 2, slug: 'pro', name: 'Pro', level: 1, isActive: true },
+      { id: 3, slug: 'old', name: 'Old', level: 2, isActive: false },
+    ])
+    render(<AdminTenantsPage />)
+    const select = await screen.findByRole('combobox', { name: 'adminTenants.tierOf(Tenant 1)' })
+    expect(select).toHaveTextContent('Free')
+
+    fireEvent.keyDown(select, { key: 'Enter' })
+    const options = await screen.findAllByRole('option')
+    expect(options.map((option) => option.textContent)).toEqual(['adminTenants.noPlan', 'Pro'])
+    fireEvent.keyDown(options[0], { key: 'Enter' })
+    fireEvent.click(await screen.findByRole('button', { name: 'adminTenants.tierConfirmAction' }))
+    await waitFor(() =>
+      expect(tenants.updateTier).toHaveBeenCalledWith(1, { subscriptionTier: 'free' })
+    )
+  })
+
+  it('names a tenant without a subscription, and can take a plan away', async () => {
+    listTiers.mockResolvedValue([{ id: 2, slug: 'pro', name: 'Pro', level: 1, isActive: true }])
+    tenants.listPage.mockResolvedValue({
+      data: [
+        { ...adminTenant(1), subscriptionTierName: 'No plan' },
+        { ...adminTenant(2), subscriptionTier: 'pro', subscriptionTierName: 'Pro' },
+      ],
+      meta: meta(1),
+    })
+    render(<AdminTenantsPage />)
+    const select = (id: number): HTMLElement =>
+      screen.getByRole('combobox', { name: `adminTenants.tierOf(Tenant ${id})` })
+    expect(await screen.findByText('Tenant 1')).toBeInTheDocument()
+    expect(select(1)).toHaveTextContent('No plan')
+
+    fireEvent.keyDown(select(2), { key: 'Enter' })
+    fireEvent.keyDown(await screen.findByRole('option', { name: 'adminTenants.noPlan' }), { key: 'Enter' })
+    fireEvent.click(await screen.findByRole('button', { name: 'adminTenants.tierConfirmAction' }))
+    await waitFor(() =>
+      expect(tenants.updateTier).toHaveBeenCalledWith(2, { subscriptionTier: 'free' })
+    )
   })
 })
 

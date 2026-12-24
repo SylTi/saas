@@ -9,7 +9,7 @@ import { isForeignKeyViolation } from '#utils/database_errors'
 import { createTierValidator, updateTierValidator } from '#validators/admin'
 
 /**
- * Describe the rows that reference a tier, such as "2 subscriptions and 1 product".
+ * Describe the rows that reference a tier: "2 subscriptions (past ones included) and 1 product".
  * Past subscriptions count: they are the billing history of their tenant.
  */
 async function describeTierUsage(
@@ -22,12 +22,24 @@ async function describeTierUsage(
   const products = await Product.query({ client: trx }).where('tierId', tierId).count('* as total')
 
   const usage = [
-    { name: 'subscription', total: Number(subscriptions[0].$extras.total) },
-    { name: 'product', total: Number(products[0].$extras.total) },
+    {
+      name: 'subscription',
+      total: Number(subscriptions[0].$extras.total),
+      note: ' (past ones included)',
+    },
+    { name: 'product', total: Number(products[0].$extras.total), note: '' },
   ]
     .filter(({ total }) => total > 0)
-    .map(({ name, total }) => `${total} ${name}${total === 1 ? '' : 's'}`)
+    .map(({ name, total, note }) => `${total} ${name}${total === 1 ? '' : 's'}${note}`)
   return usage.join(' and ') || null
+}
+
+/** Why a tier is kept, and what to do instead */
+function tierInUse(usage: string, isActive: boolean): string {
+  const advice = isActive
+    ? 'Deactivate it instead, so that nobody can choose it.'
+    : 'It is already inactive, so nobody can choose it.'
+  return `This tier cannot be deleted, because it is used by ${usage}. ${advice}`
 }
 
 /**
@@ -38,19 +50,21 @@ async function describeTierUsage(
 async function deleteUnusedTier(id: number): Promise<string | null> {
   try {
     return await systemOps.withSystemContext(async (trx) => {
-      const tier = await SubscriptionTier.findOrFail(id, { client: trx })
-      // No row references it for these tenants, so the counts below do not show them
-      if (tier.isFreeTier()) {
-        return 'The free tier cannot be deleted: tenants without a subscription use it'
-      }
+      const tier = await SubscriptionTier.findForUpdateOrFail(id, trx)
       const usage = await describeTierUsage(tier.id, trx)
-      if (usage) return `This tier is still used by ${usage}`
+      if (usage) return tierInUse(usage, tier.isActive)
+      // No row references it for these tenants, so the counts above do not show them
+      if (tier.isFreeTier() && tier.isActive) {
+        return 'Deactivate the free tier before you delete it: tenants without a subscription use it.'
+      }
       await tier.delete()
       return null
     })
   } catch (error) {
     // Referenced by a row that was added after the check
-    if (isForeignKeyViolation(error)) return 'This tier is still used by other records'
+    if (isForeignKeyViolation(error)) {
+      return 'This tier cannot be deleted, because it was used in the meantime. Deactivate it instead.'
+    }
     throw error
   }
 }
@@ -107,19 +121,12 @@ export default class AdminTiersController {
    * Update a subscription tier
    */
   async update({ params, request, response }: HttpContext): Promise<void> {
-    const tier = await SubscriptionTier.findOrFail(params.id)
     const data = await request.validateUsing(updateTierValidator)
 
-    if (data.name !== undefined) tier.name = data.name
-    if (data.level !== undefined) tier.level = data.level
-    if (data.maxTeamMembers !== undefined) tier.maxTeamMembers = data.maxTeamMembers
-    if (data.priceMonthly !== undefined) tier.priceMonthly = data.priceMonthly
-    if (data.yearlyDiscountPercent !== undefined)
-      tier.yearlyDiscountPercent = data.yearlyDiscountPercent
-    if (data.features !== undefined) tier.features = data.features
-    if (data.isActive !== undefined) tier.isActive = data.isActive
-
-    await tier.save()
+    const tier = await systemOps.withSystemContext(async (trx) => {
+      const lockedTier = await SubscriptionTier.findForUpdateOrFail(params.id, trx)
+      return lockedTier.merge(data).save()
+    })
 
     response.json({
       data: serializeTier(tier),

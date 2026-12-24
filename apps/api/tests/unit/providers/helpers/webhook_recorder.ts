@@ -86,6 +86,7 @@ export function recordWebhooks(
     const query = {
       where: () => query,
       forUpdate: () => query,
+      preload: () => query,
       first: async () => {
         steps.push('find subscription')
         return row

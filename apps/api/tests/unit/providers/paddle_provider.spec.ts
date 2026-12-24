@@ -247,6 +247,28 @@ test.group('Paddle Provider - API calls', (group) => {
     assert.deepEqual(cancel.firstCall.args, ['sub_1', { effectiveFrom: 'next_billing_period' }])
   })
 
+  test('replaces a scheduled pause, which blocks the cancellation', async ({ assert }) => {
+    const client = new Paddle('pdl_test_key')
+    const locked = new Error('subscription_locked_pending_changes')
+    const cancel = sinon.stub(client.subscriptions, 'cancel').resolves()
+    cancel.onFirstCall().rejects(locked)
+    const get = sinon.stub(client.subscriptions, 'get')
+    get.resolves({ status: 'active', scheduledChange: { action: 'pause' } } as never)
+    const update = sinon.stub(client.subscriptions, 'update').resolves()
+
+    await createProvider(client).cancelSubscription('sub_1')
+
+    assert.deepEqual(update.args, [['sub_1', { scheduledChange: null }]])
+    assert.isTrue(cancel.secondCall.calledAfter(update.firstCall))
+    assert.equal(cancel.callCount, 2)
+
+    // Any other refusal is reported, and nothing is changed
+    cancel.onThirdCall().rejects(locked)
+    get.resolves({ status: 'active', scheduledChange: null } as never)
+    await assert.rejects(() => createProvider(client).cancelSubscription('sub_1'), locked.message)
+    assert.isTrue(update.calledOnce)
+  })
+
   test('reports ended and non-renewing subscriptions as cancelled', async ({ assert }) => {
     const client = new Paddle('pdl_test_key')
     const get = sinon.stub(client.subscriptions, 'get')

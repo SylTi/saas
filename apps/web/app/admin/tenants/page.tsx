@@ -83,6 +83,8 @@ const quotaFields = [
   },
 ] as const
 
+type TierOption = Pick<SubscriptionTierDTO, "slug" | "name" | "level">
+
 interface TenantsPageData {
   tenants: PaginatedResponse<AdminTenantDTO>
   tiers: SubscriptionTierDTO[]
@@ -105,7 +107,7 @@ export default function AdminTenantsPage(): React.ReactElement {
   useLeaveAdminWhenRefused(loadError)
   const [tierChange, setTierChange] = useState<{
     tenant: AdminTenantDTO
-    tier: SubscriptionTierDTO
+    tier: TierOption
   } | null>(null)
   const [actionLoading, setActionLoading] = useState<number | null>(null)
   const [quotaDialogOpen, setQuotaDialogOpen] = useState(false)
@@ -248,10 +250,21 @@ export default function AdminTenantsPage(): React.ReactElement {
   }
 
   const { data: tenants, meta } = data.tenants
-  const tierOptions = [...data.tiers].sort((a, b) => a.level - b.level)
+  // Only active tiers can be assigned. Without an active free tier, "free" means "no plan"
+  const activeTiers = data.tiers.filter((tier) => tier.isActive)
+  const inactiveTiers = data.tiers.filter((tier) => !tier.isActive)
+  const hasFreeTier = activeTiers.some((tier) => tier.slug === "free")
+  const noPlan = { slug: "free", name: t("adminTenants.noPlan"), level: 0 }
+  const tierOptions: TierOption[] = [...(hasFreeTier ? [] : [noPlan]), ...activeTiers].sort(
+    (a, b) => a.level - b.level,
+  )
 
-  function getTierBySlug(slug: string): SubscriptionTierDTO | undefined {
-    return tierOptions.find((tier) => tier.slug === slug)
+  /** A tenant can keep an inactive tier. That is not an option, so it must not select one */
+  function selectedOption({ subscriptionTier, subscriptionTierName }: AdminTenantDTO): string {
+    const keepsInactiveTier = inactiveTiers.some(
+      ({ slug, name }) => slug === subscriptionTier && name === subscriptionTierName,
+    )
+    return keepsInactiveTier ? `inactive:${subscriptionTier}` : subscriptionTier
   }
 
   return (
@@ -303,14 +316,12 @@ export default function AdminTenantsPage(): React.ReactElement {
                   </TableCell>
                   <TableCell>
                     <Select
-                      value={tenant.subscriptionTier}
+                      value={selectedOption(tenant)}
                       onValueChange={(value: string) => {
-                        const tier = getTierBySlug(value)
+                        const tier = tierOptions.find(({ slug }) => slug === value)
                         if (tier) setTierChange({ tenant, tier })
                       }}
-                      disabled={
-                        actionLoading === tenant.id || tierOptions.length === 0
-                      }
+                      disabled={actionLoading === tenant.id}
                     >
                       <SelectTrigger
                         className="w-[140px]"
@@ -318,34 +329,24 @@ export default function AdminTenantsPage(): React.ReactElement {
                       >
                         <SelectValue>
                           {(() => {
-                            const tier = getTierBySlug(tenant.subscriptionTier)
-                            const tierLabel =
-                              tier?.name ?? tenant.subscriptionTier
-                            const tierLevel = tier?.level ?? 0
+                            const tierLevel = 
+                              data.tiers.find(({ slug }) => slug === tenant.subscriptionTier)?.level ?? 0
                             return (
                               <Badge variant={getTierBadgeVariant(tierLevel)}>
-                                {tierLabel}
+                                {tenant.subscriptionTierName}
                               </Badge>
                             )
                           })()}
                         </SelectValue>
                       </SelectTrigger>
                       <SelectContent>
-                        {tierOptions.length > 0 ? (
-                          tierOptions.map((tier) => (
-                            <SelectItem key={tier.id} value={tier.slug}>
-                              <Badge variant={getTierBadgeVariant(tier.level)}>
-                                {tier.name}
-                              </Badge>
-                            </SelectItem>
-                          ))
-                        ) : (
-                          <SelectItem value={tenant.subscriptionTier}>
-                            <Badge variant={getTierBadgeVariant(0)}>
-                              {tenant.subscriptionTier}
+                        {tierOptions.map((tier) => (
+                          <SelectItem key={tier.slug} value={tier.slug}>
+                            <Badge variant={getTierBadgeVariant(tier.level)}>
+                              {tier.name}
                             </Badge>
                           </SelectItem>
-                        )}
+                        ))}
                       </SelectContent>
                     </Select>
                   </TableCell>

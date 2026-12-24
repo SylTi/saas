@@ -79,6 +79,7 @@ const SUBSCRIPTION_STATE_EVENTS = new Set([
   'subscription_created',
   'subscription_updated',
   'subscription_cancelled',
+  'subscription_resumed',
   'subscription_expired',
 ])
 
@@ -325,6 +326,7 @@ export default class LemonSqueezyProvider implements PaymentProvider {
 
         case 'subscription_updated':
         case 'subscription_cancelled':
+        case 'subscription_resumed':
           await this.handleSubscriptionUpdated(body, claim, trx)
           break
 
@@ -435,6 +437,7 @@ export default class LemonSqueezyProvider implements PaymentProvider {
         providerSubscriptionId: subscriptionId,
         status: mapProviderStatus(this.name, attributes.status as string),
         expiresAt: subscriptionPeriodEnd(attributes),
+        cancelAtPeriodEnd: attributes.cancelled === true,
         // The webhook does not name the checkout
         discount: readDiscountRedemption(customData, null),
         cancelAtProvider: (id) => this.cancelSubscription(id),
@@ -458,8 +461,8 @@ export default class LemonSqueezyProvider implements PaymentProvider {
   }
 
   /**
-   * Handle subscription_updated / subscription_cancelled event. A cancellation only sets the
-   * date on which the subscription will end.
+   * Handle subscription_updated / subscription_cancelled / subscription_resumed event. A
+   * cancellation only sets the date on which the subscription will end; resuming clears it.
    */
   private async handleSubscriptionUpdated(
     body: LemonSqueezyWebhookBody,
@@ -482,7 +485,12 @@ export default class LemonSqueezyProvider implements PaymentProvider {
 
     const previousStatus = await applySubscriptionState(
       subscription,
-      { status, expiresAt: subscriptionPeriodEnd(attributes), tierId: price?.product.tierId },
+      {
+        status,
+        expiresAt: subscriptionPeriodEnd(attributes),
+        cancelAtPeriodEnd: attributes.cancelled === true,
+        tierId: price?.product.tierId,
+      },
       event,
       trx
     )

@@ -38,6 +38,27 @@ test.group('TenantQuotaService.getEffectiveLimits', (group) => {
       authTokensPerUser: 100,
     })
   })
+
+  test('gives a tenant without a plan the lowest value of every limit', async ({ assert }) => {
+    const tenant = createTenant()
+    const free = Object.assign(new SubscriptionTier(), {
+      slug: 'free',
+      isActive: false,
+      level: 0,
+      maxTeamMembers: 3,
+      features: { quotas: { maxAuthTokensPerTenant: 5, maxAuthTokensPerUser: 2 } },
+    })
+    sinon.stub(SubscriptionTier, 'findBySlug').resolves(free)
+    sinon.stub(tenant, 'getActiveSubscription').resolves(null)
+
+    // 1 is the lowest value that a tier or a tenant can be given
+    assert.deepEqual(await service.getEffectiveLimits(tenant), {
+      members: 1,
+      pendingInvitations: 1,
+      authTokensPerTenant: 1,
+      authTokensPerUser: 1,
+    })
+  })
 })
 
 test.group('Tenant balance', () => {

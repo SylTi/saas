@@ -7,7 +7,6 @@ import type { WebhookResult } from '#services/types/payment_provider'
 import PaymentCustomer from '#models/payment_customer'
 import ProcessedWebhookEvent, { type WebhookEventClaim } from '#models/processed_webhook_event'
 import Subscription, { type SubscriptionStatus } from '#models/subscription'
-import SubscriptionTier from '#models/subscription_tier'
 import {
   recordDiscountRedemption,
   type DiscountRedemption,
@@ -85,6 +84,8 @@ export interface NewProviderSubscription {
   providerSubscriptionId: string
   status: SubscriptionStatus
   expiresAt: DateTime | null
+  /** The subscription ends at expiresAt instead of renewing */
+  cancelAtPeriodEnd: boolean
   /** Discount code used in the checkout, from its metadata */
   discount: DiscountRedemption | null
   /** Stop the renewal of a subscription at this provider */
@@ -95,6 +96,10 @@ export interface ProviderSubscriptionState {
   status: SubscriptionStatus
   /** null when the event does not say; the known date is then kept */
   expiresAt: DateTime | null
+  /** The subscription ends at expiresAt instead of renewing */
+  cancelAtPeriodEnd: boolean
+  /** The subscription pauses at expiresAt. Only Paddle can schedule that */
+  pauseAtPeriodEnd?: boolean
   /** undefined when the event does not name a price we know */
   tierId?: number
 }
@@ -207,6 +212,7 @@ export async function provisionSubscription(
       status,
       startsAt: DateTime.now(),
       expiresAt: input.expiresAt,
+      cancelAtPeriodEnd: input.cancelAtPeriodEnd,
       providerName: provider,
       providerSubscriptionId,
     },
@@ -265,14 +271,15 @@ export async function applySubscriptionState(
   const previousStatus = subscription.status
   if (state.status === 'active' && previousStatus !== 'active') {
     const activeRows = await findActiveRows(subscription.tenantId, trx)
-    const freeTier = await SubscriptionTier.getFreeTier(trx)
     // Another paid subscription replaced this one: it must not come back
-    if (activeRows.some((row) => row.tierId !== freeTier.id)) return null
+    if (activeRows.some((row) => !row.tier.isFreeTier())) return null
     await cancelRows(activeRows)
   }
 
   subscription.status = state.status
   subscription.expiresAt = state.expiresAt ?? subscription.expiresAt
+  subscription.cancelAtPeriodEnd = state.cancelAtPeriodEnd
+  subscription.pauseAtPeriodEnd = state.pauseAtPeriodEnd ?? false
   subscription.tierId = state.tierId ?? subscription.tierId
   await subscription.save()
 
@@ -348,7 +355,10 @@ function isOutdated(event: WebhookEventClaim, trx: TransactionClientContract): P
 }
 
 function findActiveRows(tenantId: number, trx: TransactionClientContract): Promise<Subscription[]> {
-  return Subscription.query({ client: trx }).where('tenantId', tenantId).where('status', 'active')
+  return Subscription.query({ client: trx })
+    .where('tenantId', tenantId)
+    .where('status', 'active')
+    .preload('tier')
 }
 
 async function cancelRows(rows: Subscription[]): Promise<void> {
@@ -359,7 +369,7 @@ async function cancelRows(rows: Subscription[]): Promise<void> {
 }
 
 /**
- * Give the tenant the free tier, unless another subscription is already active
+ * Give the tenant the free tier if there is one, unless another subscription is already active
  */
 async function ensureActiveSubscription(
   tenantId: number,

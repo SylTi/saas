@@ -1,5 +1,6 @@
 import crypto from 'node:crypto'
 import { Paddle, Environment, EventName, Webhooks } from '@paddle/paddle-node-sdk'
+import type { ScheduledChangeAction } from '@paddle/paddle-node-sdk'
 import app from '@adonisjs/core/services/app'
 import env from '#start/env'
 import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
@@ -51,6 +52,12 @@ function reportedPrice(price: Record<string, unknown> | undefined): Record<strin
     currency: unitPrice?.currencyCode ?? null,
     interval: billingCycle?.interval ?? null,
   }
+}
+
+/** What happens to the subscription at the end of the current period instead of a renewal */
+function scheduledAction(data: Record<string, unknown>): ScheduledChangeAction | undefined {
+  const scheduledChange = data.scheduledChange as { action?: ScheduledChangeAction } | null
+  return scheduledChange?.action
 }
 
 /**
@@ -333,12 +340,22 @@ export default class PaddleProvider implements PaymentProvider {
   }
 
   /**
-   * Cancel a subscription
+   * Cancel a subscription at the end of the paid period. Paddle refuses that while a pause is
+   * scheduled, so the pause is removed first.
    */
   async cancelSubscription(providerSubscriptionId: string): Promise<void> {
-    await this.paddle.subscriptions.cancel(providerSubscriptionId, {
-      effectiveFrom: 'next_billing_period',
-    })
+    const cancel = (): Promise<unknown> =>
+      this.paddle.subscriptions.cancel(providerSubscriptionId, {
+        effectiveFrom: 'next_billing_period',
+      })
+    try {
+      await cancel()
+    } catch (error) {
+      const { scheduledChange } = await this.paddle.subscriptions.get(providerSubscriptionId)
+      if (scheduledChange?.action !== 'pause') throw error
+      await this.paddle.subscriptions.update(providerSubscriptionId, { scheduledChange: null })
+      await cancel()
+    }
   }
 
   /**
@@ -408,6 +425,8 @@ export default class PaddleProvider implements PaymentProvider {
         providerSubscriptionId: subscriptionId,
         status: 'active',
         expiresAt: parseProviderDate(billingPeriod?.endsAt),
+        // A transaction does not tell; subscription.updated reports a scheduled cancellation
+        cancelAtPeriodEnd: false,
         discount: readDiscountRedemption(customData, data.id as string),
         cancelAtProvider: (id) => this.cancelSubscription(id),
       },
@@ -458,6 +477,8 @@ export default class PaddleProvider implements PaymentProvider {
       {
         status,
         expiresAt: parseProviderDate(currentBillingPeriod?.endsAt),
+        cancelAtPeriodEnd: scheduledAction(data) === 'cancel',
+        pauseAtPeriodEnd: scheduledAction(data) === 'pause',
         tierId: price?.product.tierId,
       },
       event,

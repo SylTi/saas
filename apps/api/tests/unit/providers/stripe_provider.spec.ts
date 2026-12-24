@@ -26,16 +26,25 @@ test.group('Stripe Provider - subscriptions', () => {
       name: 'stripe',
       stripe: client,
     })
-    const isCancelled = (status: string, atPeriodEnd: boolean): Promise<boolean> => {
+    const periodEnd = 1_800_000_000
+    const isCancelled = (
+      status: string,
+      atPeriodEnd: boolean,
+      cancelAt: number | null = null
+    ): Promise<boolean> => {
       client.subscriptions.retrieve = (async () => ({
         status,
         cancel_at_period_end: atPeriodEnd,
+        cancel_at: cancelAt,
+        items: { data: [{ current_period_end: periodEnd }] },
       })) as unknown as typeof client.subscriptions.retrieve
       return provider.isSubscriptionCancelled('sub_1')
     }
 
     assert.isTrue(await isCancelled('canceled', false))
     assert.isTrue(await isCancelled('active', true))
+    assert.isTrue(await isCancelled('active', false, periodEnd))
+    assert.isFalse(await isCancelled('active', false, periodEnd + 1))
     assert.isFalse(await isCancelled('active', false))
   })
 

@@ -149,6 +149,8 @@ export default class extends BaseSeeder {
         role: 'user' as const,
         emailVerified: true,
         tier: 'tier2',
+        // Cancelled at the provider: active until the end of the paid period, then it does not renew
+        cancelledSubscriptionId: 'sub_test_cancelled',
       },
       {
         key: 'adminUser',
@@ -227,13 +229,18 @@ export default class extends BaseSeeder {
       // Create subscription for the tenant if tier specified
       if (userData.tier) {
         const tier = await SubscriptionTier.findBySlug(userData.tier)
-        if (tier) {
+        if (tier?.isActive) {
           await Subscription.create({
             tenantId: personalTenant.id,
             tierId: tier.id,
             status: 'active',
             startsAt: DateTime.now(),
             expiresAt: userData.tier === 'free' ? null : DateTime.now().plus({ years: 1 }),
+            ...(userData.cancelledSubscriptionId && {
+              providerName: process.env.PAYMENT_PROVIDER ?? 'stripe',
+              providerSubscriptionId: userData.cancelledSubscriptionId,
+              cancelAtPeriodEnd: true,
+            }),
           })
         }
       }
@@ -388,7 +395,7 @@ export default class extends BaseSeeder {
 
     // Create tenant subscription
     const tier = await SubscriptionTier.findBySlug('tier1')
-    if (tier) {
+    if (tier?.isActive) {
       await Subscription.create({
         tenantId: tenant.id,
         tierId: tier.id,

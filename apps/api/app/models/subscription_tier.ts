@@ -75,16 +75,62 @@ export default class SubscriptionTier extends BaseModel {
   }
 
   /**
-   * Get the free tier
-   *
-   * @param trx - Optional transaction client with RLS context set
+   * Find a tier and lock it until the end of the transaction, so that what is decided from it
+   * still holds when it is written
    */
-  static async getFreeTier(trx?: TransactionClientContract): Promise<SubscriptionTier> {
-    return this.findBySlugOrFail(FREE_TIER_SLUG, trx)
+  static async findForUpdateOrFail(
+    id: number,
+    trx: TransactionClientContract
+  ): Promise<SubscriptionTier> {
+    return this.query({ client: trx }).where('id', id).forUpdate().firstOrFail()
   }
 
   /**
-   * Check if this is the free tier, which every tenant without a subscription is on
+   * Get the free tier, or null when an administrator deactivated or deleted it
+   *
+   * @param trx - Optional transaction client with RLS context set
+   */
+  static async getFreeTierOrNull(
+    trx?: TransactionClientContract
+  ): Promise<SubscriptionTier | null> {
+    const tier = await this.findBySlug(FREE_TIER_SLUG, trx)
+    return tier?.isActive ? tier : null
+  }
+
+  /**
+   * Get the tier of a tenant without a subscription: the free tier, or "No plan" when there is
+   * no active one. It never falls back to another tier, which would give paid features away.
+   *
+   * @param trx - Optional transaction client with RLS context set
+   */
+  static async getDefaultTier(trx?: TransactionClientContract): Promise<SubscriptionTier> {
+    return (await this.getFreeTierOrNull(trx)) ?? this.noPlan()
+  }
+
+  /**
+   * The lowest access there is: every limit has the lowest value that can be configured, because
+   * a limit that is left out falls back to the general default. It has no row, so no subscription
+   * can reference it. It keeps the
+   * slug of the free tier, by which the rest of the code recognizes a tenant that does not pay.
+   */
+  private static noPlan(): SubscriptionTier {
+    return new SubscriptionTier().fill({
+      id: 0,
+      slug: FREE_TIER_SLUG,
+      name: 'No plan',
+      level: 0,
+      maxTeamMembers: 1,
+      priceMonthly: null,
+      yearlyDiscountPercent: null,
+      features: {
+        quotas: { maxPendingInvitations: 1, maxAuthTokensPerTenant: 1, maxAuthTokensPerUser: 1 },
+      },
+      isActive: false,
+    })
+  }
+
+  /**
+   * Check if this is the free tier, active or not
    */
   isFreeTier(): boolean {
     return this.slug === FREE_TIER_SLUG

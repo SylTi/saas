@@ -22,9 +22,13 @@ test.group('AdminTiersController destroy', (group) => {
     return sinon.stub(model as { query: () => unknown }, 'query').returns(query)
   }
 
-  function stubTier(subscriptions: number, products: number): sinon.SinonStub {
-    const tier = Object.assign(new SubscriptionTier(), { id: 2 })
-    sinon.stub(SubscriptionTier, 'findOrFail').resolves(tier)
+  function stubTier(
+    subscriptions: number,
+    products: number,
+    values: Partial<SubscriptionTier> = {}
+  ): sinon.SinonStub {
+    const tier = Object.assign(new SubscriptionTier(), { id: 2, ...values })
+    sinon.stub(SubscriptionTier, 'findForUpdateOrFail').resolves(tier)
     stubCount(Subscription, subscriptions)
     stubCount(Product, products)
     return sinon.stub(tier, 'delete').resolves()
@@ -38,21 +42,53 @@ test.group('AdminTiersController destroy', (group) => {
 
   test('a tier in use is kept: {0}')
     .with([
-      ['3 subscriptions', 3, 0],
+      ['3 subscriptions (past ones included)', 3, 0],
       ['1 product', 0, 1],
-      ['1 subscription and 2 products', 1, 2],
+      ['1 subscription (past ones included) and 2 products', 1, 2],
     ] as Array<[string, number, number]>)
     .run(async ({ assert }, [usage, subscriptions, products]) => {
-      const remove = stubTier(subscriptions, products)
+      const remove = stubTier(subscriptions, products, { isActive: true })
 
       const { conflict, json } = await destroy()
 
-      assert.deepEqual(conflict.args, [
-        [{ error: 'ConflictError', message: `This tier is still used by ${usage}` }],
-      ])
+      const message =
+        `This tier cannot be deleted, because it is used by ${usage}. ` +
+        'Deactivate it instead, so that nobody can choose it.'
+      assert.deepEqual(conflict.args, [[{ error: 'ConflictError', message }]])
       assert.isFalse(remove.called)
       assert.isFalse(json.called)
     })
+
+  test('a free tier in use is refused for that reason, active or not', async ({ assert }) => {
+    for (const [isActive, advice] of [
+      [true, 'Deactivate it instead'],
+      [false, 'It is already inactive'],
+    ] as Array<[boolean, string]>) {
+      sinon.restore()
+      sinon.stub(systemOps, 'withSystemContext').callsFake((callback) => callback(trx as never))
+      stubTier(4, 0, { slug: 'free', isActive })
+
+      const { conflict } = await destroy()
+
+      const { message } = conflict.firstCall.args[0]
+      assert.include(message, 'used by 4 subscriptions (past ones included)')
+      assert.include(message, advice)
+    }
+  })
+
+  test('the free tier must be deactivated before it is deleted', async ({ assert }) => {
+    const active = stubTier(0, 0, { slug: 'free', isActive: true })
+    const { conflict } = await destroy()
+    assert.include(conflict.firstCall.args[0].message, 'Deactivate the free tier')
+    assert.isFalse(active.called)
+
+    sinon.restore()
+    sinon.stub(systemOps, 'withSystemContext').callsFake((callback) => callback(trx as never))
+    const inactive = stubTier(0, 0, { slug: 'free', isActive: false })
+    const { json } = await destroy()
+    assert.isTrue(inactive.calledOnce)
+    assert.isTrue(json.calledOnce)
+  })
 
   test('an unused tier is deleted in the transaction that checked it', async ({ assert }) => {
     const remove = stubTier(0, 0)
@@ -60,7 +96,7 @@ test.group('AdminTiersController destroy', (group) => {
     const { conflict, json } = await destroy()
 
     assert.isTrue(remove.calledOnce)
-    assert.isTrue((SubscriptionTier.findOrFail as sinon.SinonStub).calledWith(2, { client: trx }))
+    assert.isTrue((SubscriptionTier.findForUpdateOrFail as sinon.SinonStub).calledWith(2, trx))
     assert.isTrue((Subscription.query as sinon.SinonStub).calledWith({ client: trx }))
     assert.isTrue((Product.query as sinon.SinonStub).calledWith({ client: trx }))
     assert.isTrue(json.calledOnceWith({ message: 'Tier deleted successfully' }))
@@ -74,6 +110,7 @@ test.group('AdminTiersController destroy', (group) => {
     const { conflict } = await destroy()
 
     assert.equal(conflict.firstCall.args[0].error, 'ConflictError')
+    assert.include(conflict.firstCall.args[0].message, 'Deactivate it instead')
 
     remove.rejects(new Error('connection lost'))
     await assert.rejects(() => destroy(), 'connection lost')
@@ -131,7 +168,8 @@ test.group('AdminTiersController responses', (group) => {
     sinon.stub(tier, 'save').resolves(tier)
     sinon.stub(SubscriptionTier, 'findBySlug').resolves(null)
     sinon.stub(SubscriptionTier, 'create').resolves(tier)
-    sinon.stub(SubscriptionTier, 'findOrFail').resolves(tier)
+    sinon.stub(SubscriptionTier, 'findForUpdateOrFail').resolves(tier)
+    sinon.stub(systemOps, 'withSystemContext').callsFake((callback) => callback({} as never))
     sinon.stub(SubscriptionTier, 'query').returns({ orderBy: async () => [tier] } as never)
     const response = { json: sinon.stub(), created: sinon.stub() }
     const request = { validateUsing: async () => ({ slug: 'pro', name: 'Pro' }) }

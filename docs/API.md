@@ -829,7 +829,18 @@ DELETE /api/v1/admin/tiers/:id
 
 **Response:** `{ "message": "Tier deleted successfully" }`
 
-**Errors:** `409` `ConflictError` - Subscriptions (past ones included) or products still use the tier; `message` tells how many. Deactivate it with `isActive` instead. The `free` tier can never be deleted, because tenants without a subscription use it
+**Errors:** `409` `ConflictError` - Subscriptions (past ones included) or products still use the tier; `message` tells how many, and to deactivate it (`isActive`) instead. An unused `free` tier must be deactivated first, because tenants without a subscription use it
+
+#### Without a free tier
+
+The `free` tier is optional. Once it is deactivated or deleted:
+
+- A tenant without a subscription has "No plan": level 0, no features, and 1 as the limit of members, pending invitations and auth tokens (per tenant and per user), unless the administrator set other limits on the tenant. It never gets another tier. The API still reports its tier as `free`, with `"id": 0`, `"name": "No plan"` and `"isActive": false` in `effectiveSubscriptionTier`, and `"subscriptionTierName": "No plan"` in the admin tenant list.
+- A subscription that expires or ends is not replaced by a free one.
+- Members who already joined and tokens that exist stay; nothing can be added above the limit.
+- A tenant with an active subscription to a deactivated `free` tier keeps the limits of that tier, as with any other deactivated tier. No deactivated tier can be assigned by an administrator or bought. A checkout paid after the deactivation, and a plan change at the provider, are still honoured.
+
+Activating the tier again, or creating a tier with the slug `free`, restores it for all tenants without a subscription.
 
 ---
 
@@ -987,6 +998,8 @@ GET /api/v1/billing/subscription
       "status": "active",
       "startsAt": "2024-01-01T00:00:00.000Z",
       "expiresAt": "2025-01-01T00:00:00.000Z",
+      "willRenew": true,
+      "willPause": false,
       "providerName": "stripe",
       "providerSubscriptionId": "sub_xxx",
       "createdAt": "2024-01-01T00:00:00.000Z",
@@ -998,7 +1011,7 @@ GET /api/v1/billing/subscription
 }
 ```
 
-`subscription` is `null` when there is none, and as soon as a trial has ended. `canManage` and `hasPaymentMethod` are both `true` when the caller is the tenant owner and the tenant has a payment customer at the provider.
+`subscription` is `null` when there is none, and as soon as a trial has ended. `willRenew` tells what happens at `expiresAt`: `true` when the payment provider renews the subscription, `false` when access ends, because the subscription was cancelled, will pause or was granted for a limited time without a provider. `willPause` is `true` when the provider pauses it at `expiresAt` (Paddle only): the provider can bill again later, so it can still be cancelled. `canManage` and `hasPaymentMethod` are both `true` when the caller is the tenant owner and the tenant has a payment customer at the provider.
 
 ### Cancel Subscription
 
@@ -1025,7 +1038,7 @@ POST /api/v1/billing/cancel
 }
 ```
 
-The subscription stays active until the end of the paid period. Cancelling a subscription that is already cancelled at the provider succeeds. `message` tells until when access continues.
+The subscription stays active until the end of the paid period, with `willRenew` set to `false`. A scheduled pause is replaced by the cancellation. Cancelling a subscription that is already cancelled at the provider succeeds. `message` tells until when access continues.
 
 **Errors:**
 - `400` `NoSubscription` - The tenant has no active subscription
@@ -1421,6 +1434,7 @@ GET /api/v1/admin/tenants
       "slug": "acme-corp",
       "type": "team",
       "subscriptionTier": "free",
+      "subscriptionTierName": "Free",      // "No plan" without a subscription and without an active free tier
       "subscriptionExpiresAt": null,
       "ownerId": 1,
       "ownerEmail": "owner@example.com",
@@ -1455,7 +1469,9 @@ PUT /api/v1/admin/tenants/:id/tier
 
 **Response:** `data` with `id`, `name`, `subscriptionTier` and `subscriptionExpiresAt`, and a `message`.
 
-**Errors:** `400` `ValidationError` - Unknown tier
+`free` is always accepted. Without an active `free` tier it only ends the current subscription, and the tenant has "No plan".
+
+**Errors:** `400` `ValidationError` - Unknown or inactive tier
 
 ### Get Tenant Quotas
 
@@ -1558,7 +1574,9 @@ PUT /api/v1/admin/users/:id/tier
 
 **Response:** `data` with `id`, `email`, `tenantId`, `subscriptionTier` and `subscriptionExpiresAt`, and a `message`.
 
-**Errors:** `400` `ValidationError` - The user has no current tenant, or the tier is unknown
+`free` is always accepted. Without an active `free` tier it only ends the current subscription, and the tenant has "No plan".
+
+**Errors:** `400` `ValidationError` - The user has no current tenant, or the tier is unknown or inactive
 
 ### Delete User
 
@@ -1962,7 +1980,7 @@ POST /api/v1/webhooks/paddle
 
 **Supported Events:**
 - `transaction.completed` - Creates subscription after successful checkout
-- `subscription.updated` - Handles subscription changes
+- `subscription.updated` - Handles subscription changes, including a cancellation or pause scheduled for the end of the period, and its removal
 - `subscription.canceled` - Handles subscription cancellation
 - `transaction.payment_failed` - Logs payment failures
 - `adjustment.created` / `adjustment.updated` - Claws back approved refunds of plugin purchases
@@ -1987,6 +2005,7 @@ POST /api/v1/webhooks/lemonsqueezy
 - `order_created` - Fulfils plugin purchases (subscription orders are ignored)
 - `subscription_updated` - Handles subscription changes
 - `subscription_cancelled` - Schedules the end of the subscription
+- `subscription_resumed` - Reverts a scheduled end
 - `subscription_expired` - Ends the subscription
 - `subscription_payment_failed` - Logs payment failures
 - `subscription_payment_success` - Updates subscription expiration
@@ -2012,6 +2031,7 @@ POST /api/v1/webhooks/polar
 - `checkout.updated` (status: succeeded) - Creates subscription after successful checkout
 - `subscription.updated` / `subscription.active` - Handles subscription changes
 - `subscription.canceled` - Schedules the end of the subscription
+- `subscription.uncanceled` - Reverts a scheduled end
 - `subscription.revoked` - Ends the subscription
 - `order.created` - Fulfils plugin purchases that are already paid
 - `order.paid` - Updates subscription expiration on payment success; fulfils plugin purchases

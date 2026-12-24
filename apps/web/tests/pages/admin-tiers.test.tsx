@@ -2,6 +2,8 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { toast } from 'sonner'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import AdminTiersPage from '@/app/admin/tiers/page'
+import { ApiError } from '@/lib/api'
+import { SKELETON_TRANSLATIONS } from '@/lib/i18n/skeleton-translations'
 
 const { billing, i18n } = vi.hoisted(() => ({
   billing: {
@@ -13,9 +15,9 @@ const { billing, i18n } = vi.hoisted(() => ({
   i18n: { locale: 'en-US', t: (key: string): string => key },
 }))
 
-vi.mock('@/lib/api', () => ({
+vi.mock('@/lib/api', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/api')>()),
   adminBillingApi: billing,
-  ApiError: class ApiError extends Error {},
 }))
 vi.mock('@/contexts/i18n-context', () => ({ useI18n: () => i18n }))
 vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }))
@@ -67,6 +69,36 @@ describe('admin tiers', () => {
     await waitFor(() => expect(screen.queryByText('Basic')).not.toBeInTheDocument())
     expect(billing.deleteTier).toHaveBeenCalledWith(1)
     expect(screen.getByText('Pro')).toBeInTheDocument()
+  })
+
+  it('disables and deletes the free tier like any other', async () => {
+    vi.stubGlobal('confirm', () => true)
+    billing.listTiers.mockResolvedValue([tier(1, 'Free')])
+    render(<AdminTiersPage />)
+    billing.listTiers.mockResolvedValue([tier(1, 'Free', false)])
+    fireEvent.click(within(await tierRow('Free')).getByRole('button', { name: 'adminTiers.disable' }))
+    expect(await screen.findByRole('button', { name: 'adminTiers.enable' })).toBeInTheDocument()
+
+    billing.listTiers.mockResolvedValue([])
+    fireEvent.click(within(await tierRow('Free')).getByRole('button', { name: 'adminTiers.delete' }))
+    expect(await screen.findByText('adminTiers.noTiers')).toBeInTheDocument()
+    expect(billing.updateTier).toHaveBeenCalledWith(1, { isActive: false })
+    expect(billing.deleteTier).toHaveBeenCalledWith(1)
+  })
+
+  it('says why the free tier cannot be deleted, and offers to deactivate it', async () => {
+    vi.stubGlobal('confirm', () => true)
+    const reason = 'It is used by 1 subscription (past ones included). Deactivate it instead.'
+    billing.deleteTier.mockRejectedValue(new ApiError(409, 'ConflictError', reason))
+    billing.listTiers.mockResolvedValue([tier(1, 'Free')])
+    render(<AdminTiersPage />)
+    fireEvent.click(within(await tierRow('Free')).getByRole('button', { name: 'adminTiers.delete' }))
+
+    await waitFor(() => expect(toast.error).toHaveBeenCalledExactlyOnceWith(reason))
+    const deactivate = within(await tierRow('Free')).getByRole('button', { name: 'adminTiers.disable' })
+    expect(deactivate).toBeEnabled()
+    // The button carries the word that the message uses
+    expect(SKELETON_TRANSLATIONS.en['adminTiers.disable']).toBe('Deactivate')
   })
 
   it('offers a retry instead of an empty list after a network failure', async () => {

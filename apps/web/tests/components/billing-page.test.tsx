@@ -62,7 +62,7 @@ describe('billing page', () => {
       ...customer,
       subscription: {
         id: 1, tenantId: 7, status: 'active', providerSubscriptionId: 'sub_7', providerName: 'stripe',
-        startsAt: '2025-01-01', expiresAt: null, createdAt: '2025-01-01', updatedAt: null,
+        startsAt: '2025-01-01', expiresAt: null, willRenew: true, willPause: false, createdAt: '2025-01-01', updatedAt: null,
         tier: {
           id: 2, slug: 'pro', name: 'Pro', description: null, level: 1, maxTeamMembers: null,
           priceMonthly: 1999, yearlyDiscountPercent: null, features: null, isActive: true,
@@ -193,11 +193,39 @@ describe('billing page', () => {
   ])('explains until when access continues after a cancellation (%s)', async (expiresAt, text) => {
     billingApi.getSubscription.mockResolvedValue({
       ...customer,
-      subscription: { status: 'active', providerSubscriptionId: 'sub_7', expiresAt, tier: plan('usd').tier },
+      subscription: { status: 'active', providerSubscriptionId: 'sub_7', willRenew: true, expiresAt, tier: plan('usd').tier },
     })
     render(<BillingPage />)
     fireEvent.click(await screen.findByText('billing.cancelSubscription'))
     expect(await screen.findByRole('alertdialog')).toHaveTextContent(text)
+  })
+
+  it.each([
+    ['renews', { willRenew: true, willPause: false }, 1],
+    ['will pause, and can bill again', { willRenew: false, willPause: true }, 1],
+    ['was cancelled', { willRenew: false, willPause: false }, 0],
+  ])('offers the cancellation unless nothing is left to cancel: it %s', async (_case, next, buttons) => {
+    billingApi.getSubscription.mockResolvedValue({
+      ...customer,
+      subscription: { status: 'active', providerSubscriptionId: 'sub_7', ...next, expiresAt: null, tier: plan('usd').tier },
+    })
+    render(<BillingPage />)
+    expect(await screen.findByText('billing.openPortal')).toBeInTheDocument()
+    expect(screen.queryAllByText('billing.cancelSubscription')).toHaveLength(buttons)
+  })
+
+  it.each([
+    ['renews', { willRenew: true, willPause: false }, 'billing.renewsOn'],
+    ['pauses', { willRenew: false, willPause: true }, 'billing.pausesOn'],
+    ['was cancelled or granted for a limited time', { willRenew: false, willPause: false }, 'billing.accessUntil'],
+  ])('names the end date of a subscription that %s', async (_case, next, shown) => {
+    billingApi.getSubscription.mockResolvedValue({
+      ...customer,
+      subscription: { status: 'active', expiresAt: '2026-02-06T12:00:00', ...next, tier: plan('usd').tier },
+    })
+    render(<BillingPage />)
+    expect((await screen.findByText(shown)).parentElement).toHaveTextContent(/2026/)
+    expect(screen.queryAllByText(/^billing\.(renewsOn|pausesOn|accessUntil)$/)).toHaveLength(1)
   })
 
   it.each([

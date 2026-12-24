@@ -27,6 +27,14 @@ export default class Subscription extends BaseModel {
   @column.dateTime()
   declare expiresAt: DateTime | null
 
+  /** The provider ends this subscription at expiresAt instead of renewing it */
+  @column()
+  declare cancelAtPeriodEnd: boolean
+
+  /** The provider stops billing at the end of the period, and may start again later */
+  @column()
+  declare pauseAtPeriodEnd: boolean
+
   @column()
   declare providerName: string | null
 
@@ -71,6 +79,27 @@ export default class Subscription extends BaseModel {
    */
   isProviderManaged(): boolean {
     return Boolean(this.providerSubscriptionId)
+  }
+
+  /**
+   * Whether the subscription is billed again at the end of the period. Only a payment provider
+   * renews: one granted for a limited time just ends.
+   */
+  willRenew(): boolean {
+    return (
+      this.isActive() &&
+      this.isProviderManaged() &&
+      !this.cancelAtPeriodEnd &&
+      !this.pauseAtPeriodEnd
+    )
+  }
+
+  /**
+   * Whether access stops at the end of the period, although the provider can bill again later.
+   * Such a subscription can still be cancelled.
+   */
+  willPause(): boolean {
+    return this.isActive() && this.isProviderManaged() && this.pauseAtPeriodEnd
   }
 
   /**
@@ -144,7 +173,8 @@ export default class Subscription extends BaseModel {
   }
 
   /**
-   * Cancel all active subscriptions for a tenant and create a new free one
+   * Cancel all active subscriptions for a tenant and create a new free one. Without an active
+   * free tier the tenant is left without a subscription, see SubscriptionTier.getDefaultTier().
    *
    * @param tenantId - The tenant to downgrade
    * @param trx - Optional transaction client with RLS context already set
@@ -156,7 +186,7 @@ export default class Subscription extends BaseModel {
   static async downgradeTenantToFree(
     tenantId: number,
     trx?: TransactionClientContract
-  ): Promise<Subscription> {
+  ): Promise<Subscription | null> {
     // Find and cancel active subscriptions
     const queryOptions = trx ? { client: trx } : {}
     const activeSubscriptions = await this.query(queryOptions)
@@ -169,8 +199,8 @@ export default class Subscription extends BaseModel {
       await sub.save()
     }
 
-    // Get free tier
-    const freeTier = await SubscriptionTier.getFreeTier(trx)
+    const freeTier = await SubscriptionTier.getFreeTierOrNull(trx)
+    if (!freeTier) return null
 
     // Create new free subscription
     const subscription = new Subscription()

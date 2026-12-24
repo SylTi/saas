@@ -84,7 +84,7 @@ export default class AuthController {
    */
   private async getEffectiveTier(user: User): Promise<SubscriptionTier> {
     if (!user.currentTenantId) {
-      return SubscriptionTier.getFreeTier()
+      return SubscriptionTier.getDefaultTier()
     }
     const { tier } = await resolveTenantSubscription(user.currentTenantId, user.id)
     return tier

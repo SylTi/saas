@@ -25,7 +25,7 @@ test.group('Subscription access', (group) => {
       .callsFake((async (_tenantId: number, callback: (trx: never) => Promise<unknown>) =>
         callback({} as never)) as typeof systemOps.withTenantContext)
     const freeTier = Object.assign(new SubscriptionTier(), { slug: 'free', level: 0 })
-    sinon.stub(SubscriptionTier, 'getFreeTier').resolves(freeTier)
+    sinon.stub(SubscriptionTier, 'getDefaultTier').resolves(freeTier)
   })
   group.each.teardown(() => sinon.restore())
 

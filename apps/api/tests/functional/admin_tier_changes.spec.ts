@@ -150,6 +150,23 @@ for (const route of routes) {
       assert.isFalse(audit.called)
     })
 
+    test('refuses an inactive tier and keeps the subscription', async ({ assert }) => {
+      const { tenant, url, cookies } = await setUp()
+      const tier = await SubscriptionTier.findBySlugOrFail('tier2')
+      await tier.merge({ isActive: false }).save()
+      try {
+        await put(url, { subscriptionTier: 'tier2' }).set('Cookie', cookies).expect(400, {
+          error: 'ValidationError',
+          message: 'This subscription tier is inactive. Activate it before you assign it.',
+        })
+      } finally {
+        await tier.merge({ isActive: true }).save()
+      }
+
+      assert.deepEqual(await subscriptions(tenant), [TIER1])
+      assert.isFalse(audit.called)
+    })
+
     test('validates the request', async ({ assert }) => {
       const { tenant, url, cookies } = await setUp()
 

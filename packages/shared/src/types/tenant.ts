@@ -146,6 +146,8 @@ export interface AdminTenantDTO {
   slug: string;
   type: TenantType;
   subscriptionTier: string;
+  /** Name of the tier; "No plan" without a subscription and without an active free tier */
+  subscriptionTierName: string;
   subscriptionExpiresAt: string | null;
   ownerId: number | null;
   ownerEmail: string | null;

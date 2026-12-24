@@ -5,10 +5,10 @@ import User from '#models/user'
 import LoginHistory from '#models/login_history'
 import Tenant from '#models/tenant'
 import Subscription from '#models/subscription'
-import SubscriptionTier from '#models/subscription_tier'
+import SubscriptionTier, { FREE_TIER_SLUG } from '#models/subscription_tier'
 import Product from '#models/product'
 import Price from '#models/price'
-import SubscriptionService from '#services/subscription_service'
+import SubscriptionService, { TierNotAssignableError } from '#services/subscription_service'
 import {
   paginationValidator,
   updateUserTierValidator,
@@ -180,7 +180,7 @@ export default class AdminController {
         email: user.email,
         fullName: user.fullName,
         role: user.role,
-        subscriptionTier: subscription?.tier?.slug ?? 'free',
+        subscriptionTier: subscription?.tier?.slug ?? FREE_TIER_SLUG,
         subscriptionExpiresAt: subscription?.expiresAt?.toISO() ?? null,
         currentTenantId: user.currentTenantId,
         currentTenantName: user.currentTenant?.name ?? null,
@@ -315,6 +315,25 @@ export default class AdminController {
   }
 
   /**
+   * Move a tenant to a tier. Answers the request and returns undefined when the tier cannot be
+   * assigned; null means that the tenant has no plan now.
+   */
+  private async assignTier(
+    response: HttpContext['response'],
+    tenantId: number,
+    tierSlug: string,
+    expiresAt: DateTime | null
+  ): Promise<Subscription | null | undefined> {
+    try {
+      return await new SubscriptionService().updateTenantSubscription(tenantId, tierSlug, expiresAt)
+    } catch (error) {
+      if (!(error instanceof TierNotAssignableError)) throw error
+      response.badRequest({ error: 'ValidationError', message: error.message })
+      return undefined
+    }
+  }
+
+  /**
    * Update user's current tenant subscription tier (admin override)
    * @deprecated Use updateTenantTier instead - tenant is the billing unit
    */
@@ -333,34 +352,25 @@ export default class AdminController {
       })
     }
 
-    // Validate tier exists
-    const tier = await SubscriptionTier.findBySlug(subscriptionTier)
-    if (!tier) {
-      return response.badRequest({
-        error: 'ValidationError',
-        message: 'Invalid subscription tier',
-      })
-    }
-
     // Parse expiration date
     let expiresAt: DateTime | null = null
-    if (subscriptionTier !== 'free' && subscriptionExpiresAt) {
+    if (subscriptionTier !== FREE_TIER_SLUG && subscriptionExpiresAt) {
       expiresAt = DateTime.fromJSDate(subscriptionExpiresAt)
     }
 
-    // Use subscription service to update the tenant's subscription
-    const subscriptionService = new SubscriptionService()
-    const subscription = await subscriptionService.updateTenantSubscription(
+    const subscription = await this.assignTier(
+      response,
       user.currentTenantId,
       subscriptionTier,
       expiresAt
     )
+    if (subscription === undefined) return
 
     // Emit audit event for tier update
     audit.emit(
       AUDIT_EVENT_TYPES.ADMIN_TIER_UPDATE,
       { type: 'tenant', id: user.currentTenantId },
-      { newTier: tier.slug, source: 'updateUserTier' }
+      { newTier: subscriptionTier, source: 'updateUserTier' }
     )
 
     response.json({
@@ -368,8 +378,8 @@ export default class AdminController {
         id: user.id,
         email: user.email,
         tenantId: user.currentTenantId,
-        subscriptionTier: tier.slug,
-        subscriptionExpiresAt: subscription.expiresAt?.toISO() ?? null,
+        subscriptionTier,
+        subscriptionExpiresAt: subscription?.expiresAt?.toISO() ?? null,
       },
       message: 'User tenant subscription tier has been updated successfully',
     })
@@ -407,6 +417,7 @@ export default class AdminController {
     // Create a map for O(1) lookup
     const subscriptionMap = new Map(subscriptions.map((s) => [s.tenantId, s]))
 
+    const defaultTier = await SubscriptionTier.getDefaultTier()
     const tenantsData = tenantsPaginated.all().map((tenant) => {
       const subscription = subscriptionMap.get(tenant.id)
       return {
@@ -414,7 +425,8 @@ export default class AdminController {
         name: tenant.name,
         slug: tenant.slug,
         type: tenant.type,
-        subscriptionTier: subscription?.tier?.slug ?? 'free',
+        subscriptionTier: subscription?.tier?.slug ?? defaultTier.slug,
+        subscriptionTierName: subscription?.tier?.name ?? defaultTier.name,
         subscriptionExpiresAt: subscription?.expiresAt?.toISO() ?? null,
         ownerId: tenant.ownerId,
         ownerEmail: tenant.owner?.email ?? null,
@@ -450,42 +462,28 @@ export default class AdminController {
     const { subscriptionTier, subscriptionExpiresAt } =
       await request.validateUsing(updateTenantTierValidator)
 
-    // Validate tier exists
-    const tier = await SubscriptionTier.findBySlug(subscriptionTier)
-    if (!tier) {
-      return response.badRequest({
-        error: 'ValidationError',
-        message: 'Invalid subscription tier',
-      })
-    }
-
     // Parse expiration date
     let expiresAt: DateTime | null = null
-    if (subscriptionTier !== 'free' && subscriptionExpiresAt) {
+    if (subscriptionTier !== FREE_TIER_SLUG && subscriptionExpiresAt) {
       expiresAt = DateTime.fromJSDate(subscriptionExpiresAt)
     }
 
-    // Use subscription service to update
-    const subscriptionService = new SubscriptionService()
-    const subscription = await subscriptionService.updateTenantSubscription(
-      tenant.id,
-      subscriptionTier,
-      expiresAt
-    )
+    const subscription = await this.assignTier(response, tenant.id, subscriptionTier, expiresAt)
+    if (subscription === undefined) return
 
     // Emit audit event for tier update
     audit.emit(
       AUDIT_EVENT_TYPES.ADMIN_TIER_UPDATE,
       { type: 'tenant', id: tenant.id },
-      { newTier: tier.slug, source: 'updateTenantTier' }
+      { newTier: subscriptionTier, source: 'updateTenantTier' }
     )
 
     response.json({
       data: {
         id: tenant.id,
         name: tenant.name,
-        subscriptionTier: tier.slug,
-        subscriptionExpiresAt: subscription.expiresAt?.toISO() ?? null,
+        subscriptionTier,
+        subscriptionExpiresAt: subscription?.expiresAt?.toISO() ?? null,
       },
       message: 'Tenant subscription tier has been updated successfully',
     })
