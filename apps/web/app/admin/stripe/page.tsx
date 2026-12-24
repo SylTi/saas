@@ -6,10 +6,13 @@ import {
   type StripeProductDTO,
   type StripePriceDTO,
 } from "@/lib/api"
-import { getErrorMessage, toastApiError } from "@/lib/api-error"
+import { getErrorMessage } from "@/lib/api-error"
 import { formatMoney } from "@/lib/format"
 import { useLoad } from "@/lib/use-load"
+import { useMutation } from "@/lib/use-mutation"
+import { EmptyTableRow } from "@/components/empty-table-row"
 import { LoadError } from "@/components/load-error"
+import { PageSpinner } from "@/components/page-spinner"
 import { useI18n } from "@/contexts/i18n-context"
 import type { SubscriptionTierDTO } from "@saas/shared"
 import {
@@ -97,7 +100,7 @@ interface StripeCatalog {
 async function loadCatalog(): Promise<StripeCatalog> {
   const [products, prices, tiers] = await Promise.all([
     adminBillingApi.listProducts(),
-    adminBillingApi.listPrices() as Promise<StripePriceDTO[]>,
+    adminBillingApi.listPrices(),
     adminBillingApi.listTiers(),
   ])
   return { products, prices, tiers }
@@ -107,7 +110,8 @@ export default function AdminStripePage(): React.ReactElement {
   const { locale, t } = useI18n("skeleton")
   // Data state
   const { data, error: loadError, isLoading, reload } = useLoad("catalog", loadCatalog)
-  const [actionLoading, setActionLoading] = useState(false)
+  const { pending, mutate } = useMutation<"product" | "price">(reload)
+  const isSaving = pending !== null
 
   // Product dialog state
   const [isProductDialogOpen, setIsProductDialogOpen] = useState(false)
@@ -119,15 +123,10 @@ export default function AdminStripePage(): React.ReactElement {
 
   // Price dialog state
   const [isPriceDialogOpen, setIsPriceDialogOpen] = useState(false)
-  const [editingPrice, setEditingPrice] = useState<StripePriceDTO | null>(null)
   const [priceForm, setPriceForm] = useState<PriceFormState>(defaultPriceForm)
 
   if (isLoading) {
-    return (
-      <div className="flex items-center justify-center h-64">
-        <Loader2 className="h-8 w-8 animate-spin text-primary" />
-      </div>
-    )
+    return <PageSpinner />
   }
 
   if (!data) {
@@ -167,28 +166,20 @@ export default function AdminStripePage(): React.ReactElement {
       return
     }
 
-    try {
-      setActionLoading(true)
-      if (editingProduct) {
-        await adminBillingApi.updateProduct(editingProduct.id, {
-          providerProductId: productForm.providerProductId.trim(),
-        })
-        toast.success(t("adminStripe.productUpdateSuccess"))
-      } else {
-        await adminBillingApi.createProduct({
-          tierId: Number(productForm.tierId),
-          provider: "stripe",
-          providerProductId: productForm.providerProductId.trim(),
-        })
-        toast.success(t("adminStripe.productCreateSuccess"))
-      }
-      setIsProductDialogOpen(false)
-      void reload()
-    } catch (error) {
-      toastApiError(error, t("adminStripe.productSaveError"))
-    } finally {
-      setActionLoading(false)
-    }
+    const providerProductId = productForm.providerProductId.trim()
+    await mutate("product", {
+      request: () =>
+        editingProduct
+          ? adminBillingApi.updateProduct(editingProduct.id, { providerProductId })
+          : adminBillingApi.createProduct({
+              tierId: Number(productForm.tierId),
+              provider: "stripe",
+              providerProductId,
+            }),
+      success: t(editingProduct ? "adminStripe.productUpdateSuccess" : "adminStripe.productCreateSuccess"),
+      error: t("adminStripe.productSaveError"),
+      onSuccess: () => setIsProductDialogOpen(false),
+    })
   }
 
   const handleDeleteProduct = async (
@@ -204,16 +195,11 @@ export default function AdminStripePage(): React.ReactElement {
       return
     }
 
-    try {
-      setActionLoading(true)
-      await adminBillingApi.deleteProduct(product.id)
-      toast.success(t("adminStripe.productDeleteSuccess"))
-      void reload()
-    } catch (error) {
-      toastApiError(error, t("adminStripe.productDeleteError"))
-    } finally {
-      setActionLoading(false)
-    }
+    await mutate("product", {
+      request: () => adminBillingApi.deleteProduct(product.id),
+      success: t("adminStripe.productDeleteSuccess"),
+      error: t("adminStripe.productDeleteError"),
+    })
   }
 
   // Price handlers
@@ -222,13 +208,13 @@ export default function AdminStripePage(): React.ReactElement {
       ...defaultPriceForm,
       productId: productId ? String(productId) : "",
     })
-    setEditingPrice(null)
     setIsPriceDialogOpen(true)
   }
 
   const handlePriceSubmit = async (): Promise<void> => {
+    const product = products.find(({ id }) => id === Number(priceForm.productId))
     if (
-      !priceForm.productId ||
+      !product ||
       !priceForm.providerPriceId.trim() ||
       !priceForm.unitAmount
     ) {
@@ -236,51 +222,32 @@ export default function AdminStripePage(): React.ReactElement {
       return
     }
 
-    try {
-      setActionLoading(true)
-      if (editingPrice) {
-        await adminBillingApi.updatePrice(editingPrice.id, {
-          isActive: priceForm.isActive,
-        })
-        toast.success(t("adminStripe.priceUpdateSuccess"))
-      } else {
-        await adminBillingApi.createPrice({
-          productId: Number(priceForm.productId),
+    await mutate("price", {
+      request: () =>
+        adminBillingApi.createPrice({
+          productId: product.id,
+          provider: product.provider,
           providerPriceId: priceForm.providerPriceId.trim(),
           interval: priceForm.interval,
           currency: priceForm.currency,
           unitAmount: Number(priceForm.unitAmount),
           taxBehavior: priceForm.taxBehavior,
           isActive: priceForm.isActive,
-        })
-        toast.success(t("adminStripe.priceCreateSuccess"))
-      }
-      setIsPriceDialogOpen(false)
-      void reload()
-    } catch (error) {
-      toastApiError(error, t("adminStripe.priceSaveError"))
-    } finally {
-      setActionLoading(false)
-    }
+        }),
+      success: t("adminStripe.priceCreateSuccess"),
+      error: t("adminStripe.priceSaveError"),
+      onSuccess: () => setIsPriceDialogOpen(false),
+    })
   }
 
   const handleTogglePriceActive = async (
     price: StripePriceDTO,
   ): Promise<void> => {
-    try {
-      setActionLoading(true)
-      await adminBillingApi.updatePrice(price.id, {
-        isActive: !price.isActive,
-      })
-      toast.success(
-        t(price.isActive ? "adminStripe.priceDisabledSuccess" : "adminStripe.priceEnabledSuccess")
-      )
-      void reload()
-    } catch (error) {
-      toastApiError(error, t("adminStripe.priceUpdateError"))
-    } finally {
-      setActionLoading(false)
-    }
+    await mutate("price", {
+      request: () => adminBillingApi.updatePrice(price.id, { isActive: !price.isActive }),
+      success: t(price.isActive ? "adminStripe.priceDisabledSuccess" : "adminStripe.priceEnabledSuccess"),
+      error: t("adminStripe.priceUpdateError"),
+    })
   }
 
   const handleDeletePrice = async (price: StripePriceDTO): Promise<void> => {
@@ -288,16 +255,11 @@ export default function AdminStripePage(): React.ReactElement {
       return
     }
 
-    try {
-      setActionLoading(true)
-      await adminBillingApi.deletePrice(price.id)
-      toast.success(t("adminStripe.priceDeleteSuccess"))
-      void reload()
-    } catch (error) {
-      toastApiError(error, t("adminStripe.priceDeleteError"))
-    } finally {
-      setActionLoading(false)
-    }
+    await mutate("price", {
+      request: () => adminBillingApi.deletePrice(price.id),
+      success: t("adminStripe.priceDeleteSuccess"),
+      error: t("adminStripe.priceDeleteError"),
+    })
   }
 
   // Helpers
@@ -379,14 +341,7 @@ export default function AdminStripePage(): React.ReactElement {
             </TableHeader>
             <TableBody>
               {products.length === 0 ? (
-                <TableRow>
-                  <TableCell
-                    colSpan={4}
-                    className="text-center text-muted-foreground py-8"
-                  >
-                    {t("adminStripe.noProducts")}
-                  </TableCell>
-                </TableRow>
+                <EmptyTableRow colSpan={4}>{t("adminStripe.noProducts")}</EmptyTableRow>
               ) : (
                 products.map((product) => {
                   const productPrices = prices.filter(
@@ -418,7 +373,7 @@ export default function AdminStripePage(): React.ReactElement {
                             variant="outline"
                             size="sm"
                             onClick={() => openCreatePriceDialog(product.id)}
-                            disabled={actionLoading}
+                            disabled={isSaving}
                           >
                             <Plus className="h-4 w-4 mr-1" />
                             {t("adminStripe.addPrice")}
@@ -427,7 +382,7 @@ export default function AdminStripePage(): React.ReactElement {
                             variant="outline"
                             size="sm"
                             onClick={() => openEditProductDialog(product)}
-                            disabled={actionLoading}
+                            disabled={isSaving}
                             aria-label={t("adminStripe.editProductNamed", { name: getTierName(product) })}
                           >
                             <Pencil className="h-4 w-4" />
@@ -436,7 +391,7 @@ export default function AdminStripePage(): React.ReactElement {
                             variant="outline"
                             size="sm"
                             onClick={() => handleDeleteProduct(product)}
-                            disabled={actionLoading}
+                            disabled={isSaving}
                             aria-label={t("adminStripe.deleteProductNamed", { name: getTierName(product) })}
                           >
                             <Trash2 className="h-4 w-4 text-red-500" />
@@ -486,16 +441,11 @@ export default function AdminStripePage(): React.ReactElement {
             </TableHeader>
             <TableBody>
               {prices.length === 0 ? (
-                <TableRow>
-                  <TableCell
-                    colSpan={7}
-                    className="text-center text-muted-foreground py-8"
-                  >
-                    {products.length === 0
-                      ? t("adminStripe.linkProductFirst")
-                      : t("adminStripe.noPrices")}
-                  </TableCell>
-                </TableRow>
+                <EmptyTableRow colSpan={7}>
+                  {products.length === 0
+                    ? t("adminStripe.linkProductFirst")
+                    : t("adminStripe.noPrices")}
+                </EmptyTableRow>
               ) : (
                 prices.map((price) => (
                   <TableRow key={price.id}>
@@ -527,7 +477,7 @@ export default function AdminStripePage(): React.ReactElement {
                           variant="outline"
                           size="sm"
                           onClick={() => handleTogglePriceActive(price)}
-                          disabled={actionLoading}
+                          disabled={isSaving}
                         >
                           {price.isActive ? t("adminStripe.disable") : t("adminStripe.enable")}
                         </Button>
@@ -535,7 +485,7 @@ export default function AdminStripePage(): React.ReactElement {
                           variant="outline"
                           size="sm"
                           onClick={() => handleDeletePrice(price)}
-                          disabled={actionLoading}
+                          disabled={isSaving}
                           aria-label={t("adminStripe.deletePriceNamed", { id: price.providerPriceId })}
                         >
                           <Trash2 className="h-4 w-4 text-red-500" />
@@ -608,12 +558,12 @@ export default function AdminStripePage(): React.ReactElement {
             <Button
               variant="outline"
               onClick={() => setIsProductDialogOpen(false)}
-              disabled={actionLoading}
+              disabled={isSaving}
             >
               {t("adminStripe.cancel")}
             </Button>
-            <Button onClick={handleProductSubmit} disabled={actionLoading}>
-              {actionLoading && (
+            <Button onClick={handleProductSubmit} disabled={isSaving}>
+              {isSaving && (
                 <Loader2 className="h-4 w-4 mr-2 animate-spin" />
               )}
               {editingProduct ? t("adminStripe.update") : t("adminStripe.linkProduct")}
@@ -627,7 +577,7 @@ export default function AdminStripePage(): React.ReactElement {
         <DialogContent className="max-w-md">
           <DialogHeader>
             <DialogTitle>
-              {editingPrice ? t("adminStripe.editPrice") : t("adminStripe.addStripePrice")}
+              {t("adminStripe.addStripePrice")}
             </DialogTitle>
             <DialogDescription>
               {t("adminStripe.priceDialogDescription")}
@@ -641,7 +591,6 @@ export default function AdminStripePage(): React.ReactElement {
                 onValueChange={(v) =>
                   setPriceForm((prev) => ({ ...prev, productId: v }))
                 }
-                disabled={!!editingPrice}
               >
                 <SelectTrigger id="price-product">
                   <SelectValue placeholder={t("adminStripe.selectProduct")} />
@@ -667,7 +616,6 @@ export default function AdminStripePage(): React.ReactElement {
                     providerPriceId: e.target.value,
                   }))
                 }
-                disabled={!!editingPrice}
               />
             </div>
             <div className="grid grid-cols-2 gap-4">
@@ -681,7 +629,6 @@ export default function AdminStripePage(): React.ReactElement {
                       interval: v as "month" | "year",
                     }))
                   }
-                  disabled={!!editingPrice}
                 >
                   <SelectTrigger id="price-interval">
                     <SelectValue />
@@ -699,7 +646,6 @@ export default function AdminStripePage(): React.ReactElement {
                   onValueChange={(v) =>
                     setPriceForm((prev) => ({ ...prev, currency: v }))
                   }
-                  disabled={!!editingPrice}
                 >
                   <SelectTrigger id="price-currency">
                     <SelectValue />
@@ -725,7 +671,6 @@ export default function AdminStripePage(): React.ReactElement {
                       unitAmount: e.target.value,
                     }))
                   }
-                  disabled={!!editingPrice}
                 />
               </div>
               <div>
@@ -738,7 +683,6 @@ export default function AdminStripePage(): React.ReactElement {
                       taxBehavior: v as "inclusive" | "exclusive",
                     }))
                   }
-                  disabled={!!editingPrice}
                 >
                   <SelectTrigger id="price-tax">
                     <SelectValue />
@@ -769,15 +713,15 @@ export default function AdminStripePage(): React.ReactElement {
             <Button
               variant="outline"
               onClick={() => setIsPriceDialogOpen(false)}
-              disabled={actionLoading}
+              disabled={isSaving}
             >
               {t("adminStripe.cancel")}
             </Button>
-            <Button onClick={handlePriceSubmit} disabled={actionLoading}>
-              {actionLoading && (
+            <Button onClick={handlePriceSubmit} disabled={isSaving}>
+              {isSaving && (
                 <Loader2 className="h-4 w-4 mr-2 animate-spin" />
               )}
-              {editingPrice ? t("adminStripe.update") : t("adminStripe.addPrice")}
+              {t("adminStripe.addPrice")}
             </Button>
           </DialogFooter>
         </DialogContent>
