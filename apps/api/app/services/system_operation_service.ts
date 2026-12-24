@@ -1,6 +1,6 @@
 import logger from '@adonisjs/core/services/logger'
 import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
-import { setRlsContext, setSystemRlsContext } from '#utils/rls_context'
+import { ensureTenantRlsContext, setRlsContext, setSystemRlsContext } from '#utils/rls_context'
 import { runInRlsTransaction } from '#utils/rls_transaction'
 import ProcessedWebhookEvent from '#models/processed_webhook_event'
 import { DateTime } from 'luxon'
@@ -91,6 +91,8 @@ export default class SystemOperationService {
    * - Used when HttpContext is not available (webhooks, scheduled jobs)
    * - The tenantId should come from verified data (e.g., Stripe webhook payload)
    * - userId defaults to 0 (system) unless a specific user context is needed
+   * - Never call it without a userId from a service that plugin routes or jobs can reach:
+   *   it shares their connection, see withoutSystemIdentity()
    *
    * @param tenantId - The tenant to set context for
    * @param callback - Function to execute with tenant context
@@ -103,6 +105,26 @@ export default class SystemOperationService {
     userId?: number
   ): Promise<T> {
     return runInRlsTransaction((trx) => setRlsContext(trx, tenantId, userId), callback)
+  }
+
+  /**
+   * Execute an operation on a tenant's data that the policies allow without the system
+   * identity. The open transaction keeps its RLS context when it is bound to this tenant.
+   *
+   * Use this in services that plugin routes or jobs can reach: a query that the plugin runs
+   * in parallel shares the connection, and as the system it would see every tenant.
+   *
+   * @param tenantId - The tenant whose data is needed
+   * @param callback - Function to execute with tenant context
+   * @param userId - User to act for when no context of this tenant is open (nobody by default)
+   * @returns Result of the callback
+   */
+  async withoutSystemIdentity<T>(
+    tenantId: number,
+    callback: (trx: TransactionClientContract) => Promise<T>,
+    userId?: number
+  ): Promise<T> {
+    return runInRlsTransaction((trx) => ensureTenantRlsContext(trx, tenantId, userId), callback)
   }
 }
 

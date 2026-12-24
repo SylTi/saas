@@ -295,7 +295,7 @@ export default class AuthTokenService {
     }
 
     // auth_tokens rows are only visible inside the RLS context of their own tenant
-    return systemOps.withTenantContext(input.expectedTenantId, async (trx) => {
+    return systemOps.withoutSystemIdentity(input.expectedTenantId, async (trx) => {
       const query = AuthToken.query({ client: trx })
         .where('tenant_id', input.expectedTenantId)
         .andWhere('plugin_id', input.pluginId)

@@ -21,9 +21,9 @@ const CASES: Array<[string, Partial<Subscription>, 'pro' | 'free']> = [
 test.group('Subscription access', (group) => {
   group.each.setup(() => {
     sinon
-      .stub(systemOps, 'withTenantContext')
+      .stub(systemOps, 'withoutSystemIdentity')
       .callsFake((async (_tenantId: number, callback: (trx: never) => Promise<unknown>) =>
-        callback({} as never)) as typeof systemOps.withTenantContext)
+        callback({} as never)) as typeof systemOps.withoutSystemIdentity)
     const freeTier = Object.assign(new SubscriptionTier(), { slug: 'free', level: 0 })
     sinon.stub(SubscriptionTier, 'getDefaultTier').resolves(freeTier)
   })

@@ -67,6 +67,33 @@ export async function setTenantOnlyRlsContext(
 }
 
 /**
+ * Set RLS context for work on a tenant that does not need the system identity.
+ *
+ * A transaction that is already bound to the tenant keeps its context: it may be the one that
+ * a plugin queries in parallel, and those queries would run with whatever is set here.
+ *
+ * @param userId - User to act for when the context has to be set; nobody when omitted
+ */
+export async function ensureTenantRlsContext(
+  trx: TransactionClientContract,
+  tenantId: number,
+  userId?: number
+): Promise<void> {
+  const { rows } = await trx.rawQuery<{ rows: Array<{ tenant_id: string | null }> }>(
+    "SELECT current_setting('app.tenant_id', true) AS tenant_id"
+  )
+  if (rows[0]?.tenant_id === String(tenantId)) {
+    return
+  }
+
+  if (userId === undefined) {
+    await setTenantOnlyRlsContext(trx, tenantId)
+  } else {
+    await setRlsContext(trx, tenantId, userId)
+  }
+}
+
+/**
  * Set RLS context for system operations that don't have a specific tenant.
  * This sets user_id=0 and tenant_id=0 as the SYSTEM IDENTITY.
  *

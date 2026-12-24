@@ -3,7 +3,14 @@ import request from 'supertest'
 import type { HttpContext } from '@adonisjs/core/http'
 import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
 import { DateTime } from 'luxon'
-import { pluginRegistry, type PluginManifest, type PluginStateService } from '@saas/plugins-core'
+import {
+  pluginRegistry,
+  type PluginAuthTokensService,
+  type PluginBillingService,
+  type PluginHttpContext,
+  type PluginManifest,
+  type PluginStateService,
+} from '@saas/plugins-core'
 import DiscountCode from '#models/discount_code'
 import DiscountCodeUsage from '#models/discount_code_usage'
 import LoginHistory from '#models/login_history'
@@ -15,9 +22,16 @@ import TenantInvitation from '#models/tenant_invitation'
 import type User from '#models/user'
 import { runPluginJobs } from '#services/plugins/plugin_job_runner'
 import { pluginJobRegistry } from '#services/plugins/plugin_job_registry'
+import { resolveTenantSubscription } from '#services/tenant_subscription_resolver'
 import { truncateAllTables } from '../bootstrap.js'
 import { mountPluginFixture, setPluginEnabled } from './helpers/plugin_fixtures.js'
-import { BASE_URL, adminDb, createTenant, uniqueId } from './helpers/plugin_purchase_fixtures.js'
+import {
+  BASE_URL,
+  adminDb,
+  createTenant,
+  loginAndGetCookie,
+  uniqueId,
+} from './helpers/plugin_purchase_fixtures.js'
 
 const PLUGIN_ID = 'isolation-demo'
 const RLS_VIOLATION = /violates row-level security policy/
@@ -31,18 +45,27 @@ const manifest: PluginManifest = {
     { capability: 'app:routes', reason: 'Test' },
     { capability: 'app:db:write', reason: 'Test' },
     { capability: 'app:jobs', reason: 'Test' },
+    { capability: 'app:billing:read', reason: 'Test' },
   ],
 }
 
 type TenantFixture = { tenant: Tenant; owner: User }
-type Probe = (tenantDb: TransactionClientContract) => Promise<void>
+type Probe = (tenantDb: TransactionClientContract, ctx?: PluginHttpContext) => Promise<void>
 
 /** What the plugin does with the transaction it is given. Errors reach the test through run() */
 let probe: Probe = async () => {}
 let pluginState: PluginStateService
+let billing: PluginBillingService
+let authTokens: PluginAuthTokensService
 
 await mountPluginFixture(manifest, async (context) => {
   pluginState = context.pluginState
+  billing = context.billing
+  authTokens = context.authTokens
+  await context.routes.post('/probe', async (ctx) => {
+    await probe(ctx.tenantDb as TransactionClientContract, ctx)
+    ;(ctx as unknown as HttpContext).response.noContent()
+  })
   await context.routes.post(
     '/public/:tenantId/probe',
     async (ctx) => {
@@ -115,6 +138,31 @@ async function useRuntimeRole(tenantDb: TransactionClientContract): Promise<void
   await tenantDb.rawQuery('SET LOCAL ROLE app_user')
 }
 
+/**
+ * What the plugin's own queries see while a core service it called is running: the actor of
+ * the connection, and the tenants whose subscription is visible.
+ */
+async function observeDuring(
+  tenantDb: TransactionClientContract,
+  callCoreService: () => Promise<unknown>
+): Promise<{ actors: string[]; tenantIds: number[] }> {
+  const actors = new Set<string>()
+  const tenantIds = new Set<number>()
+  const observe = async (): Promise<void> => {
+    for (let i = 0; i < 20; i++) {
+      const { rows } = await tenantDb.rawQuery(
+        "SELECT tenant_id, current_setting('app.user_id') AS actor FROM subscriptions"
+      )
+      for (const row of rows) {
+        actors.add(row.actor)
+        tenantIds.add(row.tenant_id)
+      }
+    }
+  }
+  await Promise.all([callCoreService(), observe()])
+  return { actors: [...actors], tenantIds: [...tenantIds] }
+}
+
 test.group('Plugin work without a user stays in its tenant', (group) => {
   let own: TenantFixture
   let other: TenantFixture
@@ -140,6 +188,16 @@ test.group('Plugin work without a user stays in its tenant', (group) => {
     }
   }
 
+  async function requestPrivateRoute(): Promise<void> {
+    const response = await request(BASE_URL)
+      .post(`/api/v1/apps/${PLUGIN_ID}/probe`)
+      .set('Cookie', await loginAndGetCookie(own.owner.email))
+      .set('X-Tenant-ID', String(own.tenant.id))
+    if (response.status !== 204) {
+      throw new Error(`The private route answered ${response.status}`)
+    }
+  }
+
   async function runJob(): Promise<void> {
     const [{ status }] = await runPluginJobs(pluginJobRegistry.list({ pluginId: PLUGIN_ID }))
     if (status !== 'completed') {
@@ -151,16 +209,21 @@ test.group('Plugin work without a user stays in its tenant', (group) => {
   async function run(entryPoint: string, callback: Probe): Promise<void> {
     const { promise, resolve, reject } = Promise.withResolvers<void>()
     promise.catch(() => {})
-    probe = async (tenantDb) => {
+    probe = async (tenantDb, ctx) => {
       try {
-        await callback(tenantDb)
+        await callback(tenantDb, ctx)
         resolve()
       } catch (error) {
         reject(error)
         throw error
       }
     }
-    const entry = entryPoint === 'public route' ? requestPublicRoute() : runJob()
+    const entryPoints: Record<string, () => Promise<void>> = {
+      'public route': requestPublicRoute,
+      'private route': requestPrivateRoute,
+      'job': runJob,
+    }
+    const entry = entryPoints[entryPoint]()
     // An entry point that never reaches the plugin must fail, not hang
     await Promise.race([promise, entry.then(() => promise)])
     await entry
@@ -244,5 +307,57 @@ test.group('Plugin work without a user stays in its tenant', (group) => {
 
       assert.isTrue(enabled)
       assert.deepEqual([...tenants], ['own'])
+    })
+
+  test('reading the plan from a {$self} leaves its parallel queries in their tenant')
+    .with(['public route', 'job'])
+    .run(async ({ assert }, entryPoint) => {
+      let plan = ''
+
+      await run(entryPoint, async (tenantDb) => {
+        await useRuntimeRole(tenantDb)
+        const seen = await observeDuring(tenantDb, async () => {
+          const { tier, subscription } = await resolveTenantSubscription(own.tenant.id)
+          plan = `${tier.slug} of tenant ${subscription?.tenantId}`
+        })
+
+        assert.deepEqual(seen, { actors: [''], tenantIds: [own.tenant.id] })
+      })
+
+      assert.equal(plan, `free of tenant ${own.tenant.id}`)
+    })
+
+  test('{service} on a private route leaves its parallel queries to the signed-in user')
+    .with([
+      {
+        service: 'billing.getSubscription()',
+        call: async (ctx: PluginHttpContext) => billing.getSubscription(ctx),
+        expected: { source: 'subscription' },
+      },
+      {
+        service: 'authTokens.validateToken()',
+        call: async (ctx: PluginHttpContext, tokenValue: string) =>
+          authTokens.validateToken(ctx, { tokenValue }),
+        expected: { valid: true },
+      },
+    ])
+    .run(async ({ assert }, { call, expected }) => {
+      let result: object = {}
+
+      await run('private route', async (tenantDb, ctx) => {
+        await useRuntimeRole(tenantDb)
+        const { tokenValue } = await authTokens.createToken(ctx!, {
+          kind: 'integration',
+          name: 'Probe',
+          scopes: ['probe:read'],
+        })
+        const seen = await observeDuring(tenantDb, async () => {
+          result = await call(ctx!, tokenValue)
+        })
+
+        assert.deepEqual(seen, { actors: [String(own.owner.id)], tenantIds: [own.tenant.id] })
+      })
+
+      assert.containSubset(result, expected)
     })
 })

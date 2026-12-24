@@ -560,11 +560,11 @@ test.group('AuthTokenService', (group) => {
     })
 
     // The test connection is a superuser and bypasses RLS: switch to the application role
-    const withTenantContext = systemOps.withTenantContext.bind(systemOps)
+    const withoutSystemIdentity = systemOps.withoutSystemIdentity.bind(systemOps)
     const stub = sinon
-      .stub(systemOps, 'withTenantContext')
+      .stub(systemOps, 'withoutSystemIdentity')
       .callsFake((tenantId, callback, userId) =>
-        withTenantContext(
+        withoutSystemIdentity(
           tenantId,
           async (trx) => {
             await trx.rawQuery('SET LOCAL ROLE app_user')

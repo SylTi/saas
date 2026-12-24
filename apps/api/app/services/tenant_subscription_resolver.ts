@@ -11,15 +11,17 @@ export type ResolvedTenantSubscription = {
 /**
  * Effective tier of a tenant: its active unexpired subscription tier, else the
  * default tier.
- * Sets the RLS context of the tenant, so it works outside the tenant's own request.
+ * Works outside the tenant's own request, and never raises the actor of the caller's
+ * transaction: plugin routes and jobs can reach this.
  *
- * @param userId - Member the tier is read for; the system identity when omitted
+ * @param userId - Member the tier is read for when no transaction is bound to the tenant yet;
+ *   nobody when omitted
  */
 export async function resolveTenantSubscription(
   tenantId: number,
   userId?: number
 ): Promise<ResolvedTenantSubscription> {
-  return systemOps.withTenantContext(
+  return systemOps.withoutSystemIdentity(
     tenantId,
     async (trx) => {
       const activeSubscription = await Subscription.getActiveForTenant(tenantId, trx)
