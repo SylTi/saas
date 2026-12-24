@@ -227,38 +227,6 @@ export function useNavigation(): NavigationContextType {
 }
 
 /**
- * Hook to get a specific nav section by ID.
- */
-export function useNavSection(sectionId: string): NavSectionWithIcons | undefined {
-  const { nav } = useNavigation()
-
-  return useMemo(() => {
-    // Search in all areas
-    for (const sections of [nav.main, nav.admin, nav.userMenu]) {
-      const section = sections.find((s) => s.id === sectionId)
-      if (section) return section
-    }
-    return undefined
-  }, [nav, sectionId])
-}
-
-/**
- * Hook to get main navigation sections.
- */
-export function useMainNav(): NavSectionWithIcons[] {
-  const { nav } = useNavigation()
-  return nav.main
-}
-
-/**
- * Hook to get admin navigation sections.
- */
-export function useAdminNav(): NavSectionWithIcons[] {
-  const { nav } = useNavigation()
-  return nav.admin
-}
-
-/**
  * Hook to get user menu sections.
  */
 export function useUserMenuNav(): NavSectionWithIcons[] {
