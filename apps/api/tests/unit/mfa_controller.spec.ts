@@ -64,17 +64,22 @@ test.group('MfaController', (group) => {
     assert.isTrue(ctx.response.ok.calledOnce)
   })
 
-  for (const [name, setup] of [
-    ['missing', undefined],
-    ['expired', { userId: 7, secret: 'S', backupCodeHashes: [], expiresAt: Date.now() - 1 }],
+  // Setups are built inside each test: an expiry computed when the file loads
+  // is already past once the suite takes more than a minute to reach it
+  for (const [name, buildSetup] of [
+    ['missing', () => undefined],
+    [
+      'expired',
+      () => ({ userId: 7, secret: 'S', backupCodeHashes: [], expiresAt: Date.now() - 1 }),
+    ],
     [
       'started by another user',
-      { userId: 8, secret: 'S', backupCodeHashes: [], expiresAt: Date.now() + 60_000 },
+      () => ({ userId: 8, secret: 'S', backupCodeHashes: [], expiresAt: Date.now() + 60_000 }),
     ],
   ] as const) {
     test(`enable rejects a setup that is ${name}`, async ({ assert }) => {
       const controller = new MfaController()
-      const ctx = createContext(setup)
+      const ctx = createContext(buildSetup())
       const enable = sandbox.stub(controller['mfaService'], 'enable')
 
       await controller.enable(ctx as never)
@@ -84,12 +89,12 @@ test.group('MfaController', (group) => {
     })
   }
 
-  const validSetup = {
+  const buildValidSetup = () => ({
     userId: 7,
     secret: 'SERVER-SECRET',
     backupCodeHashes: ['hash'],
     expiresAt: Date.now() + 60_000,
-  }
+  })
 
   for (const [name, currentPassword, message] of [
     ['missing', undefined, 'Enter your current password to enable MFA'],
@@ -97,7 +102,7 @@ test.group('MfaController', (group) => {
   ] as const) {
     test(`enable rejects a ${name} current password`, async ({ assert }) => {
       const controller = new MfaController()
-      const ctx = createContext(validSetup)
+      const ctx = createContext(buildValidSetup())
       ctx.auth.user.password = 'stored-hash'
       ctx.request.validateUsing.resolves({ code: '123456', currentPassword })
       sandbox.stub(ctx.auth.user, 'verifyPassword').resolves(false)
@@ -117,7 +122,7 @@ test.group('MfaController', (group) => {
 
   test('enable accepts the current password', async ({ assert }) => {
     const controller = new MfaController()
-    const ctx = createContext(validSetup)
+    const ctx = createContext(buildValidSetup())
     ctx.auth.user.password = 'stored-hash'
     ctx.request.validateUsing.resolves({ code: '123456', currentPassword: 'right-password' })
     const verifyPassword = sandbox.stub(ctx.auth.user, 'verifyPassword').resolves(true)
