@@ -1,5 +1,11 @@
 import { test } from '@japa/runner'
-import { canonicalizeEmail, getEmailLookupCandidates, isSameEmail } from '#utils/email'
+import {
+  canonicalizeEmail,
+  getEmailLookupCandidates,
+  isPlaceholderEmail,
+  isSameEmail,
+  placeholderEmail,
+} from '#utils/email'
 
 test.group('Email canonicalization', () => {
   test('maps the spellings of one mailbox to one address', async ({ assert }) => {
@@ -19,6 +25,14 @@ test.group('Email canonicalization', () => {
     assert.isTrue(await isSameEmail('John.Doe@Gmail.com', 'johndoe+news@gmail.com'))
     assert.isFalse(await isSameEmail('a@yahoo.com', 'a-b@yahoo.com'))
     assert.isFalse(await isSameEmail('+one@gmail.com', '+two@gmail.com'))
+  })
+
+  test('recognizes the address of an account without an email', ({ assert }) => {
+    assert.equal(placeholderEmail('github', '42'), 'github_42@oauth.local')
+    assert.isTrue(isPlaceholderEmail(placeholderEmail('github', '42')))
+    assert.isTrue(isPlaceholderEmail('GitHub_42@OAuth.local'))
+    assert.isFalse(isPlaceholderEmail('user@example.com'))
+    assert.isFalse(isPlaceholderEmail('oauth.local@example.com'))
   })
 
   test('also looks up the address as a provider returned it', async ({ assert }) => {

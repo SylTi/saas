@@ -47,6 +47,20 @@ test.group('MailService', (group) => {
     assert.isFalse(output.includes(token))
   })
 
+  test('nothing is sent to a placeholder address', async ({ assert }) => {
+    const service = new MailService()
+    const send = sandbox.stub().resolves({ data: { id: 'mail-1' }, error: null })
+    service['resend'] = { emails: { send } } as never
+    const mail = { subject: 'Hello', html: '<p>Hello</p>' }
+
+    const result = await service.send({ ...mail, to: 'github_42@oauth.local' })
+    assert.isFalse(result.success)
+    assert.isFalse(send.called)
+
+    await service.send({ ...mail, to: ['github_42@oauth.local', 'user@example.com'] })
+    assert.deepEqual(send.firstCall.args[0].to, ['user@example.com'])
+  })
+
   test('the verification mail says that signing in is needed', async ({ assert }) => {
     const service = new MailService()
     const send = sandbox.stub(service, 'send').resolves({ success: true })

@@ -2,6 +2,8 @@ import { test } from '@japa/runner'
 import sinon from 'sinon'
 import AuthController from '#controllers/auth_controller'
 import User from '#models/user'
+import { AuditContext } from '#services/audit_context'
+import { AUDIT_EVENT_TYPES } from '#constants/audit_events'
 import { signInPolicy, SignInPolicyUnavailableError } from '#services/sign_in_policy'
 
 function createUser(): User {
@@ -171,4 +173,102 @@ test.group('AuthController sign-in', (group) => {
     assert.isTrue(save.calledOnce)
     assert.isTrue(logout.calledOnce)
   })
+})
+
+test.group('AuthController changePassword', (group) => {
+  const sandbox = sinon.createSandbox()
+  group.each.teardown(() => sandbox.restore())
+
+  test('an account without a password gets a link by email instead', async ({ assert }) => {
+    const user = Object.assign(createUser(), { email: 'user@example.com', password: null })
+    const conflict = sinon.stub()
+    const ctx = createContext({ currentPassword: 'anything', newPassword: 'newpassword123' })
+    const controller = new AuthController()
+    const change = sandbox.stub(controller['authService'], 'changePassword')
+    sandbox.stub(controller['authService'], 'createPasswordResetToken').resolves('token')
+    const mail = sandbox.stub(controller['mailService'], 'sendPasswordResetEmail').rejects()
+    const emit = sandbox.stub(AuditContext.prototype, 'emit')
+
+    await controller.changePassword({
+      ...ctx,
+      auth: { ...ctx.auth, user },
+      response: { ...ctx.response, conflict },
+    } as never)
+
+    assert.isTrue(mail.calledOnceWithExactly('user@example.com', 'token', undefined))
+    assert.isTrue(
+      emit.calledOnceWithExactly(AUDIT_EVENT_TYPES.AUTH_PASSWORD_RESET_REQUEST, {
+        type: 'user',
+        id: 7,
+      })
+    )
+    assert.deepEqual(conflict.args, [
+      [
+        {
+          error: 'PasswordNotSet',
+          message: 'Your account has no password yet. We have emailed you a link to set one.',
+        },
+      ],
+    ])
+    assert.isFalse(change.called)
+    assert.isFalse(ctx.auth.use.called)
+  })
+
+  for (const [name, mfaEnabled, mfaCode, isValid, refusal] of [
+    ['sets it without a second factor', false, undefined, false, null],
+    ['sets it with a valid code', true, '123456', true, null],
+    [
+      'asks for a missing code',
+      true,
+      undefined,
+      false,
+      'Enter an authenticator or backup code to set a password',
+    ],
+    ['refuses a wrong code', true, '123456', false, 'Invalid verification code'],
+  ] as const) {
+    test(`first password of an account that no email reaches: ${name}`, async ({ assert }) => {
+      const user = Object.assign(createUser(), {
+        email: 'github_42@oauth.local',
+        password: null,
+        mfaEnabled,
+      })
+      user.$isPersisted = true
+      user.$hydrateOriginals()
+      const save = sandbox.stub(user, 'save').callsFake(async () => {
+        User.revokeSessionsOnCredentialChange(user)
+        return user
+      })
+      const ctx = createContext({ currentPassword: 'any', newPassword: 'newpassword123', mfaCode })
+      const login = sinon.stub().resolves()
+      ctx.auth.use.returns({ login })
+      const badRequest = sinon.stub()
+      const controller = new AuthController()
+      const verify = sandbox.stub(controller['mfaService'], 'verifyUserMfa').resolves(isValid)
+      const createToken = sandbox.stub(controller['authService'], 'createPasswordResetToken')
+      const mail = sandbox.stub(controller['mailService'], 'sendPasswordResetEmail')
+      sandbox.stub(AuditContext.prototype, 'emit')
+
+      await controller.changePassword({
+        ...ctx,
+        auth: { ...ctx.auth, user },
+        response: { ...ctx.response, badRequest },
+      } as never)
+
+      assert.isFalse(createToken.called)
+      assert.isFalse(mail.called)
+      assert.deepEqual(verify.args, mfaCode ? [[user, mfaCode]] : [])
+      if (refusal) {
+        assert.deepEqual(badRequest.args, [[{ error: 'InvalidCode', message: refusal }]])
+        assert.isNull(user.password)
+        assert.isFalse(save.called)
+        assert.isFalse(login.called)
+      } else {
+        assert.equal(user.password, 'newpassword123')
+        // The other sessions carry the previous version
+        assert.equal(user.sessionVersion, 3)
+        assert.isTrue(login.calledOnceWithExactly(user))
+        assert.isTrue(ctx.response.ok.calledOnce)
+      }
+    })
+  }
 })

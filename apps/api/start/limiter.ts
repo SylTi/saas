@@ -14,7 +14,14 @@ import limiter from '@adonisjs/limiter/services/main'
 import type { HttpContext } from '@adonisjs/core/http'
 import type { MiddlewareFn } from '@adonisjs/core/types/http'
 import env from '#start/env'
-import { clientIpKey, loginAccountKey, mfaChallengeKey, userKey } from '#utils/rate_limit_keys'
+import { isPlaceholderEmail } from '#utils/email'
+import {
+  clientIpKey,
+  forgotPasswordKey,
+  loginAccountKey,
+  mfaChallengeKey,
+  userKey,
+} from '#utils/rate_limit_keys'
 
 const isTestEnv = env.get('NODE_ENV') === 'test'
 
@@ -63,7 +70,7 @@ export const registerThrottle = defineThrottle(
 )
 
 /**
- * Forgot password throttle: 3 attempts per hour per IP
+ * Forgot password throttle: 3 attempts per hour per IP, or per user when signed in
  * Prevent email bombing
  * Disabled in test environment
  */
@@ -71,8 +78,18 @@ export const forgotPasswordThrottle = defineThrottle(
   'forgotPassword',
   3,
   '1 hour',
-  (ctx) => `forgot_${clientIpKey(ctx.request.ip())}`
+  forgotPasswordKey
 )
+
+/**
+ * A password change by an account without a password sends a reset mail instead, so it
+ * uses the forgot password allowance. Any other password change is not limited here.
+ */
+export const firstPasswordMailThrottle: MiddlewareFn = (ctx, next) => {
+  const user = ctx.auth.user
+  const sendsMail = user && !user.password && !isPlaceholderEmail(user.email)
+  return sendsMail ? forgotPasswordThrottle(ctx, next) : next()
+}
 
 /**
  * Admin routes throttle: More generous but still protected

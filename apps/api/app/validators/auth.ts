@@ -109,5 +109,7 @@ export const changePasswordValidator = vine.compile(
     currentPassword: vine.string(),
     newPassword: vine.string().minLength(8).maxLength(128),
     newPasswordConfirmation: vine.string().sameAs('newPassword'),
+    // TOTP or backup code, only read for a first password set from the session
+    mfaCode: vine.string().minLength(6).maxLength(11).optional(),
   })
 )

@@ -118,7 +118,8 @@ export type ProfileFormData = z.infer<typeof profileSchema>
 
 /**
  * Change password form validation
- * Backend: currentPassword (required), newPassword (8-128), newPasswordConfirmation (same as newPassword)
+ * Backend: currentPassword (required), newPassword (8-128), newPasswordConfirmation (same as newPassword),
+ * mfaCode (optional, TOTP or backup code)
  */
 export const changePasswordSchema = z.object({
   currentPassword: z.string().min(1, 'Current password is required'),
@@ -127,6 +128,7 @@ export const changePasswordSchema = z.object({
     .min(8, 'Password must be at least 8 characters')
     .max(128, 'Password must be at most 128 characters'),
   newPasswordConfirmation: z.string(),
+  mfaCode: mfaOrBackupCode.optional().or(z.literal('')),
 }).refine((data) => data.newPassword === data.newPasswordConfirmation, {
   message: "Passwords don't match",
   path: ['newPasswordConfirmation'],

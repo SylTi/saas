@@ -317,7 +317,17 @@ test.group('OAuthController callback', (group) => {
 
     await controller.callback(ctx as never)
 
-    assert.deepInclude(create.firstCall.args[0], { userId: 7, providerUserId: 'provider-id' })
+    assert.deepEqual(create.firstCall.args[0], {
+      userId: 7,
+      provider: 'google',
+      providerUserId: 'provider-id',
+      email: 'user@example.com',
+      name: 'User',
+      avatarUrl: null,
+      accessToken: 'access-token',
+      refreshToken: null,
+      tokenExpiresAt: null,
+    })
     assert.isTrue(
       audit.calledOnceWith(
         sinon.match({ type: 'auth.provider.link', actor: { type: 'user', id: 7 } })

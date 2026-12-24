@@ -89,6 +89,7 @@ export const authApi = {
     currentPassword: string;
     newPassword: string;
     newPasswordConfirmation: string;
+    mfaCode?: string;
   }): Promise<void> {
     await api.put("/api/v1/auth/password", data);
   },

@@ -28,6 +28,14 @@ export function userKey(ctx: HttpContext): string {
 }
 
 /**
+ * Rate limit key for password reset mails: the signed-in user who asks for a first
+ * password, or the client address on the public form.
+ */
+export function forgotPasswordKey(ctx: HttpContext): string {
+  return ctx.auth?.user ? userKey(ctx) : `forgot_${clientIpKey(ctx.request.ip())}`
+}
+
+/**
  * Rate limit key for the account waiting for its second factor. Without a pending
  * sign-in no code is checked, so the request is counted per address.
  */

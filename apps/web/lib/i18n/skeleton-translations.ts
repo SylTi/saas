@@ -297,6 +297,9 @@ export const SKELETON_TRANSLATIONS: PluginTranslations = {
     'security.confirmNewPassword': 'Confirm new password',
     'security.changing': 'Changing...',
     'security.changePassword': 'Change password',
+    'security.passwordCodeLabel': 'Authenticator or backup code',
+    'security.passwordLinkSent':
+      'Your account has no password yet. We sent you an email with a link to set one.',
     'security.copyFailed':
       'Your browser blocked the copy. Select the codes and copy them by hand.',
     'security.enablePasswordHint':
@@ -934,6 +937,9 @@ export const SKELETON_TRANSLATIONS: PluginTranslations = {
     'security.title': 'Sécurité',
     'security.subtitle': 'Gérez vos paramètres de sécurité',
     'security.currentPassword': 'Mot de passe actuel',
+    'security.passwordCodeLabel': "Code d'authentification ou code de secours",
+    'security.passwordLinkSent':
+      "Votre compte n'a pas encore de mot de passe. Nous vous avons envoyé un e-mail avec un lien pour en définir un.",
     'security.copyFailed':
       'Votre navigateur a bloqué la copie. Sélectionnez les codes et copiez-les à la main.',
     'security.enablePasswordHint':

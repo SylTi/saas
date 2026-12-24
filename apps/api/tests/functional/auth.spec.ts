@@ -3,6 +3,7 @@ import type { Assert } from '@japa/assert'
 import request from 'supertest'
 import sinon from 'sinon'
 import { DateTime } from 'luxon'
+import db from '@adonisjs/lucid/services/db'
 import User from '#models/user'
 import AuthToken from '#models/auth_token'
 import EmailVerificationToken from '#models/email_verification_token'
@@ -222,6 +223,26 @@ test.group('Session revocation', (group) => {
     )
     assert.match(cleared ?? '', /Max-Age=-1|Expires=Thu, 01 Jan 1970/i)
     await assertSession(response.headers['set-cookie'] as unknown as string[], 200)
+  })
+
+  test('a session cannot set the first password of an account', async ({ assert }) => {
+    const { user, cookies } = await createUserAndLogin(`${uniqueId()}@example.com`, 'password123')
+    // Not through the model, which would end the session
+    await db.from('users').where('id', user.id).update({ password: null })
+
+    const response = await request(BASE_URL)
+      .put('/api/v1/auth/password')
+      .set('Cookie', cookies)
+      .send({
+        currentPassword: 'anything',
+        newPassword: 'newpassword123',
+        newPasswordConfirmation: 'newpassword123',
+      })
+      .expect(409)
+
+    assert.equal(response.body.error, 'PasswordNotSet')
+    await user.refresh()
+    assert.isNull(user.password)
   })
 
   test('password reset ends every session', async () => {

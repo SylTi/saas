@@ -24,6 +24,19 @@ export async function canonicalizeEmail(email: string): Promise<string> {
   return canonical || email.trim().toLowerCase()
 }
 
+const PLACEHOLDER_DOMAIN = '@oauth.local'
+
+/**
+ * Address stored for an account whose provider gave no verified email. No email reaches it.
+ */
+export function placeholderEmail(provider: string, providerUserId: string): string {
+  return `${provider}_${providerUserId}${PLACEHOLDER_DOMAIN}`
+}
+
+export function isPlaceholderEmail(email: string): boolean {
+  return email.toLowerCase().endsWith(PLACEHOLDER_DOMAIN)
+}
+
 /**
  * Stored forms an address can have, most relevant first. Accounts created through
  * a provider used to keep the address exactly as the provider returned it.

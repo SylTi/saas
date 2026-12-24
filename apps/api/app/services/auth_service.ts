@@ -275,14 +275,17 @@ export default class AuthService {
 
   /**
    * Change user password
+   *
+   * The current password proves that the owner of the account asks for it. An account without a
+   * password (created through a provider) has no such proof, and a stolen session must not become
+   * a permanent credential: its first password is set with resetPassword(), from a link sent to
+   * the address of the account. The controller handles accounts that no email can reach.
+   *
+   * @returns false when the current password is wrong or the account has none
    */
   async changePassword(user: User, currentPassword: string, newPassword: string): Promise<boolean> {
-    // Verify current password
-    if (user.password) {
-      const isValid = await hash.verify(user.password, currentPassword)
-      if (!isValid) {
-        return false
-      }
+    if (!user.password || !(await user.verifyPassword(currentPassword))) {
+      return false
     }
 
     user.password = newPassword

@@ -24,7 +24,7 @@ import { useAuth } from '@/contexts/auth-context'
 import { useI18n } from '@/contexts/i18n-context'
 import { mfaApi, authApi } from '@/lib/auth'
 import { ApiError, logoutEverywhere } from '@/lib/api'
-import { toastApiError } from '@/lib/api-error'
+import { getErrorMessage, toastApiError } from '@/lib/api-error'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { mfaCodeSchema, disableMfaSchema, changePasswordSchema, type DisableMfaFormData, type ChangePasswordFormData } from '@/lib/validations'
 import type { MfaSetupDTO, MfaStatusDTO } from '@saas/shared'
@@ -47,6 +47,8 @@ export default function SecurityPage(): React.ReactElement {
   const [error, setError] = useState<string | null>(null)
   const [confirmLogoutEverywhere, setConfirmLogoutEverywhere] = useState(false)
   const [passwordError, setPasswordError] = useState<string | null>(null)
+  const [passwordLinkSent, setPasswordLinkSent] = useState(false)
+  const [passwordNeedsCode, setPasswordNeedsCode] = useState(false)
 
   const {
     register: registerMfa,
@@ -103,11 +105,7 @@ export default function SecurityPage(): React.ReactElement {
       setSetupData(data)
       setShowSetup(true)
     } catch (err) {
-      if (err instanceof ApiError) {
-        setError(err.message)
-      } else {
-        setError(t('security.failedStartMfaSetup'))
-      }
+      setError(getErrorMessage(err, t('security.failedStartMfaSetup')))
     }
   }
 
@@ -127,11 +125,7 @@ export default function SecurityPage(): React.ReactElement {
       resetMfa()
       toast.success(t('security.mfaEnabledSuccess'))
     } catch (err) {
-      if (err instanceof ApiError) {
-        setError(err.message)
-      } else {
-        setError(t('security.failedEnableMfa'))
-      }
+      setError(getErrorMessage(err, t('security.failedEnableMfa')))
     }
   }
 
@@ -145,30 +139,33 @@ export default function SecurityPage(): React.ReactElement {
       resetDisable()
       toast.success(t('security.mfaDisabledSuccess'))
     } catch (err) {
-      if (err instanceof ApiError) {
-        setError(err.message)
-      } else {
-        setError(t('security.failedDisableMfa'))
-      }
+      setError(getErrorMessage(err, t('security.failedDisableMfa')))
     }
   }
 
   const handleChangePassword = async (data: ChangePasswordFormData): Promise<void> => {
     try {
       setPasswordError(null)
+      setPasswordLinkSent(false)
       await authApi.changePassword({
         currentPassword: data.currentPassword,
         newPassword: data.newPassword,
         newPasswordConfirmation: data.newPasswordConfirmation,
+        ...(data.mfaCode ? { mfaCode: data.mfaCode } : {}),
       })
+      setPasswordNeedsCode(false)
       resetPassword()
       toast.success(t('security.passwordChangedSuccess'))
     } catch (err) {
-      if (err instanceof ApiError) {
-        setPasswordError(err.message)
-      } else {
-        setPasswordError(t('security.failedChangePassword'))
+      if (err instanceof ApiError && err.error === 'PasswordNotSet') {
+        resetPassword()
+        setPasswordLinkSent(true)
+        return
       }
+      if (err instanceof ApiError && err.error === 'InvalidCode') {
+        setPasswordNeedsCode(true)
+      }
+      setPasswordError(getErrorMessage(err, t('security.failedChangePassword')))
     }
   }
 
@@ -407,6 +404,12 @@ export default function SecurityPage(): React.ReactElement {
             </Alert>
           )}
 
+          {passwordLinkSent && (
+            <Alert className="mb-4">
+              <AlertDescription>{t('security.passwordLinkSent')}</AlertDescription>
+            </Alert>
+          )}
+
           <form onSubmit={handleSubmitPassword(handleChangePassword)} className="space-y-4 max-w-sm">
             <div>
               <Label htmlFor="currentPassword">{t('security.currentPassword')}</Label>
@@ -446,6 +449,23 @@ export default function SecurityPage(): React.ReactElement {
                 <p className="mt-1 text-sm text-destructive">{passwordErrors.newPasswordConfirmation.message}</p>
               )}
             </div>
+
+            {passwordNeedsCode && (
+              <div>
+                <Label htmlFor="passwordMfaCode">{t('security.passwordCodeLabel')}</Label>
+                <Input
+                  id="passwordMfaCode"
+                  type="text"
+                  maxLength={11}
+                  autoComplete="one-time-code"
+                  {...registerPassword('mfaCode')}
+                  className="mt-1"
+                />
+                {passwordErrors.mfaCode && (
+                  <p className="mt-1 text-sm text-destructive">{passwordErrors.mfaCode.message}</p>
+                )}
+              </div>
+            )}
 
             <Button type="submit" disabled={isSubmittingPassword}>
               {isSubmittingPassword ? (

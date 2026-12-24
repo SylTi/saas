@@ -16,14 +16,15 @@ import MfaService from '#services/mfa_service'
 import SignInService from '#services/sign_in_service'
 import { signInPolicy } from '#services/sign_in_policy'
 import { clearUserInfoCookie } from '#services/cookie_signing_service'
-import TenantMembership from '#models/tenant_membership'
+import { createPersonalTenant } from '#services/personal_tenant'
+import { isPlaceholderEmail } from '#utils/email'
 import Tenant from '#models/tenant'
 import SubscriptionTier from '#models/subscription_tier'
 import type User from '#models/user'
 import type { LoginMethod } from '#models/login_history'
-import { TENANT_ROLES } from '#constants/roles'
 import { AuditContext } from '#services/audit_context'
 import { AUDIT_EVENT_TYPES } from '#constants/audit_events'
+import { serializeTier } from '#services/subscription_tier_serializer'
 import { systemOps } from '#services/system_operation_service'
 import { resolveTenantSubscription } from '#services/tenant_subscription_resolver'
 import { hookRegistry } from '@saas/plugins-core'
@@ -78,21 +79,6 @@ export default class AuthController {
   private mfaService = new MfaService()
   private signIn = new SignInService()
 
-  private serializeTier(tier: SubscriptionTier) {
-    return {
-      id: tier.id,
-      slug: tier.slug,
-      name: tier.name,
-      description: null,
-      level: tier.level,
-      maxTeamMembers: tier.maxTeamMembers,
-      priceMonthly: tier.priceMonthly,
-      yearlyDiscountPercent: tier.yearlyDiscountPercent,
-      features: tier.features,
-      isActive: tier.isActive,
-    }
-  }
-
   /**
    * Get effective tier of the user's current tenant (tenant is the billing unit)
    */
@@ -140,32 +126,11 @@ export default class AuthController {
 
       const { user, verificationToken } = await this.authService.register(data, trx)
 
-      // Create personal tenant for every user (tenant is the billing unit)
-      const newPersonalTenant = await Tenant.createWithMainApp(
-        {
-          name: user.fullName || user.email.split('@')[0],
-          slug: `personal-${user.id}-${Date.now()}`,
-          type: 'personal',
-          ownerId: user.id,
-          balance: 0,
-          balanceCurrency: 'usd',
-        },
+      const newPersonalTenant = await createPersonalTenant(
+        user,
+        user.fullName || user.email.split('@')[0],
         trx
       )
-
-      // Add user as owner of their personal tenant
-      await TenantMembership.create(
-        {
-          userId: user.id,
-          tenantId: newPersonalTenant.id,
-          role: TENANT_ROLES.OWNER,
-        },
-        { client: trx }
-      )
-
-      // Set personal tenant as current tenant (users table has no RLS)
-      user.currentTenantId = newPersonalTenant.id
-      await user.save()
 
       // Join the inviting tenant, which becomes the current one
       let joined: { id: number; name: string; slug: string; role: string } | null = null
@@ -199,27 +164,25 @@ export default class AuthController {
       .catch((err) => logger.error({ err }, 'Failed to send verification email'))
 
     // Emit plugin hooks for personal tenant creation and registration
-    hookRegistry
-      .doAction('team:created', { tenantId: personalTenant.id, ownerId: user.id, type: 'personal' })
-      .catch(() => {})
-    hookRegistry
-      .doAction('auth:registered', {
-        userId: user.id,
-        email: user.email,
-        tenantId: personalTenant.id,
-      })
-      .catch(() => {})
+    void hookRegistry.doAction('team:created', {
+      tenantId: personalTenant.id,
+      ownerId: user.id,
+      type: 'personal',
+    })
+    void hookRegistry.doAction('auth:registered', {
+      userId: user.id,
+      email: user.email,
+      tenantId: personalTenant.id,
+    })
 
     // For new registrations with invitation, we can be more specific
     // since the invitation token already proves the user was invited
     if (joinedTenant) {
-      hookRegistry
-        .doAction('team:member_added', {
-          tenantId: joinedTenant.id,
-          userId: user.id,
-          role: joinedTenant.role,
-        })
-        .catch(() => {})
+      void hookRegistry.doAction('team:member_added', {
+        tenantId: joinedTenant.id,
+        userId: user.id,
+        role: joinedTenant.role,
+      })
 
       // Emit audit event for registration with invitation
       audit.emitWithActor(
@@ -402,7 +365,7 @@ export default class AuthController {
     const { request, response } = ctx
 
     if (await this.mfaService.verifyUserMfa(user, code)) {
-      hookRegistry.doAction('auth:mfa_verified', { userId: user.id }).catch(() => {})
+      void hookRegistry.doAction('auth:mfa_verified', { userId: user.id })
       return true
     }
 
@@ -450,7 +413,7 @@ export default class AuthController {
   /**
    * Signed-in user as returned by login and /auth/me
    */
-  private async serializeCurrentUser(user: User) {
+  private async serializeCurrentUser(user: User): Promise<Record<string, unknown>> {
     const currentTenantId = user.currentTenantId
     // No RLS context is set during sign-in, and tenants are only visible to their members
     const currentTenant = currentTenantId
@@ -479,7 +442,7 @@ export default class AuthController {
             balanceCurrency: currentTenant.balanceCurrency,
           }
         : null,
-      effectiveSubscriptionTier: this.serializeTier(effectiveTier),
+      effectiveSubscriptionTier: serializeTier(effectiveTier),
       emailVerified: user.emailVerified,
       mfaEnabled: user.mfaEnabled,
       avatarUrl: user.avatarUrl,
@@ -508,7 +471,7 @@ export default class AuthController {
         type: 'user',
         id: userId,
       })
-      hookRegistry.doAction('auth:logged_out', { userId }).catch(() => {})
+      void hookRegistry.doAction('auth:logged_out', { userId })
     }
 
     response.ok({
@@ -594,7 +557,7 @@ export default class AuthController {
       type: 'user',
       id: user.id,
     })
-    hookRegistry.doAction('auth:password_reset', { userId: user.id }).catch(() => {})
+    void hookRegistry.doAction('auth:password_reset', { userId: user.id })
 
     response.ok({
       message: 'Password has been reset successfully',
@@ -693,12 +656,27 @@ export default class AuthController {
   async changePassword(ctx: HttpContext): Promise<void> {
     const { request, response, auth } = ctx
     const audit = new AuditContext(ctx)
-    const { currentPassword, newPassword } = await request.validateUsing(changePasswordValidator)
+    const { currentPassword, newPassword, mfaCode } =
+      await request.validateUsing(changePasswordValidator)
     const user = auth.user!
 
-    const success = await this.authService.changePassword(user, currentPassword, newPassword)
+    // A session alone does not prove who asks: the first password is set from a link sent by email
+    if (!user.password && !isPlaceholderEmail(user.email)) {
+      const token = await this.authService.createPasswordResetToken(user)
+      this.mailService
+        .sendPasswordResetEmail(user.email, token, user.fullName ?? undefined)
+        .catch((err) => logger.error({ err }, 'Failed to send password reset email'))
+      audit.emit(AUDIT_EVENT_TYPES.AUTH_PASSWORD_RESET_REQUEST, { type: 'user', id: user.id })
+      response.conflict({
+        error: 'PasswordNotSet',
+        message: 'Your account has no password yet. We have emailed you a link to set one.',
+      })
+      return
+    }
 
-    if (!success) {
+    if (!user.password) {
+      if (!(await this.setFirstPassword(ctx, user, newPassword, mfaCode))) return
+    } else if (!(await this.authService.changePassword(user, currentPassword, newPassword))) {
       response.badRequest({
         error: 'InvalidPassword',
         message: 'Current password is incorrect',
@@ -715,6 +693,33 @@ export default class AuthController {
     response.ok({
       message: 'Password changed successfully',
     })
+  }
+
+  /**
+   * Set the first password of an account that no email can reach. Its session is the only proof
+   * there is, together with the second factor when one is enabled.
+   *
+   * @returns false when the second factor is missing or wrong, after sending the refusal
+   */
+  private async setFirstPassword(
+    { response }: HttpContext,
+    user: User,
+    newPassword: string,
+    mfaCode: string | undefined
+  ): Promise<boolean> {
+    if (user.mfaEnabled && !(mfaCode && (await this.mfaService.verifyUserMfa(user, mfaCode)))) {
+      response.badRequest({
+        error: 'InvalidCode',
+        message: mfaCode
+          ? 'Invalid verification code'
+          : 'Enter an authenticator or backup code to set a password',
+      })
+      return false
+    }
+
+    user.password = newPassword
+    await user.save()
+    return true
   }
 
   /**

@@ -1,6 +1,12 @@
 import { test } from '@japa/runner'
 import type { HttpContext } from '@adonisjs/core/http'
-import { clientIpKey, loginAccountKey, mfaChallengeKey, userKey } from '#utils/rate_limit_keys'
+import {
+  clientIpKey,
+  forgotPasswordKey,
+  loginAccountKey,
+  mfaChallengeKey,
+  userKey,
+} from '#utils/rate_limit_keys'
 
 function createContext(ip: string, userId?: number): HttpContext {
   return {
@@ -48,6 +54,13 @@ test.group('userKey', () => {
 
   test('falls back to the address for a guest', ({ assert }) => {
     assert.equal(userKey(createContext('203.0.113.7')), 'ip_203.0.113.7')
+  })
+})
+
+test.group('forgotPasswordKey', () => {
+  test('counts the public form by address and a signed-in request by user', ({ assert }) => {
+    assert.equal(forgotPasswordKey(createContext('203.0.113.7')), 'forgot_203.0.113.7')
+    assert.equal(forgotPasswordKey(createContext('203.0.113.7', 42)), 'user_42')
   })
 })
 

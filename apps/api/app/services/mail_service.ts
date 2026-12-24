@@ -2,6 +2,7 @@ import { Resend } from 'resend'
 import logger from '@adonisjs/core/services/logger'
 import env from '#start/env'
 import { buildInvitationUrl } from '#utils/invitation_url'
+import { isPlaceholderEmail } from '#utils/email'
 
 /**
  * Escape HTML special characters to prevent HTML injection in emails.
@@ -51,13 +52,18 @@ export default class MailService {
   }
 
   /**
-   * Send an email using Resend
+   * Send an email using Resend. Placeholder addresses are left out: no mailbox is behind them.
    */
   async send(options: EmailOptions): Promise<SendResult> {
+    const to = [options.to].flat().filter((address) => !isPlaceholderEmail(address))
+    if (to.length === 0) {
+      return { success: false, error: 'The account has no email address' }
+    }
+
     // If no Resend client, log to console (for development/test)
     if (!this.resend) {
       console.log('=== EMAIL (dev mode - no RESEND_API_KEY) ===')
-      console.log(`To: ${Array.isArray(options.to) ? options.to.join(', ') : options.to}`)
+      console.log(`To: ${to.join(', ')}`)
       console.log(`Subject: ${options.subject}`)
       console.log(`From: ${this.fromName} <${this.fromEmail}>`)
       console.log(
@@ -70,7 +76,7 @@ export default class MailService {
     try {
       const { data, error } = await this.resend.emails.send({
         from: `${this.fromName} <${this.fromEmail}>`,
-        to: options.to,
+        to,
         subject: options.subject,
         html: options.html,
         text: options.text,

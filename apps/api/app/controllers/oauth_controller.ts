@@ -5,16 +5,15 @@ import type { ModelAttributes } from '@adonisjs/lucid/types/model'
 import env from '#start/env'
 import User from '#models/user'
 import OAuthAccount from '#models/oauth_account'
-import Tenant from '#models/tenant'
-import TenantMembership from '#models/tenant_membership'
 import AuthService from '#services/auth_service'
 import SignInService from '#services/sign_in_service'
+import { createPersonalTenant } from '#services/personal_tenant'
 import { signInPolicy, SignInPolicyUnavailableError } from '#services/sign_in_policy'
 import { AuditContext } from '#services/audit_context'
 import { AUDIT_EVENT_TYPES, type AuditEventType } from '#constants/audit_events'
-import { USER_ROLES, TENANT_ROLES } from '#constants/roles'
+import { USER_ROLES } from '#constants/roles'
 import { systemOps } from '#services/system_operation_service'
-import { canonicalizeEmail } from '#utils/email'
+import { canonicalizeEmail, placeholderEmail } from '#utils/email'
 import { hookRegistry } from '@saas/plugins-core'
 
 // Supported providers (must match ally config)
@@ -292,20 +291,16 @@ export default class OAuthController {
       type: 'user',
       id: user.id,
     })
-    hookRegistry
-      .doAction('team:created', {
-        tenantId: user.currentTenantId!,
-        ownerId: user.id,
-        type: 'personal',
-      })
-      .catch(() => {})
-    hookRegistry
-      .doAction('auth:registered', {
-        userId: user.id,
-        email: user.email,
-        tenantId: user.currentTenantId,
-      })
-      .catch(() => {})
+    void hookRegistry.doAction('team:created', {
+      tenantId: user.currentTenantId!,
+      ownerId: user.id,
+      type: 'personal',
+    })
+    void hookRegistry.doAction('auth:registered', {
+      userId: user.id,
+      email: user.email,
+      tenantId: user.currentTenantId,
+    })
   }
 
   /**
@@ -437,23 +432,7 @@ export default class OAuthController {
         return this.redirectWithError(response, 'This account is already linked to another user')
       }
 
-      // Create the link
-      const expiresAt =
-        'expiresAt' in oauthUser.token && oauthUser.token.expiresAt
-          ? DateTime.fromJSDate(oauthUser.token.expiresAt)
-          : null
-
-      await OAuthAccount.create({
-        userId: user.id,
-        provider,
-        providerUserId: oauthUser.id,
-        email: oauthUser.email,
-        name: oauthUser.name,
-        avatarUrl: oauthUser.avatarUrl,
-        accessToken: oauthUser.token.token,
-        refreshToken: 'refreshToken' in oauthUser.token ? oauthUser.token.refreshToken : null,
-        tokenExpiresAt: expiresAt,
-      })
+      await OAuthAccount.create(this.providerAccountRow(user.id, oauthUser, provider))
 
       this.auditProviderChange(ctx, AUDIT_EVENT_TYPES.AUTH_PROVIDER_LINK, user, provider)
 
@@ -611,7 +590,7 @@ export default class OAuthController {
       // Create user (users table has no RLS)
       const user = await User.create(
         {
-          email: email ? await canonicalizeEmail(email) : `${provider}_${oauthUser.id}@oauth.local`,
+          email: email ? await canonicalizeEmail(email) : placeholderEmail(provider, oauthUser.id),
           fullName: oauthUser.name,
           avatarUrl: oauthUser.avatarUrl,
           role: USER_ROLES.USER,
@@ -623,32 +602,11 @@ export default class OAuthController {
         { client: trx }
       )
 
-      // Create personal tenant for the user (tenants has RLS - system context allows this)
-      const personalTenant = await Tenant.createWithMainApp(
-        {
-          name: oauthUser.name || email?.split('@')[0] || `User ${user.id}`,
-          slug: `personal-${user.id}-${Date.now()}`,
-          type: 'personal',
-          ownerId: user.id,
-          balance: 0,
-          balanceCurrency: 'usd',
-        },
+      await createPersonalTenant(
+        user,
+        oauthUser.name || email?.split('@')[0] || `User ${user.id}`,
         trx
       )
-
-      // Add user as owner of personal tenant (tenant_memberships has RLS)
-      await TenantMembership.create(
-        {
-          userId: user.id,
-          tenantId: personalTenant.id,
-          role: TENANT_ROLES.OWNER,
-        },
-        { client: trx }
-      )
-
-      // Set user's current tenant
-      user.currentTenantId = personalTenant.id
-      await user.useTransaction(trx).save()
 
       // Create OAuth account link (oauth_accounts has no RLS)
       await OAuthAccount.create(this.providerAccountRow(user.id, oauthUser, provider), {

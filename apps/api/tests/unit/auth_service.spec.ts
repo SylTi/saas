@@ -171,6 +171,40 @@ test.group('AuthService resetPassword', (group) => {
   })
 })
 
+test.group('AuthService changePassword', (group) => {
+  const sandbox = sinon.createSandbox()
+  group.each.teardown(() => sandbox.restore())
+
+  function createUser(password: string | null): { user: User; save: sinon.SinonStub } {
+    const user = Object.assign(new User(), { id: 7, password })
+    return { user, save: sandbox.stub(user, 'save').resolves(user) }
+  }
+
+  test('a session alone cannot set the first password', async ({ assert }) => {
+    const { user, save } = createUser(null)
+
+    assert.isFalse(await new AuthService().changePassword(user, 'anything', 'new-password'))
+    assert.isNull(user.password)
+    assert.isFalse(save.called)
+  })
+
+  test('requires the current password: {0}')
+    .with([
+      ['correct', true],
+      ['wrong', false],
+    ] as Array<[string, boolean]>)
+    .run(async ({ assert }, [, isValid]) => {
+      const { user, save } = createUser('hashed')
+      sandbox.stub(user, 'verifyPassword').resolves(isValid)
+
+      const changed = await new AuthService().changePassword(user, 'current', 'new-password')
+
+      assert.equal(changed, isValid)
+      assert.equal(user.password, isValid ? 'new-password' : 'hashed')
+      assert.equal(save.called, isValid)
+    })
+})
+
 test.group('AuthService verifyEmail', (group) => {
   const sandbox = sinon.createSandbox()
   group.each.teardown(() => sandbox.restore())
