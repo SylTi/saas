@@ -114,7 +114,7 @@ POST /api/v1/auth/mfa/setup
 }
 ```
 
-**Errors:** `400` `MfaAlreadyEnabled`
+**Errors:** `400` `MfaAlreadyEnabled`, `403` `RecentSignInRequired` (the account has no password and [the sign-in is not recent](#recent-sign-in))
 
 ### Enable MFA
 
@@ -237,13 +237,14 @@ PUT /api/v1/auth/password
 
 This route cannot set the first password of an account created through a provider. For such an account it changes nothing, emails a link for [the password reset](#reset-password) and returns `409`.
 
-When the provider gave no verified email, the account has a placeholder address that no email reaches. Only then does this route set the first password: the value of `currentPassword` is ignored, and `mfaCode` is required when two-factor authentication is enabled.
+When the provider gave no verified email, the account has a placeholder address that no email reaches. Only then does this route set the first password: the value of `currentPassword` is ignored, and `mfaCode` is required when two-factor authentication is enabled. Without two-factor authentication, [the sign-in must be recent](#recent-sign-in).
 
 **Response:** `200` with a `message`.
 
 **Errors:**
 - `400` `InvalidPassword` - The current password is wrong
 - `400` `InvalidCode` - Setting the first password needs `mfaCode`, which is missing or wrong
+- `403` `RecentSignInRequired` - Setting the first password needs a recent sign-in
 - `409` `PasswordNotSet` - The account has no password yet; a link to set one has been emailed
 - `503` `MailNotSent` - The account has no password yet, and the link to set one could not be emailed; try again later. A link sent before stays valid
 
@@ -259,7 +260,7 @@ POST /api/v1/auth/forgot-password
 
 **Request Body:** `{ "email": "..." }`
 
-**Response:** `200` with the same `message` whether or not the account exists.
+**Response:** `200` with the same `message` whether or not the account exists. The answer is also the same when the account reached its [limit](#rate-limits): no email is sent then, and the last link stays valid.
 
 ### Reset Password
 
@@ -420,7 +421,7 @@ GET /api/v1/auth/oauth/:provider/link
 
 **Authentication:** Required
 
-**Errors:** `400` `InvalidProvider`, `400` `AlreadyLinked`
+**Errors:** `400` `InvalidProvider`, `400` `AlreadyLinked`. When [the sign-in is not recent](#recent-sign-in), the browser is redirected to `/auth/callback?error=recent_sign_in_required` on the frontend instead of the provider.
 
 ### OAuth Link Callback
 
@@ -445,6 +446,16 @@ DELETE /api/v1/auth/oauth/:provider/unlink
 **Response:** `200` with a `message`, also when no account of this provider was linked.
 
 **Errors:** `400` `InvalidProvider`, `400` `CannotUnlink` (the account has no password and no other linked provider)
+
+### Recent Sign-In
+
+A session alone cannot add a lasting way into an account. These actions need a session opened less than 10 minutes ago, with any sign-in method:
+
+- [linking a provider](#link-an-oauth-account);
+- [setting up MFA](#set-up-mfa) on an account without a password;
+- [setting the first password](#change-password) of an account with a placeholder address and no MFA.
+
+Otherwise the API answers `403` `RecentSignInRequired`, or redirects when the route is opened by the browser. Sign out, sign in again and repeat the action. A request that checked a password or an MFA code and opened a new session (changing the password, enabling or disabling MFA) counts as a sign-in.
 
 ### Sessions and CSRF
 
@@ -506,7 +517,7 @@ A request over the limit gets `429`. "Address" is the client IP address (an IPv6
 | `POST /auth/login` | 5 per 15 minutes per address, and 20 per 15 minutes per account |
 | `POST /auth/mfa/challenge` | 5 per 15 minutes per address (shared with login), and 20 per 15 minutes per account |
 | `POST /auth/register` | 3 per hour per address |
-| `POST /auth/forgot-password` | 3 per hour per address |
+| `POST /auth/forgot-password` | 3 per hour per address. This route sends an account at most 5 emails per hour; further requests get the usual answer, not `429` |
 | `PUT /auth/password`, when it emails a link to set the first password | 3 per hour per user, on top of the limit below |
 | `POST /auth/reset-password` | 10 per hour per address |
 | `POST /auth/resend-verification` | 3 per hour per user |
@@ -526,7 +537,7 @@ Base prefix: `/api/v1/apps/collab`
 | Method | Endpoint | Description |
 |--------|----------|-------------|
 | POST | `/comments` | Create comment |
-| GET | `/comments` | List comments for a resource (`?resource_type=&resource_id=&limit=`) |
+| GET | `/comments` | List comments for a resource, oldest first (`?resource_type=&resource_id=&limit=&afterId=`) |
 | DELETE | `/comments/:id` | Delete comment |
 | POST | `/shares` | Create or update a share |
 | GET | `/shares` | List shares for a resource (`?resource_type=&resource_id=&limit=`) |
@@ -538,7 +549,9 @@ Request bodies:
 - `POST /comments`: `{ "resource_type", "resource_id", "body", "parent_id"? }`. `@<userId>` in `body` mentions a user. `body` has at most 10,000 characters.
 - `POST /shares`: `{ "resource_type", "resource_id", "shared_with_user_id", "permission"? }`. `permission` is `read` (default), `comment` or `manage`.
 
-`limit` goes from 1 to 200 (default 50). Creating returns `201`, deleting returns `200` with `{ "data": { "id": 1, "deleted": true } }`.
+`limit` goes from 1 to 200 (default 50). To read the next page of comments, send the `id` of the last one as `afterId`. A page with fewer than `limit` comments is the last.
+
+Creating returns `201`, deleting returns `200` with `{ "data": { "id": 1, "deleted": true } }`.
 
 Feature gates:
 - Disabled route features return `403` with `E_FEATURE_DISABLED`.
@@ -555,6 +568,7 @@ Roles, unless the plugin config sets other rights in `rbac.roles`:
 `rbac.roles.<role>` accepts `comment_create`, `comment_delete`, `share_create` and `share_manage`:
 - `share_create` lets a role list the shares of a resource, create shares and change its own.
 - `share_manage` includes `share_create` and extends it to the shares created by others.
+- `share_manage: false` without `share_create` refuses both: the role neither lists nor creates shares. Add `share_create: true` to let the role manage its own shares only.
 - The creator of a share can always revoke it. The owner always has every right.
 
 Errors:
@@ -564,7 +578,7 @@ Errors:
 
 Mentions:
 - Only members of the tenant are recorded. Mentioning oneself does nothing.
-- A mentioned member gets a `collab.mention.created` notification.
+- A mentioned member gets a `collab.mention.created` notification that links to `/apps/collab/resources/<resource_type>/<resource_id>`, where the comments of the resource are shown.
 - For a comment made with `POST /comments`, the notification is sent at once.
 - For a comment made on a wiki page with the wiki plugin's route, the job `collab:notify-mentions` sends it, 100 mentions per tenant and run. Schedule it every minute (see "Tâches planifiées des plugins" in the README): without it these mentions are recorded but never notified. The job drops mentions that are already read, older than a day or in a deleted comment, and those of a tenant whose `mentions` feature is off.
 
@@ -608,6 +622,9 @@ Storage:
 - The operator chooses where files are stored, with the `FILES_STORAGE_*` environment variables of the API (see `apps/api/.env.example`). Drivers: `local`, `aws_s3`, `cloudflare_r2`, `backblaze_b2`, `gcs`, `azure_blob`.
 - Without a valid configuration the API starts and logs it once. Uploads, downloads and deletes then return `503` `FilesConfigInvalid`. Listing files and reading their metadata still work.
 - Tenants cannot choose the storage: `storageMode`, `local` and `cloud` in the plugin config have no effect.
+- A call to a remote storage is given up after 30 seconds. Uploads, downloads and the connection test then return `503` `StorageUnavailable`.
+- Deleting a tenant deletes every object under `<prefix>/<tenant id>/` in the configured storage, whether or not the tenant has enabled the plugin. Each deployment therefore needs its own bucket, container or prefix (its own root folder with `local`).
+- An object of a remote storage that cannot be deleted does not stop the deletion of the others. The failure is logged and not retried. The storage credentials need the right to list objects.
 
 Tenant settings, in the plugin config:
 - `maxFileSizeMb`: positive integer, at most the operator's `FILES_MAX_FILE_SIZE_MB` (20 by default).
@@ -690,7 +707,7 @@ Base prefix: `/api/v1/apps/webhooks`
 Only owners and admins can use these routes. Other roles, custom ones included, get `403` `Forbidden`.
 
 Request bodies:
-- `POST /admin/endpoints`: `{ "name", "url", "secret", "enabled"?, "timeoutMs"? }`. `name` has at most 120 characters, `timeoutMs` goes from 1 to 60000 (default 10000), but a delivery never waits more than 15 seconds. Every field is optional in `PUT`. The secret is never returned: `hasSecret` tells whether there is one.
+- `POST /admin/endpoints`: `{ "name", "url", "secret", "enabled"?, "timeoutMs"? }`. `name` has at most 120 characters and `url` 2048. `timeoutMs` goes from 1 to 60000 (default 10000), but a delivery never waits more than 15 seconds. Every field is optional in `PUT`. The secret is never returned: `hasSecret` tells whether there is one.
 - `POST /admin/subscriptions`: `{ "endpointId", "hookName", "enabled"? }`. `hookName` looks like `namespace:event.name`. Subscribing an endpoint again to the same hook updates the subscription.
 - `POST /admin/events`: `{ "hookName", "payload"? }`. Returns `201` with `{ "data": { "event": { ... }, "queuedDeliveryCount": 2 } }`.
 
@@ -698,8 +715,9 @@ Request bodies:
 
 Errors:
 - `400` `ValidationError`: also for a URL that is refused, with the reason in `message`
-- `404` `EndpointNotFound`, `SubscriptionNotFound`, `DeliveryNotFound`
-- `503` `UrlCheckBusy`, with `Retry-After: 5`: creating an endpoint or changing its URL while two other URL checks are running in the same API process. Send the request again
+- `404` `EndpointNotFound`, `SubscriptionNotFound`, `DeliveryNotFound`. Replaying a delivery whose endpoint was deleted returns `EndpointNotFound`
+- `409` `EndpointDisabled`: replaying a delivery whose endpoint is disabled. Enable it first
+- `503` `UrlCheckBusy`, with `Retry-After: 5`: creating an endpoint or changing its URL while the tenant already has a URL check running, or two other tenants have one, in the same API process. Send the request again
 - `503` `CoreFacadeUnavailable`: a core service the plugin needs is not available to it
 
 Feature gates:
@@ -779,12 +797,14 @@ Only owners and admins can use these routes. Other roles, custom ones included, 
 
 - `priority`: 1 to 1000 (default 100), lower first. `maxAttempts`: 1 to 50 (default 5).
 - `payload` above is the one of `http_request`. `method` is `GET`, `POST` (default), `PUT`, `PATCH` or `DELETE`. `timeoutMs` is 10000 by default. A value above 15000 is accepted but lowered to 15000. Header names are sent in lower case.
-- The payload of `hook_action` is `{ "hookName", "args"? }`, with `args` an array. The hook must be in the `workers:` namespace.
-- Returns `201`, or `200` with the existing task when a pending, processing or failed task has the same `dedupeKey`.
-- `400` `ValidationError`: also for an `http_request` payload that is invalid or whose URL is refused.
-- `503` `UrlCheckBusy`, with `Retry-After: 5`: an `http_request` task is created while two other URL checks are running in the same API process. Send the request again.
+- The payload of `hook_action` is `{ "hookName", "args"? }`, with `args` an array. The hook must be one of those listed under Hooks below, otherwise the route returns `400` `ValidationError`. The attempt fails when a listener of the hook fails, and the next attempt calls all the listeners again.
+- Returns `201`, or `200` with the existing task when a pending, processing or failed task has the same `dedupeKey`. Parallel requests with the same key queue one task.
+- `400` `ValidationError`: also for an `http_request` payload that is invalid or whose URL is refused, for a null character in `dedupeKey` or `payload`, and for half of a surrogate pair in `payload`.
+- `503` `UrlCheckBusy`, with `Retry-After: 5`: an `http_request` task is created while the tenant already has a URL check running, or two other tenants have one, in the same API process. Send the request again.
 
 `status` is `pending`, `processing`, `failed`, `succeeded`, `dead_letter` or `cancelled`. An unknown task returns `404` `TaskNotFound`. So do the cancel and requeue routes when the status of the task does not allow the action, or while a run is executing it.
+
+`409` `TaskAlreadyQueued`: requeueing a task while another pending, processing or failed task has the same `dedupeKey`.
 
 `503` `CoreFacadeUnavailable`: a core service the plugin needs is not available to it.
 
@@ -914,7 +934,7 @@ Base prefix: `/api/v1/apps/calendar`
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| GET | `/events` | List calendar events (`?from=&to=&limit=`, `limit` 1-200, default 50) |
+| GET | `/events` | List calendar events (`?from=&to=&limit=&order=`, `limit` 1-200, default 50) |
 | POST | `/events` | Create event |
 | GET | `/events/:id` | Get one event |
 | PUT | `/events/:id` | Update event |
@@ -931,6 +951,8 @@ Base prefix: `/api/v1/apps/calendar`
 | POST | `/admin/reminders/dispatch` | Send the due reminders now (`{ "limit"? }`, default 50, max 200) |
 | GET | `/public/booking/:tenantId/:pageSlug/slots` | Public: list available slots for a date (`?date=YYYY-MM-DD`) |
 | POST | `/public/booking/:tenantId/:pageSlug/reservations` | Public: reserve one slot |
+
+`from`, `to` and `order` apply to the start of the event. `order` is `asc` (default) or `desc`: another value returns `400` `ValidationError`. The calendar page lists an event that is still running with the upcoming ones.
 
 Request bodies:
 - `POST /events`: `{ "title", "startAt", "endAt", "description"?, "location"?, "timezone"?, "isAllDay"?, "organizerUserId"? }`. `endAt` must be after `startAt`.
@@ -951,8 +973,8 @@ Feature gates:
 - `attendees` gates attendee and RSVP routes.
 - `reminders` gates reminder CRUD, the dispatch route and the job: when it is off, no reminder is sent.
 - `recurrence` gates recurrence set/clear routes. Off by default.
-- `booking` gates `/admin/booking/config` read/update.
-- Public booking routes return `403` `PluginDisabled` when the tenant has not enabled the plugin. The handler checks the `booking` feature and the page config.
+- `booking` gates `/admin/booking/config` read/update and both public booking routes.
+- Public booking routes return `403` `PluginDisabled` when the tenant has not enabled the plugin.
 
 Abilities enforced through core authz namespace `calendar.`:
 - `calendar.event.create`
@@ -973,9 +995,10 @@ Reminders:
 - The job `calendar:send-reminders` sends the due reminders, 200 per tenant and run. Schedule it every minute (see "Tâches planifiées des plugins" in the README): without it no reminder is sent automatically.
 - `POST /admin/reminders/dispatch` does the same at once for the current tenant. It returns `{ "data": { "processed", "sent", "failed", "retryScheduled", "expired" }, "message": "..." }`.
 - The recipient gets a `calendar.event.reminder` notification that links to `/apps/calendar`. With the notifications plugin, a recipient can switch this type off.
+- The notification gives the start in the time zone of the event, or in UTC when that zone is not valid.
 - No reminder is sent once the event has ended, or more than 5 minutes after it started. Such a reminder becomes `failed` and counts in `expired`.
 - A failed attempt is retried after 1, 5, 15 and 60 minutes. After 5 attempts the reminder is `failed` and is not tried again.
-- Changing the start time of the event makes its unsent reminders pending again, with 5 new attempts.
+- Changing the start time of the event makes its unsent reminders pending again, with 5 new attempts. A reminder already sent goes out again only when its new time is still to come.
 
 Booking behavior:
 - `PUT /admin/booking/config` body: `{ "booking": { "enabled", "pageSlug", "title", "description", "timezone", "organizerUserId", "slotDurationMinutes", "bufferBeforeMinutes", "bufferAfterMinutes", "advanceNoticeMinutes", "maxDaysAhead", "availability": [{ "dayOfWeek": 1, "windows": [{ "start": "09:00", "end": "17:00" }] }] } }`. The page is off until `enabled` is `true`.
@@ -987,6 +1010,8 @@ Booking behavior:
 - Public reservations are accepted only for generated slots matching that duration exactly.
 - Reservation body: `{ "name", "email", "startAt", "notes"? }`. Returns `201` with `{ "data": { "eventId", "startAt", "endAt", "guest" } }`.
 - The public routes need no sign-in. Like all public plugin routes, they accept 20 requests per minute per IP.
+- A client address (a /64 network for IPv6) can send 10 reservation requests per hour to a tenant, failed ones included. The next one returns `429` `RateLimited`. Each API process counts its own.
+- An e-mail address can hold 3 upcoming reservations with a tenant. The next one returns `400` `ReservationFailed`. Events that a member invited the guest to do not count.
 - Two visitors cannot get the same slot: a slot that is taken or not offered returns `400` `ReservationFailed`.
 - An unknown or disabled page returns `404` `BookingPageNotFound`.
 
@@ -1051,11 +1076,13 @@ POST /api/v1/admin/tiers
 }
 ```
 
-`slug` (1 to 20 characters, stored in lower case), `name` (1 to 50 characters) and `level` (0 or more) are required.
+`slug` (1 to 20 characters, stored in lower case), `name` (1 to 50 characters) and `level` (0 or more) are required. Level 0 means that the tenant does not pay, so a tier with a `priceMonthly` above 0 needs a level of 1 or more.
 
 **Response (201):** the tier without its dates, and a `message`.
 
-**Errors:** `409` `ConflictError` - The slug is already used
+**Errors:**
+- `400` `ValidationError` - A tier with a price has level 0
+- `409` `ConflictError` - The slug is already used
 
 ### Update Subscription Tier
 
@@ -1068,6 +1095,8 @@ PUT /api/v1/admin/tiers/:id
 **Request Body:** the fields of creation except `slug`, all optional. `null` clears `maxTeamMembers`, `priceMonthly`, `yearlyDiscountPercent` and `features`.
 
 **Response:** the tier without its dates, and a `message`.
+
+**Errors:** `400` `ValidationError` - The request changes the level or the price, and the tier would have a price and level 0
 
 ### Delete Subscription Tier
 
@@ -1630,7 +1659,7 @@ GET /api/v1/admin/users
 - `page`: Page number (default: 1)
 - `limit`: Users per page (default: 20, at most 100)
 
-**Response:** newest first. The tier is the one of the current tenant of the user.
+**Response:** newest first. The tier is the one of the current tenant of the user, as in [the tenant list](#list-tenants).
 ```json
 {
   "data": [
@@ -1674,7 +1703,7 @@ GET /api/v1/admin/tenants
 - `page`: Page number (default: 1)
 - `limit`: Tenants per page (default: 20, at most 100)
 
-**Response:** newest first.
+**Response:** newest first. A subscription that a payment provider bills keeps its tier after `subscriptionExpiresAt`, until the provider reports its renewal or its end.
 ```json
 {
   "data": [
@@ -1840,7 +1869,7 @@ Deletes the user and their personal workspace.
 
 **Errors:**
 - `400` `ValidationError` - Admins cannot delete their own account here
-- `409` `ConflictError` - The user owns a team workspace, their personal workspace has other members or an active paid subscription, or other records still depend on the user
+- `409` `ConflictError` - The user owns a team workspace, their personal workspace has other members or an active or paused paid subscription, or other records still depend on the user
 
 ---
 
@@ -1904,7 +1933,7 @@ POST /api/v1/admin/products
 }
 ```
 
-`provider` has at most 20 characters and `providerProductId` at most 255.
+`provider` is `stripe`, `paddle`, `lemonsqueezy` or `polar`. `providerProductId` has at most 255 characters.
 
 **Response (201):** the product without `prices` and dates, and a `message`.
 
@@ -2007,12 +2036,13 @@ POST /api/v1/admin/prices
 }
 ```
 
-`interval` is `month` or `year`. `taxBehavior` is `inclusive` or `exclusive` (default). `isActive` defaults to `true`. `provider` has at most 20 characters and `providerPriceId` at most 255.
+`interval` is `month` or `year`. `taxBehavior` is `inclusive` or `exclusive` (default). `isActive` defaults to `true`. `provider` is the provider of the product. `providerPriceId` has at most 255 characters.
 
 **Response (201):** the price without its dates, and a `message`.
 
 **Errors:**
 - `404` `NotFoundError` - Unknown product
+- `400` `ProviderMismatch` - The product belongs to another provider
 - `409` `ConflictError` - The provider price is already linked
 
 ### Update Price
@@ -2230,7 +2260,7 @@ POST /api/v1/webhooks/paddle
 
 **Supported Events:**
 - `transaction.completed` - Creates subscription after successful checkout
-- `subscription.updated` - Handles subscription changes, including a cancellation or pause scheduled for the end of the period, and its removal
+- `subscription.updated` - Handles subscription changes, including a cancellation or pause scheduled for the end of the period, and its removal. See [paused subscriptions](#paused-subscriptions)
 - `subscription.canceled` - Handles subscription cancellation
 - `transaction.payment_failed` - Logs payment failures
 - `adjustment.created` / `adjustment.updated` - Claws back approved refunds of plugin purchases
@@ -2253,7 +2283,7 @@ POST /api/v1/webhooks/lemonsqueezy
 **Supported Events:**
 - `subscription_created` - Creates subscription after successful checkout
 - `order_created` - Fulfils plugin purchases (subscription orders are ignored)
-- `subscription_updated` - Handles subscription changes
+- `subscription_updated` - Handles subscription changes. See [paused subscriptions](#paused-subscriptions)
 - `subscription_cancelled` - Schedules the end of the subscription
 - `subscription_resumed` - Reverts a scheduled end
 - `subscription_expired` - Ends the subscription
@@ -2262,6 +2292,12 @@ POST /api/v1/webhooks/lemonsqueezy
 - `order_refunded` - Claws back plugin purchase refunds (other refunded orders are ignored)
 
 **Response:** Same format as Stripe webhook.
+
+### Paused Subscriptions
+
+A subscription that Paddle or LemonSqueezy reports as `paused` gives no access, and gives it again when the provider resumes it. A LemonSqueezy pause in `free` mode only stops the payments: the tenant keeps its access.
+
+The provider can bill a paused subscription again, so it is cancelled there when the tenant buys another plan or deletes the workspace. When a replaced subscription becomes active at the provider again, it gives no access and the API logs the error `A replaced subscription is still billed: cancel it at the payment provider`.
 
 ### Handle Polar Webhook
 
@@ -2567,7 +2603,7 @@ DELETE /api/v1/tenants/:id
 
 **Authentication:** Required (must be owner)
 
-Cancels the active subscription at the payment provider first.
+Cancels the active subscription, and [paused ones](#paused-subscriptions), at the payment provider first.
 
 **Errors:**
 - `403` `Forbidden` - Not a member of the tenant
@@ -3710,7 +3746,7 @@ GET /api/v1/apps/analytics/exports?format=csv&dataset=overview&from=2026-01-01&t
 - `from` (optional): Start date (YYYY-MM-DD)
 - `to` (optional): End date (YYYY-MM-DD)
 
-The response is an attachment named `analytics-<dataset>-<date>` with the extension `.csv`, `.xls` or `.pdf`. A PDF shows 40 rows at most.
+The response is an attachment named `analytics-<dataset>-<date>` with the extension `.csv`, `.xls` or `.pdf`. A PDF shows 40 rows at most. In the CSV, text that a spreadsheet would run as a formula is prefixed with `'`.
 
 ### Admin Config (Owner/Admin only)
 
@@ -3831,6 +3867,7 @@ The body of `POST` and `PUT` is `{ "title", "content" }`, with at most 200 and 1
 
 Response is a streamed text response (`text/plain; charset=utf-8`). `content` has at most 32,000 characters.
 
+- The provider receives at most 60,000 characters of knowledge and history: the newest messages, up to 32,000 characters, then the newest documents. The last document is cut to fit.
 - A failure before the first byte is a JSON error: `503` `ConfigurationError`, `ProviderError` or `StreamingError`. An answer without text is a failure.
 - A failure after the first byte cuts the connection, so an incomplete response is an error, not a short answer.
 - The stream ends once the answer is saved. The answer is also saved when the browser disconnects.
@@ -3859,7 +3896,7 @@ When `required_tier_slug` is set on the provider config, conversation and messag
 
 ### Modes
 
-- **support**: AI answers from admin-managed knowledge base documents (the 20 latest)
+- **support**: AI answers from admin-managed knowledge base documents (the 20 latest, within the limit of [Messages](#messages-streaming))
 - **assistant**: AI searches the knowledge base with a tool when it needs to
 
 ### Hooks
@@ -3928,7 +3965,7 @@ Returns known notification types with descriptions and available channels:
 | `support.ticket.created` | `in_app` | Someone opens a support ticket (owners and admins) |
 | `support.ticket.updated` | `in_app` | The status of a ticket you opened changes |
 | `support.ticket.assigned` | `in_app` | A support ticket is assigned to you |
-| `support.comment.added` | `in_app` | Someone comments on a ticket you opened or are assigned to |
+| `support.comment.added` | `in_app` | An agent replies to a ticket you opened, or its creator comments on a ticket assigned to you. Owners and admins get the comments of the creator when no owner or admin is assigned |
 | `forms.response.submitted` | `in_app` | Someone answers a form you own |
 | `wiki.page.published` | `in_app` | Someone publishes a wiki page you created |
 | `collab.comment.created`, `calendar.event.invite`, `tenant.invitation.received` | `in_app`, `email` | Never: nothing sends them today |
@@ -3940,8 +3977,8 @@ Returns known notification types with descriptions and available channels:
 - A type without a saved preference is delivered, also when it is not in the list. `PUT /preferences` accepts such types.
 - The `email` channel is saved but has no effect: no notification is sent by e-mail.
 - When the tenant has not enabled the plugin, or when the preference cannot be read, the notification is delivered.
-- When the `preferences` feature is off, the saved preferences still apply, but users can no longer read or change them.
-- The plugin does this with the core filter `notification:deliver`.
+- When the `preferences` feature is off, the saved preferences are kept but ignored.
+- The plugin does this with the core filter `notification:deliver`. A listener of this filter sees the tenant's own feature switches.
 
 ### Database
 
@@ -4069,6 +4106,8 @@ Returns `{ "data": { "read": true, "lastReadMessageId": 120 } }`, with `null` fo
 
 An admin cannot remove themselves with the `DELETE` route (`400` `InvalidOperation`): use `DELETE /conversations/:id` to leave.
 
+When the last admin of a group leaves it or the workspace, the participant who joined first becomes admin.
+
 ### User Search
 
 | Method | Endpoint | Description |
@@ -4094,6 +4133,9 @@ Unread count = messages where `id > participant.last_read_message_id AND sender_
 - `messaging:conversation.created` — dispatched when a conversation is created
 - `messaging:message.sent` — dispatched when a message is sent
 
+Listened, only when the plugin is enabled at that time:
+- `team:member_removed`, `team:member_left` and `team:member_added` — remove the member from the group conversations of the tenant, and delete the groups nobody is left in. A member who comes back must be added to a group again. Direct conversations are kept, for both participants
+
 ---
 
 ## Forms Plugin
@@ -4115,8 +4157,9 @@ Typeform-like feedback and satisfaction surveys with conversational UX. Tier C p
 | POST | `/forms/:id/close` | Close form | `forms.form.write` |
 
 - `POST /forms` body: `{ "title", "description"?, "slug"? }`. `title` has at most 255 characters.
-- `PUT /forms/:id` accepts `title`, `description`, `slug`, `theme`, `settings` (`requireEmail`, `maxResponses`), `questions` (each with an `id`, a `type` and a `title`) and `thankYouMessage`.
+- `PUT /forms/:id` accepts `title`, `description`, `slug`, `theme`, `settings` (`requireEmail`, `maxResponses`, `allowMultipleSubmissions`), `questions` (each with an `id`, a `type` and a `title`) and `thankYouMessage`.
 - A slug is unique in the workspace.
+- `allowMultipleSubmissions` is off by default: a second response with the same `respondentEmail`, whatever its case, is refused. Responses without an e-mail are not compared.
 - A form needs at least one question to be published.
 - `DELETE` returns `204`.
 
@@ -4143,7 +4186,8 @@ The list accepts `page`, `per_page` (default 50, max 100) and `search`, on the n
 | GET | `/forms/:id/export/csv` | Export responses as CSV | `forms.response.read` |
 
 - Analytics: `{ "data": { "totalViews", "totalStarts", "totalCompletions", "completionRate", "avgCompletionTimeSeconds", "dailyBreakdown" } }`. `completionRate` is completions divided by starts, from 0 to 1. The figures cover the latest 90 days with activity.
-- The CSV is the attachment `form-<id>-responses.csv`. The route needs the `X-Tenant-ID` header like the others, so fetch it instead of linking to it. Values that a spreadsheet would run as a formula are prefixed with `'`.
+- The CSV is the attachment `form-<id>-responses.csv`. The route needs the `X-Tenant-ID` header like the others, so fetch it instead of linking to it. Values that a spreadsheet would run as a formula are prefixed with `'`, also after a `;`, a tab or a line break inside a value. Plain numbers (`-5`, `+33612345678`) are exported unchanged. A value that contains a `;` or a tab is always quoted.
+- The export is streamed in batches, oldest response first. `500` `ExportFailed`: the responses cannot be read. A failure after the first batch cuts the connection.
 
 ### Public Routes (no auth)
 
@@ -4192,6 +4236,7 @@ Errors of the public routes:
 - `404` `FormNotFound`: no published form has this slug
 - `422` `ValidationError`: a required answer or e-mail is missing, an answer is over a limit above, or an e-mail (`respondentEmail` included), URL, number or scale value is invalid
 - `422` `FormClosed`: the form reached `maxResponses`
+- `422` `AlreadySubmitted`: a response has the same e-mail and the form does not allow multiple submissions
 - `429` `RateLimited`: more than 10 submissions per minute
 
 ### Abilities
@@ -4261,6 +4306,9 @@ Base prefix: `/api/v1/apps/support`
 
 `GET /admin/tickets` filters on `status`, `priority`, `categorySlug` and `assignedToUserId`, sorts with `sortBy` (`created_at`, `updated_at`, `priority`, `ticket_number`) and `sortOrder` (`asc`, `desc`), and pages with `limit` (default 20, max 100) and `beforeId`. It never returns tickets of another tenant: with another `tenantId` the list is empty.
 
+- `priority` sorts by urgency, from `low` to `urgent` in `asc` order.
+- `beforeId` returns the tickets with a smaller id. It needs `sortBy` `created_at` or `ticket_number` in `desc` order, which is the default. With another order it returns `422` `ValidationError`: use `limit` alone.
+
 Status transitions:
 - `open` → `in_progress`
 - `in_progress` → `waiting_on_customer`, `resolved`, `open`
@@ -4268,7 +4316,9 @@ Status transitions:
 - `resolved` → `open`, `closed`
 - `closed` → `open`
 
-Assigning an `open` ticket moves it to `in_progress`. The assignee must be a member of the tenant (`400` `ValidationError`).
+Assigning an `open` ticket moves it to `in_progress`. The assignee must be an owner or admin of the tenant (`400` `ValidationError`).
+
+Changing the priority also sets the resolution target of the new priority, and the response target while the ticket has no first response. Both count from the creation of the ticket. A ticket without any target has no `slaStatus`.
 
 `PUT /admin/config` keeps the value of the keys that the body omits:
 - `categories`: `[{ "slug", "label", "description"?, "isActive"?, "sortOrder"?, "isBypass"? }]`
@@ -4286,7 +4336,7 @@ Assigning an `open` ticket moves it to `in_progress`. The assignee must be a mem
 | `409` | `TicketClosed` | A user comments on a closed ticket |
 | `409` | `InvalidTransition` | The status change is not in the list above, or the ticket to reopen is neither resolved nor closed |
 | `409` | `InvalidState`, `AlreadySubmitted` | CSAT on a ticket that is not resolved, or already rated |
-| `422` | `ValidationError` | Invalid body, with the fields in `errors` |
+| `422` | `ValidationError` | Invalid body or query, with the fields in `errors`. Text with a null character is refused |
 | `503` | `CoreFacadeUnavailable` | A core service the plugin needs is not available to it |
 
 ### Feature gates
@@ -4307,7 +4357,7 @@ node ace plugins:run-jobs support support:auto-close-resolved
 
 ### Notifications
 
-- Agents get links to `/apps/support/admin/<id>`: owners and admins for a new ticket, the assignee for an assignment or a new comment.
+- Agents get links to `/apps/support/admin/<id>`: owners and admins for a new ticket, the assignee for an assignment. A comment of the creator goes to the assignee while they are an owner or admin, otherwise to all owners and admins.
 - The creator of the ticket gets links to `/apps/support/<id>` for a status change or a public reply.
 
 ### Authorization
@@ -4331,7 +4381,7 @@ node ace plugins:run-jobs support support:auto-close-resolved
 
 **Listened (consumed by support plugin):**
 - `chatbot:conversation.escalated` — creates a ticket from chatbot escalation, and fails when it cannot, so that the chatbot can tell the user. The ticket belongs to the user of the conversation, in the category `general` with the priority `normal` and no SLA target. It sends no notification and no `support:ticket.created` hook. If the escalation request fails afterwards, the ticket is undone
-- `team:member_removed` — unassigns the tickets of the removed member that are not resolved or closed. Only when the plugin is enabled at that time
+- `team:member_removed`, `team:member_left` — unassign the tickets of the former member that are not resolved or closed. Only when the plugin is enabled at that time
 
 ### Chatbot Escalation Route
 
@@ -4577,7 +4627,7 @@ Base prefix: `/api/v1/apps/experiments`
 - `key`: 3 to 100 lowercase letters, digits and hyphens, unique on the platform. It cannot be changed.
 - `trafficPercentage`: integer from 0 to 100, 100 by default. Raising it only adds users.
 - To start, an experiment needs at least two variants, exactly one of them the control.
-- A completed experiment cannot be changed. It can be deleted.
+- A completed experiment, its variants and its events cannot be changed. The whole experiment can be deleted.
 - Start, pause and complete return the experiment with its `variants`. `DELETE` returns `204`.
 
 ### Variant Routes (admin only)
@@ -4591,6 +4641,8 @@ Base prefix: `/api/v1/apps/experiments`
 
 `weight` is an integer from 0 to 1000, 50 by default. The variant `key` is unique in the experiment and cannot be changed.
 
+Once the experiment has started, the control variant cannot be replaced, deleted or joined by a second one: `422` `InvalidState`.
+
 ### Assignment & Tracking (any authenticated user)
 
 | Method | Endpoint | Description |
@@ -4601,6 +4653,9 @@ Base prefix: `/api/v1/apps/experiments`
 - `/resolve` returns `{ "data": { "inExperiment": false } }` when the experiment does not exist, is not running, or does not include the user.
 - `eventType` has at most 100 characters. `eventValue` is a number, below 100,000,000,000.
 - `/events` returns `201`, or `404` `AssignmentNotFound` when the user has no variant of the experiment.
+- `metadata` has at most 4096 bytes of JSON.
+- At most 1000 events are stored per user and experiment, all tenants together. The next one returns `422` `EventLimitReached`.
+- Tracking an event of a completed experiment returns `422` `InvalidState`.
 
 ### Results (admin only)
 
@@ -4617,6 +4672,7 @@ Assignments come with `"meta": { "total", "page", "perPage", "lastPage" }`.
 - `404` `ExperimentNotFound`, `VariantNotFound`, `AssignmentNotFound`
 - `422` `ValidationError`
 - `422` `InvalidState`: the status of the experiment does not allow the action
+- `422` `EventLimitReached`: the user has 1000 events in the experiment
 
 ### Request/Response Examples
 
