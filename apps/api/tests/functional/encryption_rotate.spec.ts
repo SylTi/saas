@@ -243,10 +243,11 @@ test.group('encryption:rotate with columns of an optional module', (group) => {
     const userId = await createUserWithStoredSecret('core@example.com', stored)
     installExtension(() => Promise.reject(new Error('broken module')))
 
-    const command = await ace.create(EncryptionRotate, [])
+    // exec() reports the error of a command and sets its exit code; it does not throw
+    const command = await runRotation()
 
-    await assert.rejects(() => command.exec(), 'broken module')
-    command.assertFailed()
+    command.assertExitCode(1)
+    assert.equal(command.error?.message, 'broken module')
     assert.equal(await storedMfaSecret(userId), stored)
   })
 })
