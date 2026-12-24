@@ -1,10 +1,20 @@
 import { test } from '@japa/runner'
 import sinon from 'sinon'
-import type { PluginHttpContext, PluginManifest, RequestScopedFacades } from '@saas/plugins-core'
+import { HttpContext } from '@adonisjs/core/http'
+import {
+  StaleFacadeUsageError,
+  hookRegistry,
+  type PluginHttpContext,
+  type PluginManifest,
+  type RequestScopedFacades,
+} from '@saas/plugins-core'
 import TenantMembership from '#models/tenant_membership'
+import { auditEventEmitter } from '#services/audit_event_emitter'
 import { authzService } from '#services/authz/authz_service'
+import { notificationService } from '#services/notifications/notification_service'
 import { createCoreFacadeFactory } from '#services/plugins/core_facade_factory'
 import { pluginPermissionGrantService } from '#services/plugins/plugin_permission_grant_service'
+import { resourceProviderRegistry } from '#services/plugins/resource_provider_registry'
 
 const PLUGIN_ID = 'wiki'
 const OWNER_ID = 1
@@ -13,6 +23,8 @@ const CAPABILITIES = [
   'core:service:users:read',
   'core:service:permissions:manage',
   'core:service:notifications:send',
+  'core:service:resources:read',
+  'core:hooks:define',
 ]
 const MANIFEST: PluginManifest = {
   pluginId: PLUGIN_ID,
@@ -20,6 +32,21 @@ const MANIFEST: PluginManifest = {
   version: '1.0.0',
   tier: 'C',
   requestedCapabilities: [],
+  definedHooks: ['wiki:page.saved'],
+  definedFilters: ['wiki:page.render'],
+}
+const GRANT = {
+  userId: OTHER_USER_ID,
+  ability: 'wiki.page.read',
+  resource: { type: 'wiki.page', id: 1 },
+}
+const NOTIFICATION = {
+  recipientId: OTHER_USER_ID,
+  type: 'wiki.mention',
+  title: 'Mention',
+  body: 'Body',
+  url: '/wiki/1',
+  meta: { page: 1 },
 }
 
 /** Request made by the tenant owner. */
@@ -137,4 +164,192 @@ test.group('Core facades', (group) => {
       )
       assert.isFalse(query.called)
     })
+
+  test('permissions.{method} only accepts abilities of the plugin')
+    .with([{ method: 'grant' as const }, { method: 'revoke' as const }])
+    .run(async ({ assert }, { method }) => {
+      const query = stubMembership({ role: 'member' })
+      const permissions = createFacades().permissions!
+      const call = (ability: string): Promise<void> =>
+        permissions[method]({ ...GRANT, ability, grantedBy: OWNER_ID })
+
+      await assert.rejects(
+        () => call('other.page.read'),
+        'Ability "other.page.read" must be in namespace "wiki."'
+      )
+      await assert.rejects(
+        () => call('wiki:read'),
+        'Ability "wiki:read" is invalid. Ability IDs must use "." separators, not ":".'
+      )
+      assert.isFalse(query.called)
+    })
+
+  test('permissions.grant and revoke store and audit the change', async ({ assert }) => {
+    stubMembership({ role: 'member' })
+    const upsert = sandbox.stub(pluginPermissionGrantService, 'upsertGrant').resolves()
+    const revoke = sandbox.stub(pluginPermissionGrantService, 'revokeGrant').resolves()
+    const emit = sandbox.stub(auditEventEmitter, 'emit').resolves()
+    const permissions = createFacades().permissions!
+
+    await permissions.grant({ ...GRANT, grantedBy: OWNER_ID })
+    await permissions.revoke(GRANT)
+
+    const stored = {
+      tenantId: 7,
+      pluginId: PLUGIN_ID,
+      userId: OTHER_USER_ID,
+      ability: GRANT.ability,
+      resourceType: 'wiki.page',
+      resourceId: 1,
+    }
+    assert.deepEqual(upsert.firstCall.args[0], { ...stored, grantedBy: OWNER_ID })
+    assert.deepEqual(revoke.firstCall.args[0], stored)
+    assert.deepEqual(
+      emit.args.map(([event]) => event.meta),
+      [
+        {
+          event: 'plugin.authz.grant',
+          ability: GRANT.ability,
+          userId: OTHER_USER_ID,
+          grantedBy: OWNER_ID,
+        },
+        { event: 'plugin.authz.revoke', ability: GRANT.ability, userId: OTHER_USER_ID },
+      ]
+    )
+  })
+
+  test('notifications.send and sendBatch deliver the same payload', async ({ assert }) => {
+    const query = {
+      where: sandbox.stub().returnsThis(),
+      whereIn: sandbox.stub().resolves([{ userId: OTHER_USER_ID }]),
+      first: sandbox.stub().resolves({ userId: OTHER_USER_ID }),
+    }
+    sandbox.stub(TenantMembership, 'query').returns(query as never)
+    const send = sandbox.stub(notificationService, 'send').resolves()
+    const sendBatch = sandbox.stub(notificationService, 'sendBatch').resolves()
+    const emit = sandbox.stub(auditEventEmitter, 'emit').resolves()
+    const notifications = createFacades().notifications!
+
+    await notifications.send(NOTIFICATION)
+    await notifications.sendBatch([NOTIFICATION])
+
+    const delivered = { ...NOTIFICATION, tenantId: 7, pluginId: PLUGIN_ID }
+    assert.deepEqual(send.firstCall.args[0], delivered)
+    assert.deepEqual(sendBatch.firstCall.args[0], [delivered])
+    assert.deepEqual(
+      emit.args.map(([event]) => event.meta),
+      [
+        { event: 'plugin.notification.sent', notificationType: 'wiki.mention' },
+        { event: 'plugin.notification.batch_sent', count: 1 },
+      ]
+    )
+  })
+
+  test('notifications refuse a recipient outside the tenant', async ({ assert }) => {
+    const query = {
+      where: sandbox.stub().returnsThis(),
+      whereIn: sandbox.stub().resolves([]),
+      first: sandbox.stub().resolves(null),
+    }
+    sandbox.stub(TenantMembership, 'query').returns(query as never)
+    const notifications = createFacades().notifications!
+
+    await assert.rejects(
+      () => notifications.send(NOTIFICATION),
+      'Notification recipient must be a tenant member'
+    )
+    await assert.rejects(
+      () => notifications.sendBatch([NOTIFICATION]),
+      `Recipient ${OTHER_USER_ID} is not a tenant member`
+    )
+  })
+
+  test('hooks only run when namespaced and declared', async ({ assert }) => {
+    const dispatch = sandbox.stub(hookRegistry, 'dispatchAction').resolves()
+    sandbox.stub(hookRegistry, 'applyFilters').resolves('filtered')
+    const hooks = createFacades().hooks!
+
+    await assert.rejects(
+      () => hooks.dispatchAction('other:x'),
+      'Hook "other:x" must be namespaced with "wiki:"'
+    )
+    await assert.rejects(
+      () => hooks.applyFilters('other:x', 1),
+      'Hook "other:x" must be namespaced with "wiki:"'
+    )
+    await assert.rejects(
+      () => hooks.dispatchAction('wiki:page.render'),
+      'Hook "wiki:page.render" is not declared in manifest.definedHooks'
+    )
+    await assert.rejects(
+      () => hooks.applyFilters('wiki:page.saved', 1),
+      'Hook "wiki:page.saved" is not declared in manifest.definedFilters'
+    )
+    assert.isFalse(dispatch.called)
+
+    await hooks.dispatchAction('wiki:page.saved', 1, 2)
+    assert.deepEqual(dispatch.args, [['wiki:page.saved', 1, 2]])
+    assert.equal(await hooks.applyFilters<unknown>('wiki:page.render', 'raw'), 'filtered')
+  })
+
+  test('resources are resolved for the tenant and user of the request', async ({ assert }) => {
+    const resolve = sandbox.stub(resourceProviderRegistry, 'resolve').resolves(null)
+    const exists = sandbox.stub(resourceProviderRegistry, 'exists').resolves(true)
+    const resources = createFacades().resources!
+
+    assert.isNull(await resources.resolve('wiki.page', 1))
+    assert.isTrue(await resources.exists('wiki.page', 1))
+
+    const expected = ['wiki.page', 1, { tenantId: 7, userId: OWNER_ID, tenantDb: {} }]
+    assert.deepEqual(resolve.firstCall.args as unknown[], expected)
+    assert.deepEqual(exists.firstCall.args as unknown[], expected)
+  })
+
+  test('without a tenant reads are empty and writes throw', async ({ assert }) => {
+    const ctx = createContext({ id: PLUGIN_ID, grantedCapabilities: CAPABILITIES })
+    const facades = createCoreFacadeFactory({
+      pluginId: PLUGIN_ID,
+      manifest: MANIFEST,
+      deploymentGrantedCapabilities: new Set(CAPABILITIES),
+    }).forRequest(ctx)
+    ctx.tenant = undefined
+
+    assert.isNull(await facades.users!.findById(OWNER_ID))
+    assert.deepEqual(await facades.users!.findByIds([OWNER_ID]), [])
+    assert.deepEqual(await facades.users!.search('alice'), [])
+    assert.isNull(await facades.resources!.resolve('wiki.page', 1))
+    assert.isFalse(await facades.resources!.exists('wiki.page', 1))
+    assert.isFalse(await facades.permissions!.check(OWNER_ID, 'wiki.page.read'))
+    for (const write of [
+      () => facades.permissions!.grant({ ...GRANT, grantedBy: OWNER_ID }),
+      () => facades.permissions!.revoke(GRANT),
+      () => facades.notifications!.send(NOTIFICATION),
+      () => facades.notifications!.sendBatch([NOTIFICATION]),
+    ]) {
+      await assert.rejects(write, 'Tenant context is required')
+    }
+  })
+
+  test('a facade kept from another request is refused', async ({ assert }) => {
+    const { users, resources, permissions, notifications, hooks } = createFacades()
+    sandbox.stub(HttpContext, 'get').returns({} as never)
+
+    for (const call of [
+      () => users!.findById(1),
+      () => users!.findByIds([1]),
+      () => users!.search('alice'),
+      () => users!.currentUser(),
+      () => resources!.resolve('wiki.page', 1),
+      () => resources!.exists('wiki.page', 1),
+      () => permissions!.check(1, 'wiki:invalid'),
+      () => permissions!.grant({ ...GRANT, ability: 'wiki:invalid', grantedBy: 1 }),
+      () => permissions!.revoke({ ...GRANT, ability: 'wiki:invalid' }),
+      () => notifications!.send({ ...NOTIFICATION, type: 'invalid' }),
+      () => notifications!.sendBatch([{ ...NOTIFICATION, type: 'invalid' }]),
+      () => hooks!.dispatchAction('invalid'),
+      () => hooks!.applyFilters('invalid', 1),
+    ]) {
+      await assert.rejects(call, StaleFacadeUsageError)
+    }
+  })
 })

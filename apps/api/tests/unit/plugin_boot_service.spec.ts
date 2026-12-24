@@ -265,6 +265,57 @@ test.group('PluginBootService isolation', (group) => {
     assert.isFalse(hookRegistry.hasAction('auth:registered'))
   })
 
+  test('grants declared capabilities and exposes core services to Tier C only', async ({
+    assert,
+  }) => {
+    install([
+      mainApp(),
+      plugin('platform', {
+        tier: 'C',
+        requestedCapabilities: [
+          { capability: 'app:routes', reason: 'Routes' },
+          { capability: 'core:service:notifications:send', reason: 'Notify' },
+        ],
+      }),
+      plugin('app', { requestedCapabilities: [{ capability: 'app:routes', reason: 'Routes' }] }),
+    ])
+
+    await new PluginBootService().boot()
+
+    const platform = pluginRegistry.get('platform')
+    assert.deepEqual(platform?.grantedCapabilities, [
+      'app:routes',
+      'core:service:notifications:send',
+    ])
+    assert.deepEqual(platform?.deploymentGrantedCoreCapabilities, [
+      'core:service:notifications:send',
+    ])
+    assert.deepEqual(pluginRegistry.get('app')?.grantedCapabilities, ['app:routes'])
+    assert.deepEqual(pluginRegistry.get('app')?.deploymentGrantedCoreCapabilities, [])
+  })
+
+  test('a step skips the plugins quarantined by an earlier one', async ({ assert }) => {
+    const gated = plugin(
+      'gated',
+      {
+        tier: 'C',
+        requiresEnterprise: true,
+        requestedCapabilities: [{ capability: 'app:authz', reason: 'Authz' }],
+        hooks: [{ hook: 'billing:invoice_paid', handler: 'onPaid' }],
+      },
+      { onPaid: () => {}, authzResolver: async () => ({ allow: true }) }
+    )
+    install([mainApp(), gated])
+
+    const result = await new PluginBootService().boot()
+
+    assert.lengthOf(result.quarantined, 1)
+    assert.include(result.quarantined[0].error, 'unavailable on this deployment')
+    assert.deepEqual(pluginRegistry.get('gated')?.grantedCapabilities, [])
+    assert.isFalse(hookRegistry.hasAction('billing:invoice_paid'))
+    assert.notExists(namespaceRegistry.getRegistration('gated.'))
+  })
+
   test('a throwing register() quarantines the plugin and mounts none of its routes', async ({
     assert,
   }) => {

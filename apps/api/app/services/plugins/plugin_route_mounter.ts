@@ -5,9 +5,17 @@
  * Handles route loading and error isolation.
  */
 
-import type { PluginManifest } from '@saas/plugins-core'
+import type {
+  HookListenerRegistry,
+  PluginAuditService,
+  PluginAuthTokensService,
+  PluginEntitlementsService,
+  PluginManifest,
+} from '@saas/plugins-core'
 import { pluginRegistry, hookRegistry } from '@saas/plugins-core'
 import app from '@adonisjs/core/services/app'
+import logger from '@adonisjs/core/services/logger'
+import type { HttpRouterService } from '@adonisjs/core/types'
 import { posix as pathPosix } from 'node:path'
 import { serverPluginLoaders } from '@saas/config/plugins/server'
 import {
@@ -17,6 +25,7 @@ import {
 } from './routes_registrar.js'
 import { pluginCapabilityService } from './plugin_capability_service.js'
 import { assertHookAllowed, detachActionHandler } from './plugin_hook_capabilities.js'
+import { isServerTier } from './plugin_module_registration.js'
 import { createCoreFacadeFactory } from './core_facade_factory.js'
 import { createPluginFeaturePolicyService } from './plugin_feature_policy_service.js'
 import { createPluginBillingService } from './plugin_billing_service.js'
@@ -34,7 +43,7 @@ import { AUDIT_EVENT_TYPES } from '@saas/shared'
  * Create hooks registry adapter for plugin registration.
  * Wraps the global hookRegistry for the specific plugin.
  */
-function createHooksAdapter(manifest: PluginManifest) {
+function createHooksAdapter(manifest: PluginManifest): HookListenerRegistry {
   const pluginId = manifest.pluginId
 
   return {
@@ -71,7 +80,7 @@ function createHooksAdapter(manifest: PluginManifest) {
  * Create entitlements service adapter for plugin registration.
  * Checks plugin capabilities at runtime.
  */
-function createEntitlementsAdapter(pluginId: string) {
+function createEntitlementsAdapter(pluginId: string): PluginEntitlementsService {
   return {
     has: (capability: string, ctx: { plugin?: { grantedCapabilities?: string[] } }): boolean => {
       // Check if capability is in the granted list
@@ -93,7 +102,7 @@ function createEntitlementsAdapter(pluginId: string) {
  * Create audit service adapter for plugin registration.
  * Wraps the global audit event emitter. The tenant comes from the route context.
  */
-export function createAuditAdapter(pluginId: string) {
+export function createAuditAdapter(pluginId: string): PluginAuditService {
   return {
     record: async (
       ctx: unknown,
@@ -130,7 +139,7 @@ export function createAuditAdapter(pluginId: string) {
  * Create auth-token adapter for a plugin.
  * Plugins receive a plugin-scoped contract, never direct DB access to token internals.
  */
-function createAuthTokensAdapter(pluginId: string) {
+function createAuthTokensAdapter(pluginId: string): PluginAuthTokensService {
   const isPrivilegedTenantRole = (role?: string): boolean =>
     role === TENANT_ROLES.OWNER || role === TENANT_ROLES.ADMIN
 
@@ -251,7 +260,7 @@ function createAuthTokensAdapter(pluginId: string) {
  * Get the router instance from the app container.
  * This ensures we get the router after it's properly initialized.
  */
-async function getRouter() {
+async function getRouter(): Promise<HttpRouterService> {
   return app.container.make('router')
 }
 
@@ -373,7 +382,7 @@ export default class PluginRouteMounter {
             : declaredPrefix
       } else {
         // Invalid prefix - doesn't start with the required base
-        console.warn(
+        logger.warn(
           `[PluginRouteMounter] Plugin "${pluginId}" declared invalid routePrefix "${declaredPrefix}". ` +
             `Must be "${basePrefix}" or start with "${basePrefix}/". Using default.`
         )
@@ -418,7 +427,7 @@ export default class PluginRouteMounter {
           jobs: {
             register: (_name: string, _handler: (payload: unknown) => Promise<void> | void) => {
               pluginCapabilityService.requireCapability(pluginId, 'app:jobs')
-              console.warn(
+              logger.warn(
                 `[PluginRouteMounter] Plugin "${pluginId}" attempted to register a background job, but jobs runtime is not wired yet.`
               )
             },
@@ -439,7 +448,7 @@ export default class PluginRouteMounter {
       this.mountedPlugins.add(pluginId)
 
       const routeCount = registrar.getRegisteredRoutes().length
-      console.log(`[PluginRouteMounter] Mounted ${routeCount} routes for plugin "${pluginId}"`)
+      logger.info(`[PluginRouteMounter] Mounted ${routeCount} routes for plugin "${pluginId}"`)
 
       return {
         pluginId,
@@ -448,7 +457,7 @@ export default class PluginRouteMounter {
       }
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : String(error)
-      console.error(`[PluginRouteMounter] Failed to mount routes for "${pluginId}":`, error)
+      logger.error({ err: error }, `[PluginRouteMounter] Failed to mount routes for "${pluginId}"`)
 
       return {
         pluginId,
@@ -466,7 +475,7 @@ export default class PluginRouteMounter {
       .map((plugin) => plugin.manifest)
       .filter(
         (manifest) =>
-          (manifest.tier === 'B' || manifest.tier === 'C' || manifest.tier === 'main-app') &&
+          isServerTier(manifest) &&
           manifest.requestedCapabilities.some(({ capability }) => capability === 'app:routes')
       )
   }
@@ -479,27 +488,6 @@ export default class PluginRouteMounter {
     }
 
     return results
-  }
-
-  /**
-   * Get the registrar for a plugin.
-   */
-  getRegistrar(pluginId: string): RoutesRegistrar | undefined {
-    return this.registrars.get(pluginId)
-  }
-
-  /**
-   * Check if a plugin's routes are mounted.
-   */
-  isMounted(pluginId: string): boolean {
-    return this.mountedPlugins.has(pluginId)
-  }
-
-  /**
-   * Get all mounted plugin IDs.
-   */
-  getMountedPlugins(): string[] {
-    return Array.from(this.mountedPlugins)
   }
 
   /**
