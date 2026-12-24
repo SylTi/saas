@@ -191,9 +191,9 @@ for (const [name, createDriver] of Object.entries(DRIVERS)) {
       })
     }
 
-    test('maps every provider status to the right access', async ({ assert }) => {
-      for (const [providerStatus, expected] of Object.entries(createDriver().statuses)) {
-        await truncateAllTables()
+    // One test per status: each starts from an empty database and keeps its own time limit
+    for (const [providerStatus, expected] of Object.entries(createDriver().statuses)) {
+      test(`maps the provider status ${providerStatus} to ${expected}`, async ({ assert }) => {
         const { input, tenantId, freeTierId } = await createBuyer(name)
         await driver.deliver(driver.started(input))
         await driver.deliver(
@@ -201,14 +201,14 @@ for (const [name, createDriver] of Object.entries(DRIVERS)) {
         )
 
         const row = await providerRow(input.subscriptionId)
-        assert.equal(row.status, expected, providerStatus)
+        assert.equal(row.status, expected)
         const active = await activeRows(tenantId)
-        assert.lengthOf(active, 1, providerStatus)
+        assert.lengthOf(active, 1)
         if (expected !== 'active') {
-          assert.equal(active[0].tier_id, freeTierId, providerStatus)
+          assert.equal(active[0].tier_id, freeTierId)
         }
-      }
-    })
+      })
+    }
 
     test('reports the status the subscription had before the update', async ({ assert }) => {
       const { input } = await createBuyer(name)
