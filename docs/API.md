@@ -245,8 +245,8 @@ When the provider gave no verified email, the account has a placeholder address 
 - `400` `InvalidPassword` - The current password is wrong
 - `400` `InvalidCode` - Setting the first password needs `mfaCode`, which is missing or wrong
 - `409` `PasswordNotSet` - The account has no password yet; a link to set one has been emailed
-
 - `503` `MailNotSent` - The account has no password yet, and the link to set one could not be emailed; try again later. A link sent before stays valid
+
 ### Request a Password Reset
 
 Emails a reset link that is valid for 1 hour.
@@ -539,6 +539,14 @@ Feature gates:
 - Threaded comments (`parent_id`) require `threads`.
 - Mention side effects require `mentions`.
 
+Roles, unless the plugin config sets other rights in `rbac.roles`:
+- Comments: owners, admins and members create them. The author can delete a comment, owners and admins can delete any.
+- Shares: owners, admins and members create them. Members change and revoke only the shares they created, owners and admins all of them. Every role can list them.
+- Viewers and custom roles create neither comments nor shares.
+- A refusal is `403` `Forbidden`.
+
+Creating or listing the comments or shares of a resource that does not exist returns `404` `ResourceNotFound`.
+
 ---
 
 ## Files Plugin
@@ -568,7 +576,10 @@ Storage config examples:
 - Local: `{ "storageMode": "local", "local": { "basePath": "/var/app/files" } }`
 - Cloud: `{ "storageMode": "cloud", "cloud": { "provider": "aws_s3", "aws_s3": { "bucket": "...", "region": "...", "accessKeyId": "...", "secretAccessKey": "..." } } }`
 - Supported cloud providers: `aws_s3`, `cloudflare_r2`, `backblaze_b2`, `gcs`, `azure_blob`.
-- RBAC policy: `config.rbac.roles.{owner|admin|member}.{upload|read|delete|manage}`.
+- RBAC policy: `config.rbac.roles.{owner|admin|member|viewer}.{upload|read|delete|manage}`.
+  - Without a saved policy, viewers can only read. Custom roles have the rights of `member`.
+  - A saved policy without a `viewer` entry gives viewers the rights of `member`.
+  - `PUT /admin/rbac` with a `member` right set to `false` and no `viewer` entry also removes that right from viewers.
 - Abilities enforced through core authz namespace `files.`:
   - `files.file.upload`
   - `files.file.read`
@@ -643,6 +654,8 @@ Abilities enforced through core authz namespace `workers.`:
 Execution model:
 - Generic queue with retries and dead-letter state.
 - Handlers: `noop`, `fail_test`, `http_request`, `hook_action`, `webhooks_event`.
+- `http_request` only calls public HTTPS URLs. Internal and reserved addresses are refused. `http://localhost` is accepted outside production only.
+- `http_request` does not follow redirects: a `3xx` answer is a failed attempt.
 - `webhooks_event` is optional integration; it only succeeds if the `webhooks` plugin is enabled for the tenant.
 
 ---
@@ -3097,6 +3110,10 @@ SaaS KPI tracking plugin. Subscribes to auth and billing hooks to track DAU/MAU,
 
 **Note:** This plugin requires the tenant to have it enabled first via `POST /api/v1/plugins/analytics/enable`.
 
+Overview, MRR and revenue are for owners, admins and members. Other roles, viewers included, get `403` `Forbidden`.
+
+Active users, MRR and revenue accept a period of at most 3650 days. A longer one returns `400` `ValidationError`.
+
 ### Overview
 
 ```
@@ -3563,6 +3580,8 @@ Base prefix: `/api/v1/apps/messaging`
 
 All routes require authentication and the `messaging` feature to be enabled.
 
+Viewers are read-only: they can read conversations, mark them as read and leave them. Any other change returns `403` `Forbidden`.
+
 ### Conversations
 
 | Method | Endpoint | Description |
@@ -3598,6 +3617,8 @@ All routes require authentication and the `messaging` feature to be enabled.
 - At least 2 other participants required (self auto-added as admin)
 - `name` is required for groups (max 200 chars)
 - Max 50 participants total
+
+For both types, every participant must be a member of the workspace, otherwise `400` `ValidationError`.
 
 #### PUT `/conversations/:id` body:
 
@@ -3659,6 +3680,7 @@ All routes require authentication and the `messaging` feature to be enabled.
 ```
 
 - Group conversations only, admin role required
+- Every user must be a member of the workspace, otherwise `400` `ValidationError`
 - Skips already-existing participants (ON CONFLICT DO NOTHING)
 - Returns updated participant list with user details
 
@@ -3726,10 +3748,12 @@ Typeform-like feedback and satisfaction surveys with conversational UX. Tier C p
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| GET | `/public/:slug` | Get published form by slug |
-| POST | `/public/:slug/submit` | Submit response (rate limited: 10/min per IP) |
+| GET | `/public/:tenantId/:slug` | Get a published form of a workspace by slug |
+| POST | `/public/:tenantId/:slug/submit` | Submit response (rate limited: 10/min per IP) |
 
-#### POST `/public/:slug/submit` body:
+A slug has at most 255 characters: letters of any alphabet, digits, `-` and `_`. Creating or updating a form with another slug returns `422`.
+
+#### POST `/public/:tenantId/:slug/submit` body:
 
 ```json
 {
