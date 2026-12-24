@@ -15,6 +15,7 @@ import {
   loginAccountThrottle,
   mfaChallengeThrottle,
   registerThrottle,
+  firstPasswordMailThrottle,
   forgotPasswordThrottle,
   resetPasswordThrottle,
   sensitiveThrottle,
@@ -24,6 +25,7 @@ import {
   adminThrottle,
   apiThrottle,
 } from '#start/limiter'
+import { databaseIdMatcher } from '#utils/route_id'
 
 const UsersController = () => import('#controllers/users_controller')
 const AuthController = () => import('#controllers/auth_controller')
@@ -77,7 +79,9 @@ router
         router.post('/logout-all', [AuthController, 'logoutAll'])
         router.get('/me', [AuthController, 'me'])
         router.put('/profile', [AuthController, 'updateProfile'])
-        router.put('/password', [AuthController, 'changePassword']).use(sensitiveThrottle)
+        router
+          .put('/password', [AuthController, 'changePassword'])
+          .use([sensitiveThrottle, firstPasswordMailThrottle])
         router.get('/verify-email/:token', [AuthController, 'verifyEmail'])
         router
           .post('/resend-verification', [AuthController, 'resendVerification'])
@@ -173,6 +177,7 @@ router
         router.put('/coupons/:id', [CouponsController, 'update'])
         router.delete('/coupons/:id', [CouponsController, 'destroy'])
       })
+      .where('id', databaseIdMatcher)
       .prefix('/admin')
       .use([
         middleware.auth(),
@@ -253,9 +258,9 @@ router
         router.get('/:id/invitations', [TenantsController, 'listInvitations'])
         router.delete('/:id/invitations/:invitationId', [TenantsController, 'cancelInvitation'])
       })
-      .where('id', router.matchers.number())
-      .where('userId', router.matchers.number())
-      .where('invitationId', router.matchers.number())
+      .where('id', databaseIdMatcher)
+      .where('userId', databaseIdMatcher)
+      .where('invitationId', databaseIdMatcher)
       .prefix('/tenants')
       .use([middleware.auth(), middleware.authContext(), apiThrottle])
 

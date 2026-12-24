@@ -5,6 +5,7 @@ import {
   apiThrottle,
   billingCodeThrottle,
   checkoutCodeThrottle,
+  firstPasswordMailThrottle,
   forgotPasswordThrottle,
   loginAccountThrottle,
   loginThrottle,
@@ -48,6 +49,7 @@ test.group('Route throttles', () => {
     ['POST', '/api/v1/auth/reset-password', resetPasswordThrottle],
     ['GET', '/api/v1/auth/verify-email/:token', apiThrottle],
     ['PUT', '/api/v1/auth/password', sensitiveThrottle],
+    ['PUT', '/api/v1/auth/password', firstPasswordMailThrottle],
     ['POST', '/api/v1/auth/resend-verification', resendVerificationThrottle],
     ['POST', '/api/v1/auth/mfa/enable', sensitiveThrottle],
     ['POST', '/api/v1/auth/mfa/disable', sensitiveThrottle],
@@ -77,6 +79,22 @@ test.group('Route throttles', () => {
 
       assert.isAbove(addressIndex, -1)
       assert.isAbove(middleware.indexOf(accountThrottle), addressIndex)
+    })
+  }
+})
+
+test.group('Route ids', () => {
+  for (const [method, path] of [
+    ['put', '/api/v1/admin/tiers/abc'],
+    ['delete', '/api/v1/admin/users/2147483648'],
+    ['get', '/api/v1/tenants/99999999999'],
+    ['delete', '/api/v1/tenants/1/invitations/abc'],
+  ] as const) {
+    test(`${method} ${path} is not found`, async ({ client }) => {
+      const response = await client[method](path)
+
+      response.assertStatus(404)
+      response.assertBodyContains({ error: 'NotFound' })
     })
   }
 })
