@@ -101,18 +101,7 @@ function resolvePluginMigrationPath(
   packageName: string,
   migrationsDir: string
 ): string {
-  try {
-    const packageRoot = resolvePluginRoot(pluginId, packageName)
-    return resolveInsidePackage(packageRoot, migrationsDir)
-  } catch {
-    const pluginRoot = getPluginRootById(pluginId)
-    const manifestPath = join(pluginRoot, 'plugin.meta.json')
-    if (existsSync(manifestPath)) {
-      return resolveInsidePackage(pluginRoot, migrationsDir)
-    }
-  }
-
-  throw new Error(`Could not resolve migration path for ${packageName} (pluginId=${pluginId})`)
+  return resolveInsidePackage(resolvePluginRoot(pluginId, packageName), migrationsDir)
 }
 
 function readManifestSync(pluginId: string, packageName: string): Record<string, unknown> {

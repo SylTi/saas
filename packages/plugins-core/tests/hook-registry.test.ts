@@ -42,9 +42,10 @@ describe('HookRegistry', () => {
 
     registry.addAction('test:action', 'plugin-a', () => { calls.push('a') })
     registry.addAction('test:action', 'plugin-bad', () => { throw new Error('boom') })
+    registry.addAction('test:action', 'plugin-late', async () => { throw new Error('late boom') })
     registry.addAction('test:action', 'plugin-c', () => { calls.push('c') })
 
-    await registry.doAction('test:action', {})
+    await expect(registry.doAction('test:action', {})).resolves.toBeUndefined()
     expect(calls).toEqual(['a', 'c'])
 
     consoleSpy.mockRestore()

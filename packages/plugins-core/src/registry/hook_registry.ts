@@ -220,6 +220,7 @@ export class HookRegistry {
    * Execute actions.
    * Runs all registered action callbacks in priority order.
    * If an action throws, the error is logged and the next action is called.
+   * The promise never rejects, so callers that do not wait for it need no catch.
    */
   async doAction<T>(hookName: string, data: T, context?: Record<string, unknown>): Promise<void> {
     await this.dispatchAction(hookName, data, context)

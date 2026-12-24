@@ -813,4 +813,31 @@ describe('validatePluginManifest', () => {
       expect(result.errors.some(e => e.includes('description must be a string'))).toBe(true)
     })
   })
+
+  describe('Tier C fields on other tiers', () => {
+    it.each([
+      ['A', 'Tier A'],
+      ['B', 'Tier B'],
+      ['main-app', 'main-app'],
+    ] as const)('rejects them for tier %s', (tier, label) => {
+      const { errors } = validatePluginManifest(
+        createBaseManifest({
+          tier,
+          requestedCapabilities:
+            tier === 'main-app' ? [{ capability: 'ui:design:global', reason: 'Theme' }] : [],
+          definedHooks: ['test-plugin:event'],
+          definedFilters: ['test-plugin:filter'],
+          requiresEnterprise: false,
+          requiredEnterpriseFeatures: [],
+        })
+      )
+
+      expect(errors).toEqual([
+        `${label} plugins cannot declare definedHooks (Tier C only)`,
+        `${label} plugins cannot declare definedFilters (Tier C only)`,
+        `${label} plugins cannot declare requiresEnterprise`,
+        `${label} plugins cannot declare requiredEnterpriseFeatures`,
+      ])
+    })
+  })
 })

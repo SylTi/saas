@@ -483,6 +483,28 @@ describe('nav_builder', () => {
       expect(result.main).toHaveLength(0)
     })
 
+    it('names the item or section hidden for lack of an abilities map', () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const requires = { ability: 'view:secret' }
+      const item: NavItem = { id: 'item', label: 'Item', href: '/item' }
+
+      const result = applyPermissionFilter(
+        {
+          main: [{ id: 'with-secret-item', items: [{ ...item, requires }] }],
+          admin: [{ id: 'secret-section', items: [item], requires }],
+          userMenu: [],
+        },
+        new Set()
+      )
+
+      expect(result).toEqual({ main: [], admin: [], userMenu: [] })
+      expect(warn.mock.calls).toEqual([
+        ['[nav:permission] Ability check for "view:secret" failed - no abilities map provided. Item hidden.'],
+        ['[nav:permission] Section ability check for "view:secret" failed - no abilities map provided. Section hidden.'],
+      ])
+      warn.mockRestore()
+    })
+
     it('checks both capability and ability for the same item', () => {
       const nav: NavModel = {
         main: [

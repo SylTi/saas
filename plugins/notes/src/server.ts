@@ -10,12 +10,10 @@
  * ⚠️ ═══════════════════════════════════════════════════════════════════════ ⚠️
  * ⚠️  DEMO ONLY - NOT FOR PRODUCTION USE                                     ⚠️
  * ⚠️                                                                          ⚠️
- * ⚠️  This plugin uses IN-MEMORY storage that will be lost on server restart ⚠️
- * ⚠️  and a simplified authz resolver that doesn't check actual permissions.  ⚠️
+ * ⚠️  The authz resolver only looks at the tenant role of the user:           ⚠️
+ * ⚠️  the plugin_notes_roles tables are not consulted.                        ⚠️
  * ⚠️                                                                          ⚠️
- * ⚠️  For production:                                                         ⚠️
- * ⚠️  1. Use proper Lucid models with ctx.tenantDb                           ⚠️
- * ⚠️  2. Implement RBAC checks against plugin_notes_roles tables              ⚠️
+ * ⚠️  For production: implement RBAC checks against plugin_notes_roles tables ⚠️
  * ⚠️ ═══════════════════════════════════════════════════════════════════════ ⚠️
  */
 
@@ -159,6 +157,27 @@ async function checkAuthz(
 }
 
 /**
+ * Run a handler only for users who have the ability. Others get a 403.
+ */
+function withAbility(
+  ability: string,
+  deniedKey: Parameters<typeof notesText>[0],
+  handler: (ctx: HttpContext) => Promise<void>
+): (ctx: HttpContext) => Promise<void> {
+  return async (ctx) => {
+    const authz = await checkAuthz(ctx, ability)
+    if (!authz.allowed) {
+      return ctx.response.forbidden({
+        error: 'AuthzDenied',
+        message: authz.reason || notesText(deniedKey),
+      })
+    }
+
+    return handler(ctx)
+  }
+}
+
+/**
  * Register plugin routes.
  */
 export async function register(context: PluginContext): Promise<void> {
@@ -169,16 +188,7 @@ export async function register(context: PluginContext): Promise<void> {
   billing.onPurchaseRefunded(revokeRefundedCredits)
 
   // GET /api/v1/apps/notes/notes - List notes
-  await routes.get('/notes', async (ctx: HttpContext) => {
-    // Check read permission
-    const authz = await checkAuthz(ctx, NOTES_ABILITIES.NOTE_READ)
-    if (!authz.allowed) {
-      return ctx.response.forbidden({
-        error: 'AuthzDenied',
-        message: authz.reason || notesText('api.authz.readDenied'),
-      })
-    }
-
+  await routes.get('/notes', withAbility(NOTES_ABILITIES.NOTE_READ, 'api.authz.readDenied', async (ctx) => {
     const pagination = validatePagination(ctx.request.qs())
     if (pagination.errors) {
       return respondInvalid(ctx, pagination.errors)
@@ -211,19 +221,10 @@ export async function register(context: PluginContext): Promise<void> {
       },
     }
     ctx.response.json(body)
-  })
+  }))
 
   // GET /api/v1/apps/notes/notes/:id - Get note
-  await routes.get('/notes/:id', async (ctx: HttpContext) => {
-    // Check read permission
-    const authz = await checkAuthz(ctx, NOTES_ABILITIES.NOTE_READ)
-    if (!authz.allowed) {
-      return ctx.response.forbidden({
-        error: 'AuthzDenied',
-        message: authz.reason || notesText('api.authz.readDenied'),
-      })
-    }
-
+  await routes.get('/notes/:id', withAbility(NOTES_ABILITIES.NOTE_READ, 'api.authz.readDenied', async (ctx) => {
     const noteId = parsePositiveInteger(ctx.request.param('id'))
     if (noteId === null) {
       return respondNoteNotFound(ctx)
@@ -243,19 +244,10 @@ export async function register(context: PluginContext): Promise<void> {
     }
 
     ctx.response.json({ data: serializeNote(note) })
-  })
+  }))
 
   // POST /api/v1/apps/notes/notes - Create note
-  await routes.post('/notes', async (ctx: HttpContext) => {
-    // Check write permission
-    const authz = await checkAuthz(ctx, NOTES_ABILITIES.NOTE_WRITE)
-    if (!authz.allowed) {
-      return ctx.response.forbidden({
-        error: 'AuthzDenied',
-        message: authz.reason || notesText('api.authz.createDenied'),
-      })
-    }
-
+  await routes.post('/notes', withAbility(NOTES_ABILITIES.NOTE_WRITE, 'api.authz.createDenied', async (ctx) => {
     const input = validateNoteBody(ctx.request.body(), { titleRequired: true })
     if (input.errors) {
       return respondInvalid(ctx, input.errors)
@@ -271,19 +263,10 @@ export async function register(context: PluginContext): Promise<void> {
     )
 
     ctx.response.created({ data: serializeNote(insertResult.rows[0]) })
-  })
+  }))
 
   // PUT /api/v1/apps/notes/notes/:id - Update note
-  await routes.put('/notes/:id', async (ctx: HttpContext) => {
-    // Check write permission
-    const authz = await checkAuthz(ctx, NOTES_ABILITIES.NOTE_WRITE)
-    if (!authz.allowed) {
-      return ctx.response.forbidden({
-        error: 'AuthzDenied',
-        message: authz.reason || notesText('api.authz.updateDenied'),
-      })
-    }
-
+  await routes.put('/notes/:id', withAbility(NOTES_ABILITIES.NOTE_WRITE, 'api.authz.updateDenied', async (ctx) => {
     const noteId = parsePositiveInteger(ctx.request.param('id'))
     if (noteId === null) {
       return respondNoteNotFound(ctx)
@@ -318,19 +301,10 @@ export async function register(context: PluginContext): Promise<void> {
     )
 
     ctx.response.json({ data: serializeNote(updateResult.rows[0]) })
-  })
+  }))
 
-  // DELETE /api/v1/apps/notes/notes/:id - Delete note
-  await routes.delete('/notes/:id', async (ctx: HttpContext) => {
-    // Check delete permission (more restrictive than write)
-    const authz = await checkAuthz(ctx, NOTES_ABILITIES.NOTE_DELETE)
-    if (!authz.allowed) {
-      return ctx.response.forbidden({
-        error: 'AuthzDenied',
-        message: authz.reason || notesText('api.authz.deleteDenied'),
-      })
-    }
-
+  // DELETE /api/v1/apps/notes/notes/:id - Delete note (more restrictive than write)
+  await routes.delete('/notes/:id', withAbility(NOTES_ABILITIES.NOTE_DELETE, 'api.authz.deleteDenied', async (ctx) => {
     const noteId = parsePositiveInteger(ctx.request.param('id'))
     if (noteId === null) {
       return respondNoteNotFound(ctx)
@@ -347,22 +321,14 @@ export async function register(context: PluginContext): Promise<void> {
       return respondNoteNotFound(ctx)
     }
     ctx.response.noContent()
-  })
+  }))
 
   // GET /api/v1/apps/notes/credits - Credit balance and purchasable packs
-  await routes.get('/credits', async (ctx: HttpContext) => {
-    const authz = await checkAuthz(ctx, NOTES_ABILITIES.NOTE_READ)
-    if (!authz.allowed) {
-      return ctx.response.forbidden({
-        error: 'AuthzDenied',
-        message: authz.reason || notesText('api.authz.readDenied'),
-      })
-    }
-
+  await routes.get('/credits', withAbility(NOTES_ABILITIES.NOTE_READ, 'api.authz.readDenied', async (ctx) => {
     const balance = await getCreditBalance(ctx.tenantDb!, ctx.tenant!.id)
     const packs = await billing.listPurchasables(ctx)
     ctx.response.json({ data: { balance, packs } })
-  })
+  }))
 
   // POST /api/v1/apps/notes/credits/checkout - Start a credit pack checkout
   // (the host requires the caller's billing-manage permission)
