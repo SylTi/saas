@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import TeamPage from '@/app/team/page'
 import { ApiError } from '@/lib/api'
@@ -8,6 +8,7 @@ const { auth, tenants, router, toast, i18n } = vi.hoisted(() => ({
   tenants: {
     get: vi.fn(),
     getInvitations: vi.fn(),
+    sendInvitation: vi.fn(),
     cancelInvitation: vi.fn(),
     removeMember: vi.fn(),
   },
@@ -146,8 +147,22 @@ describe('team page', () => {
     auth.user = signIn(8)
     rerender(<TeamPage />)
     expect((await screen.findAllByText(/Second/)).length).toBeGreaterThan(0)
-    previous.resolve(tenant('owner', 'First'))
-    await previous.promise
+    await act(async () => previous.resolve(tenant('owner', 'First')))
     expect(screen.queryByText(/First/)).not.toBeInTheDocument()
+  })
+
+  it('never writes the invitation link, which holds the token, to the console', async () => {
+    const methods = ['log', 'debug', 'info', 'warn', 'error'] as const
+    const spies = methods.map((method) => vi.spyOn(console, method).mockImplementation(() => {}))
+    tenants.sendInvitation.mockResolvedValue({ invitationLink: 'https://app.test/tenant/invite?token=secret' })
+    render(<TeamPage />)
+    fireEvent.change(await screen.findByLabelText('team.emailAddress'), { target: { value: 'new@example.com' } })
+    fireEvent.click(screen.getByRole('button', { name: 'team.sendInvite' }))
+
+    await waitFor(() => expect(screen.getByLabelText('team.emailAddress')).toHaveValue(''))
+    expect(tenants.sendInvitation).toHaveBeenCalledWith(7, { email: 'new@example.com', role: 'member' })
+    const written = spies.flatMap((spy) => spy.mock.calls)
+    spies.forEach((spy) => spy.mockRestore())
+    expect(JSON.stringify(written)).not.toContain('secret')
   })
 })

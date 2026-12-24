@@ -5,9 +5,9 @@ import { AuthProvider, useAuth } from '@/contexts/auth-context'
 import { ApiError } from '@/lib/api'
 import { pendingVerification } from '@/lib/pending-verification'
 
-const { me, logout } = vi.hoisted(() => ({ me: vi.fn(), logout: vi.fn() }))
+const { me, login, logout } = vi.hoisted(() => ({ me: vi.fn(), login: vi.fn(), logout: vi.fn() }))
 
-vi.mock('@/lib/auth', () => ({ authApi: { me, logout } }))
+vi.mock('@/lib/auth', () => ({ authApi: { me, login, logout } }))
 
 const user = { id: 1, email: 'user@example.test', role: 'user', currentTenantId: 7 }
 const serverError = new ApiError(500, 'InternalError', 'boom')
@@ -20,6 +20,7 @@ function wrapper({ children }: { children: ReactNode }): React.ReactElement {
 describe('AuthProvider', () => {
   beforeEach(() => {
     me.mockReset()
+    login.mockReset()
     logout.mockReset()
   })
 
@@ -114,5 +115,69 @@ describe('AuthProvider', () => {
     })
 
     expect(result.current.user).toEqual(user)
+  })
+
+  describe('when an older session check answers late', () => {
+    const switched = { ...user, currentTenantId: 8 }
+
+    async function startSlowCheck(initial: typeof user | null = user): Promise<{
+      result: { current: ReturnType<typeof useAuth> }
+      slow: PromiseWithResolvers<typeof user | null>
+    }> {
+      me.mockResolvedValueOnce(initial)
+      const { result } = renderHook(() => useAuth(), { wrapper })
+      await waitFor(() => expect(result.current.isLoading).toBe(false))
+      const slow = Promise.withResolvers<typeof user | null>()
+      me.mockReturnValueOnce(slow.promise)
+      act(() => void result.current.refreshUser())
+      return { result, slow }
+    }
+
+    it('keeps the workspace of the newer answer', async () => {
+      const { result, slow } = await startSlowCheck()
+      me.mockResolvedValueOnce(switched)
+      await act(async () => void (await result.current.refreshUser()))
+      await act(async () => slow.resolve(user))
+
+      expect(result.current.user).toEqual(switched)
+      expect(document.cookie).toContain('tenant_id=8')
+    })
+
+    it('ignores its failure', async () => {
+      const { result, slow } = await startSlowCheck()
+      me.mockResolvedValueOnce(switched)
+      await act(async () => void (await result.current.refreshUser()))
+      await act(async () => slow.reject(serverError))
+
+      expect(result.current.sessionError).toBeNull()
+    })
+
+    it('still uses it when the newer check failed', async () => {
+      const { result, slow } = await startSlowCheck()
+      me.mockRejectedValueOnce(serverError)
+      await act(async () => void (await result.current.refreshUser()))
+      await act(async () => slow.resolve(switched))
+
+      expect(result.current).toMatchObject({ user: switched, sessionError: null })
+    })
+
+    it('stays signed out after a logout', async () => {
+      const { result, slow } = await startSlowCheck()
+      logout.mockResolvedValue(undefined)
+      await act(async () => result.current.logout())
+      await act(async () => slow.resolve(user))
+
+      expect(result.current.isAuthenticated).toBe(false)
+      expect(document.cookie).not.toContain('tenant_id=7')
+    })
+
+    it('stays signed in after a login', async () => {
+      const { result, slow } = await startSlowCheck(null)
+      login.mockResolvedValue({ user })
+      await act(async () => void (await result.current.login('user@example.test', 'password')))
+      await act(async () => slow.resolve(null))
+
+      expect(result.current.user).toEqual(user)
+    })
   })
 })

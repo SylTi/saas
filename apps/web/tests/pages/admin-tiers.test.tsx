@@ -137,16 +137,46 @@ describe('admin tiers', () => {
     ['adminTiers.fieldFeaturesJson', '{', 'adminTiers.featuresMustBeValidJson'],
     ['adminTiers.fieldSlug', ' ', 'adminTiers.slugNameRequired'],
     ['adminTiers.fieldName', ' ', 'adminTiers.slugNameRequired'],
+    ['adminTiers.fieldLevel', '', 'adminTiers.levelRequired'],
   ])('refuses a new tier with %s "%s"', async (field, value, message) => {
     render(<AdminTiersPage />)
     fireEvent.click(await screen.findByRole('button', { name: 'adminTiers.newTier' }))
     enter('adminTiers.fieldName', 'Max')
     enter('adminTiers.fieldSlug', 'max')
+    enter('adminTiers.fieldLevel', '3')
     enter(field, value)
     fireEvent.click(screen.getByRole('button', { name: 'adminTiers.saveTier' }))
 
     expect(toast.error).toHaveBeenCalledExactlyOnceWith(message)
     expect(billing.createTier).not.toHaveBeenCalled()
     expect(screen.getByRole('button', { name: 'adminTiers.saveTier' })).toBeEnabled()
+  })
+
+  it('makes the administrator choose the level of a new tier', async () => {
+    render(<AdminTiersPage />)
+    fireEvent.click(await screen.findByRole('button', { name: 'adminTiers.newTier' }))
+    expect(screen.getByLabelText('adminTiers.fieldLevel')).toHaveValue(null)
+  })
+
+  it('refuses an emptied level instead of saving level 0', async () => {
+    render(<AdminTiersPage />)
+    fireEvent.click(within(await tierRow('Pro')).getByRole('button', { name: 'adminTiers.edit' }))
+    enter('adminTiers.fieldLevel', '')
+    fireEvent.click(screen.getByRole('button', { name: 'adminTiers.saveTier' }))
+
+    expect(toast.error).toHaveBeenCalledExactlyOnceWith('adminTiers.levelRequired')
+    expect(billing.updateTier).not.toHaveBeenCalled()
+  })
+
+  it('saves level 0 when it is entered, and shows why the API refuses it', async () => {
+    const reason = 'A paid tier needs a level above 0'
+    billing.updateTier.mockRejectedValue(new ApiError(400, 'ValidationError', reason))
+    render(<AdminTiersPage />)
+    fireEvent.click(within(await tierRow('Pro')).getByRole('button', { name: 'adminTiers.edit' }))
+    enter('adminTiers.fieldLevel', '0')
+    fireEvent.click(screen.getByRole('button', { name: 'adminTiers.saveTier' }))
+
+    await waitFor(() => expect(toast.error).toHaveBeenCalledExactlyOnceWith(reason))
+    expect(billing.updateTier).toHaveBeenCalledWith(2, expect.objectContaining({ level: 0 }))
   })
 })

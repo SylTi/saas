@@ -2,7 +2,8 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import OAuthCallbackPage from '@/app/auth/callback/page'
 
-const { refreshUser, router, navigation } = vi.hoisted(() => ({
+const { logout, refreshUser, router, navigation } = vi.hoisted(() => ({
+  logout: vi.fn(),
   refreshUser: vi.fn(),
   router: { push: vi.fn() },
   navigation: { query: new URLSearchParams() },
@@ -14,7 +15,7 @@ vi.mock('next/navigation', () => ({
 }))
 
 vi.mock('@/contexts/auth-context', () => ({
-  useAuth: () => ({ refreshUser }),
+  useAuth: () => ({ logout, refreshUser }),
 }))
 
 vi.mock('@/contexts/i18n-context', () => {
@@ -25,6 +26,7 @@ vi.mock('@/contexts/i18n-context', () => {
 describe('OAuth callback redirect', () => {
   beforeEach(() => {
     refreshUser.mockReset().mockResolvedValue({ id: 1 })
+    logout.mockReset().mockResolvedValue(undefined)
     router.push.mockReset()
   })
 
@@ -49,6 +51,32 @@ describe('OAuth callback redirect', () => {
     expect(screen.getByText('auth.oauth.refreshError')).toBeInTheDocument()
     expect(screen.queryByText(/injected/)).not.toBeInTheDocument()
     expect(refreshUser).not.toHaveBeenCalled()
+  })
+
+  it('explains that linking needs a recent sign-in and signs out to get one', async () => {
+    navigation.query = new URLSearchParams('error=recent_sign_in_required')
+
+    render(<OAuthCallbackPage />)
+
+    expect(screen.getByText('auth.oauth.recentSignInRequired')).toBeInTheDocument()
+    expect(logout).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'auth.oauth.signInAgain' }))
+
+    await waitFor(() =>
+      expect(router.push).toHaveBeenCalledExactlyOnceWith('/login?returnTo=%2Fprofile%2Fsettings')
+    )
+    expect(logout).toHaveBeenCalledOnce()
+  })
+
+  it('stays on the page when the sign-out fails', async () => {
+    navigation.query = new URLSearchParams('error=recent_sign_in_required')
+    logout.mockRejectedValue(new Error('offline'))
+
+    render(<OAuthCallbackPage />)
+    fireEvent.click(screen.getByRole('button', { name: 'auth.oauth.signInAgain' }))
+
+    expect(await screen.findByText('common.unexpectedError')).toBeInTheDocument()
+    expect(router.push).not.toHaveBeenCalled()
   })
 
   it('reports a session that could not be loaded instead of redirecting', async () => {

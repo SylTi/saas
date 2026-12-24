@@ -177,7 +177,7 @@ function TenantManagement({ user, authLoading }: {
 
     setIsSending(true);
     try {
-      const response = await tenantsApi.sendInvitation(tenant.id, {
+      await tenantsApi.sendInvitation(tenant.id, {
         email: inviteEmail.trim(),
         role: inviteRole,
       });
@@ -186,11 +186,6 @@ function TenantManagement({ user, authLoading }: {
       setInviteEmail("");
       setInviteRole("member");
       void reload();
-
-      // Show invitation link for testing
-      if (response.invitationLink) {
-        console.log("Invitation link:", response.invitationLink);
-      }
     } catch (error) {
       toastApiError(error, t("team.invitationSendError"));
     } finally {

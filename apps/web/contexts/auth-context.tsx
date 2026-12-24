@@ -1,6 +1,6 @@
 'use client'
 
-import { createContext, useContext, useEffect, useState, useCallback, useMemo, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useState, useCallback, useMemo, useRef, type ReactNode } from 'react'
 import type { UserDTO } from '@saas/shared'
 import { authApi } from '@/lib/auth'
 import { ApiError, setTenantId } from '@/lib/api'
@@ -39,6 +39,10 @@ export function AuthProvider({
   const [sessionError, setSessionError] = useState<Error | null>(null)
   const [hasUserInfoCookie, setHasUserInfoCookie] = useState(initialHasUserInfoCookie)
   const [userRole, setUserRole] = useState<UserDTO['role'] | null>(initialUserRole)
+  // A session check is numbered when it starts, a login or logout when it succeeds, so that a
+  // late answer cannot undo a newer change
+  const lastRequest = useRef(0)
+  const appliedRequest = useRef(0)
 
   const applyUser = useCallback((userData: UserDTO): void => {
     setUser(userData)
@@ -63,8 +67,13 @@ export function AuthProvider({
   }, [])
 
   const refreshUser = useCallback(async () => {
+    const request = ++lastRequest.current
     try {
       const userData = await authApi.me()
+      if (request < appliedRequest.current) {
+        return userData
+      }
+      appliedRequest.current = request
       if (userData?.id) {
         applyUser(userData)
         return userData
@@ -73,7 +82,9 @@ export function AuthProvider({
       return null
     } catch (error) {
       // authApi.me() returns null for a 401. Anything thrown is a failure to get an answer.
-      setSessionError(error instanceof Error ? error : new Error(String(error)))
+      if (request > appliedRequest.current) {
+        setSessionError(error instanceof Error ? error : new Error(String(error)))
+      }
       return null
     }
   }, [applyUser, clearAuthState])
@@ -103,6 +114,7 @@ export function AuthProvider({
       }
 
       if (result.user?.id) {
+        appliedRequest.current = ++lastRequest.current
         applyUser(result.user)
         return {}
       }
@@ -127,6 +139,7 @@ export function AuthProvider({
       }
     }
     pendingVerification.clear()
+    appliedRequest.current = ++lastRequest.current
     clearAuthState()
   }, [clearAuthState])
 

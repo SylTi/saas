@@ -203,10 +203,11 @@ const changes: [string, Change][] = [
       press('adminTiers.newTier')
       type('adminTiers.fieldName', 'Max')
       type('adminTiers.fieldSlug', 'max')
+      type('adminTiers.fieldLevel', '3')
       press('adminTiers.saveTier')
     },
     request: billing.createTier,
-    args: [{ slug: 'max', name: 'Max', level: 0, isActive: true }],
+    args: [{ slug: 'max', name: 'Max', level: 3, isActive: true }],
     success: 'adminTiers.createSuccess',
   }],
   ['tier update', {

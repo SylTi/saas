@@ -134,6 +134,10 @@ export const SKELETON_TRANSLATIONS: PluginTranslations = {
     'auth.verify.loading': 'Loading...',
     'auth.oauth.failedTitle': 'Authentication Failed',
     'auth.oauth.backToLogin': 'Back to Login',
+    'auth.oauth.recentSignInTitle': 'Sign in again to link an account',
+    'auth.oauth.recentSignInRequired':
+      'For your security, linking an account needs a recent sign-in. Sign out and sign in again, then link the account from your settings.',
+    'auth.oauth.signInAgain': 'Sign out and sign in again',
     'auth.oauth.completing': 'Completing authentication...',
     'auth.oauth.refreshError': 'Failed to complete authentication. Please try again.',
     'auth.oauth.invalidCallback': 'Invalid authentication callback. Please sign in again.',
@@ -503,6 +507,7 @@ export const SKELETON_TRANSLATIONS: PluginTranslations = {
       'Max auth tokens per user must be a whole number greater than 0',
     'adminTiers.updateSuccess': 'Tier updated successfully',
     'adminTiers.slugNameRequired': 'Slug and name are required',
+    'adminTiers.levelRequired': 'Level is required',
     'adminTiers.createSuccess': 'Tier created successfully',
     'adminTiers.saveError': 'Failed to save tier',
     'adminTiers.enabledSuccess': 'Tier activated',

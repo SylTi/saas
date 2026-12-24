@@ -157,6 +157,28 @@ describe('billing page', () => {
     expect(billingApi.createCheckout).not.toHaveBeenCalled()
   })
 
+  it('keeps the discount code while it is being checked', async () => {
+    const check = Promise.withResolvers<Record<string, unknown>>()
+    billingApi.getTiers.mockResolvedValue([plan('usd')])
+    billingApi.validateDiscountCode.mockReturnValue(check.promise)
+    render(<BillingPage />)
+    fireEvent.change(await screen.findByLabelText('billing.discountCode'), { target: { value: 'save' } })
+    fireEvent.click(screen.getByRole('button', UPGRADE))
+
+    const clear = screen.getByRole('button', { name: 'billing.clearDiscountCode' })
+    expect(clear).toBeDisabled()
+    fireEvent.click(clear)
+    await act(async () =>
+      check.resolve({ valid: true, originalAmount: 1999, discountApplied: 500, discountedAmount: 1499 })
+    )
+    expect(screen.getByLabelText('billing.discountCode')).toHaveValue('SAVE')
+    expect(screen.getByText('billing.discountApplied')).toBeInTheDocument()
+
+    expect(clear).toBeEnabled()
+    fireEvent.click(clear)
+    expect(screen.queryByText('billing.discountApplied')).not.toBeInTheDocument()
+  })
+
   it('names the tenant in a checkout and shows why the API refused it', async () => {
     billingApi.getTiers.mockResolvedValue([plan('usd')])
     billingApi.createCheckout.mockRejectedValue(new Error('A subscription is already active'))

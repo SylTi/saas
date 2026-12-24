@@ -51,7 +51,7 @@ type TierFormState = {
 const defaultFormState: TierFormState = {
   slug: "",
   name: "",
-  level: "0",
+  level: "",
   maxTeamMembers: "",
   priceMonthly: "",
   yearlyDiscountPercent: "",
@@ -164,13 +164,19 @@ export default function AdminTiersPage(): React.ReactElement {
   const buildPayload = (allowNullFeatures: boolean): {
     slug?: string;
     name?: string;
-    level?: number;
+    level: number;
     maxTeamMembers?: number | null;
     priceMonthly?: number | null;
     yearlyDiscountPercent?: number | null;
     features?: Record<string, unknown> | null;
     isActive?: boolean;
   } | null => {
+    // Number("") is 0, the level of tenants that do not pay
+    if (!formData.level.trim()) {
+      toast.error(t("adminTiers.levelRequired"))
+      return null
+    }
+
     let features: Record<string, unknown> | null | undefined
     if (!formData.features.trim()) {
       features = allowNullFeatures ? null : undefined
@@ -244,7 +250,7 @@ export default function AdminTiersPage(): React.ReactElement {
         adminBillingApi.createTier({
           slug,
           name,
-          level: payload.level ?? 0,
+          level: payload.level,
           maxTeamMembers: payload.maxTeamMembers ?? undefined,
           priceMonthly: payload.priceMonthly ?? undefined,
           yearlyDiscountPercent: payload.yearlyDiscountPercent ?? undefined,
