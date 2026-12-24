@@ -3820,7 +3820,7 @@ Base prefix: `/api/v1/apps/support`
 | GET | `/admin/tickets` | List all tickets cross-tenant (filters: status, priority, category, assignee, tenant) |
 | GET | `/admin/tickets/:id` | Get ticket detail with all comments (including internal) |
 | PUT | `/admin/tickets/:id` | Update ticket status/priority |
-| POST | `/admin/tickets/:id/assign` | Assign ticket to user |
+| POST | `/admin/tickets/:id/assign` | Assign ticket to a user (`{ "assigneeId": number }`), or remove the assignee (`{ "assigneeId": null }`) |
 | POST | `/admin/tickets/:id/comments` | Add comment (public or internal) |
 | GET | `/admin/tickets/:id/activity` | Get ticket activity log |
 | GET | `/admin/stats` | Get support stats (open, unassigned, SLA %, avg response, avg CSAT) |

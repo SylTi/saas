@@ -99,6 +99,7 @@ plugins/files/
 plugins/forms/
 plugins/messaging/
 plugins/notifications/
+plugins/referrals/
 plugins/support/
 plugins/webhooks/
 plugins/wiki/
