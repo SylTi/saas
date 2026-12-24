@@ -95,15 +95,6 @@ export default class Tenant extends BaseModel {
   }
 
   /**
-   * Get all subscriptions for this tenant (including history)
-   *
-   * @param trx - Optional transaction client with RLS context set
-   */
-  async getSubscriptions(trx?: TransactionClientContract): Promise<Subscription[]> {
-    return Subscription.getAllForTenant(this.id, trx)
-  }
-
-  /**
    * Get the subscriptions a payment provider is still billing for this tenant
    *
    * @param trx - Transaction client with RLS context set
@@ -140,43 +131,6 @@ export default class Tenant extends BaseModel {
   }
 
   /**
-   * Check if tenant has access to a tier by slug
-   *
-   * @param tierSlug - The tier slug to check access for
-   * @param trx - Optional transaction client with RLS context set
-   */
-  async hasAccessToTierBySlug(tierSlug: string, trx?: TransactionClientContract): Promise<boolean> {
-    const tier = await SubscriptionTier.findBySlugOrFail(tierSlug, trx)
-    return this.hasAccessToTier(tier, trx)
-  }
-
-  /**
-   * Get effective max members based on subscription tier
-   *
-   * @param trx - Optional transaction client with RLS context set
-   */
-  async getEffectiveMaxMembers(trx?: TransactionClientContract): Promise<number | null> {
-    if (this.maxMembers !== null) return this.maxMembers
-    const tier = await this.getSubscriptionTier(trx)
-    return tier.maxTeamMembers
-  }
-
-  /**
-   * Check if tenant can add more members
-   *
-   * @param currentMemberCount - Current number of members
-   * @param trx - Optional transaction client with RLS context set
-   */
-  async canAddMember(
-    currentMemberCount: number,
-    trx?: TransactionClientContract
-  ): Promise<boolean> {
-    const max = await this.getEffectiveMaxMembers(trx)
-    if (max === null) return true // unlimited
-    return currentMemberCount < max
-  }
-
-  /**
    * Add credit to tenant's balance. Amounts in different currencies are never added up: a
    * balance only takes on another currency while it is empty.
    */
@@ -208,12 +162,5 @@ export default class Tenant extends BaseModel {
    */
   isPersonal(): boolean {
     return this.type === 'personal'
-  }
-
-  /**
-   * Check if this is a team tenant
-   */
-  isTeam(): boolean {
-    return this.type === 'team'
   }
 }

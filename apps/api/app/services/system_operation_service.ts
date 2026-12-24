@@ -2,7 +2,6 @@ import logger from '@adonisjs/core/services/logger'
 import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
 import { setRlsContext, setSystemRlsContext } from '#utils/rls_context'
 import { runInRlsTransaction } from '#utils/rls_transaction'
-import User from '#models/user'
 import ProcessedWebhookEvent from '#models/processed_webhook_event'
 import { DateTime } from 'luxon'
 
@@ -16,7 +15,6 @@ import { DateTime } from 'luxon'
  * that cannot be performed within normal RLS constraints.
  *
  * WHEN TO USE THIS SERVICE:
- * - Tenant deletion cleanup (clearing other users' currentTenantId)
  * - Webhook event cleanup (system-level data not scoped to any tenant)
  * - Cross-tenant maintenance operations (after proper authorization checks)
  * - Scheduled job operations that span multiple tenants
@@ -37,45 +35,6 @@ import { DateTime } from 'luxon'
  * #utils/rls_transaction): they are rolled back when the request fails, and must be awaited.
  */
 export default class SystemOperationService {
-  /**
-   * Clear currentTenantId for all members of a tenant being deleted.
-   *
-   * SECURITY JUSTIFICATION:
-   * - This operation is only called during tenant deletion
-   * - RBAC must verify TENANT_DELETE permission (owner only) BEFORE calling
-   * - We need to update OTHER users' records, which RLS cannot allow
-   * - Without this, deleted tenant's users would have an invalid currentTenantId
-   *
-   * @param tenantId - The tenant being deleted
-   * @param callerUserId - The user performing the deletion (for audit trail)
-   */
-  async clearMembersCurrentTenant(tenantId: number, callerUserId: number): Promise<number> {
-    // System RLS context (user_id=0, tenant_id=0) allows bypassing user-scoped RLS policies
-    return runInRlsTransaction(setSystemRlsContext, async (trx) => {
-      // Count affected users for audit
-      const countResult = await User.query({ client: trx })
-        .where('currentTenantId', tenantId)
-        .count('* as total')
-
-      const affectedCount = Number(countResult[0]?.$extras?.total ?? 0)
-
-      // Clear currentTenantId for all members
-      // Note: Using query builder update() which bypasses model hooks
-      // This is intentional - we need to update multiple records atomically
-      await trx
-        .from('users')
-        .where('current_tenant_id', tenantId)
-        .update({ current_tenant_id: null })
-
-      logger.info(
-        { tenantId, callerUserId, affectedUsers: affectedCount },
-        'Cleared currentTenantId for tenant members during deletion'
-      )
-
-      return affectedCount
-    })
-  }
-
   /**
    * Clean up old processed webhook events.
    *
@@ -144,40 +103,6 @@ export default class SystemOperationService {
     userId?: number
   ): Promise<T> {
     return runInRlsTransaction((trx) => setRlsContext(trx, tenantId, userId), callback)
-  }
-
-  /**
-   * Execute a cross-tenant lookup followed by tenant-scoped operations.
-   *
-   * Common pattern for webhooks:
-   * 1. Start with system context to find the relevant tenant
-   * 2. Switch to tenant context for the actual operations
-   *
-   * SECURITY JUSTIFICATION:
-   * - Webhooks receive data without tenant context
-   * - Need system context to find which tenant the event relates to
-   * - After identifying tenant, operations should be tenant-scoped
-   *
-   * @param lookupFn - Function to determine tenant ID using system context
-   * @param operationFn - Function to execute with tenant context
-   * @returns Result of the operation function
-   */
-  async lookupThenOperate<T>(
-    lookupFn: (trx: TransactionClientContract) => Promise<number | null>,
-    operationFn: (trx: TransactionClientContract, tenantId: number) => Promise<T>
-  ): Promise<T | null> {
-    return runInRlsTransaction(setSystemRlsContext, async (trx) => {
-      // Phase 1: System context for lookup
-      const tenantId = await lookupFn(trx)
-
-      if (tenantId === null) {
-        return null
-      }
-
-      // Phase 2: Switch to tenant context for operations
-      await setRlsContext(trx, tenantId)
-      return operationFn(trx, tenantId)
-    })
   }
 }
 

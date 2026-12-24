@@ -1,5 +1,4 @@
 import DiscountCode from '#models/discount_code'
-import DiscountCodeUsage from '#models/discount_code_usage'
 import Price from '#models/price'
 
 export interface ValidateDiscountCodeResult {
@@ -121,39 +120,5 @@ export default class DiscountCodeService {
       discountedAmount,
       discountApplied,
     }
-  }
-
-  /**
-   * Get all usages of a discount code
-   */
-  async getUsages(discountCodeId: number): Promise<DiscountCodeUsage[]> {
-    return DiscountCodeUsage.query()
-      .where('discountCodeId', discountCodeId)
-      .preload('user')
-      .preload('tenant')
-      .orderBy('usedAt', 'desc')
-  }
-
-  /**
-   * Get all discount code usages by a tenant (billing context)
-   */
-  async getTenantUsages(tenantId: number): Promise<DiscountCodeUsage[]> {
-    return DiscountCodeUsage.query()
-      .where('tenantId', tenantId)
-      .preload('discountCode')
-      .preload('user')
-      .orderBy('usedAt', 'desc')
-  }
-
-  /**
-   * Get all discount code usages by a user (audit trail)
-   * @deprecated For billing purposes, use getTenantUsages instead
-   */
-  async getUserUsages(userId: number): Promise<DiscountCodeUsage[]> {
-    return DiscountCodeUsage.query()
-      .where('userId', userId)
-      .preload('discountCode')
-      .preload('tenant')
-      .orderBy('usedAt', 'desc')
   }
 }

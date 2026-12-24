@@ -156,7 +156,7 @@ export class TenantQuotaService {
     trx?: TransactionClientContract
   ): Promise<TenantQuotaLimits> {
     const subscriptionTier = await tenant.getSubscriptionTier(trx)
-    // Same rule as tenant.getEffectiveMaxMembers(), without loading the tier a second time
+    // A limit set on the tenant wins over the one of its tier
     const memberLimit =
       tenant.maxMembers !== null ? tenant.maxMembers : subscriptionTier.maxTeamMembers
     const tierDefaults = extractTierQuotaDefaults(subscriptionTier.features)

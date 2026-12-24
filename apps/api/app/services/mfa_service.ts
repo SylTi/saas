@@ -93,13 +93,6 @@ export default class MfaService {
   }
 
   /**
-   * Verify a TOTP code
-   */
-  verifyCode(secret: string, code: string): boolean {
-    return this.findTimeStep(secret, code) !== null
-  }
-
-  /**
    * Get the TOTP time step a code belongs to, or null when the code is invalid
    */
   private findTimeStep(secret: string, code: string): number | null {

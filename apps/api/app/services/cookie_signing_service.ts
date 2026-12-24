@@ -1,4 +1,4 @@
-import { SignJWT, jwtVerify } from 'jose'
+import { SignJWT } from 'jose'
 import type { HttpContext } from '@adonisjs/core/http'
 import env from '#start/env'
 
@@ -68,20 +68,5 @@ export default class CookieSigningService {
       sameSite: 'lax', // Match session cookie setting for OAuth compatibility
       maxAge: 2 * 60 * 60, // 2 hours, matches session age
     })
-  }
-
-  /**
-   * Verify and decode a JWT.
-   * Returns the payload if valid, null if invalid or expired.
-   */
-  async verify(token: string): Promise<UserInfoPayload | null> {
-    try {
-      const { payload } = await jwtVerify(token, this.encodedKey, {
-        algorithms: ['HS256'],
-      })
-      return payload as unknown as UserInfoPayload
-    } catch {
-      return null
-    }
   }
 }

@@ -4,7 +4,6 @@ import type { NormalizeConstructor } from '@adonisjs/core/types/helpers'
 import type {
   LucidModel,
   ModelAdapterOptions,
-  ModelAttributes,
   ModelQueryBuilderContract,
 } from '@adonisjs/lucid/types/model'
 import { currentRlsTransaction } from '#utils/rls_transaction'
@@ -103,43 +102,6 @@ function withRlsContext<T extends NormalizeConstructor<typeof LucidBaseModel>>(s
       }
       return super.delete()
     }
-
-    /**
-     * Create multiple rows with RLS context.
-     *
-     * Standard createMany() creates its own transaction internally,
-     * which means it doesn't inherit the RLS context from HttpContext.
-     * This method ensures the RLS transaction is used.
-     *
-     * IMPORTANT: This method requires an active RLS context from HttpContext
-     * (via AuthContextMiddleware or TenantContextMiddleware). If no context
-     * is available, it throws an error to prevent silent RLS bypass.
-     *
-     * For system operations outside HttpContext, use:
-     *   Model.createMany([...], { client: trx })
-     *
-     * @param values - Array of objects to insert
-     * @returns Array of created model instances
-     * @throws Error if no RLS transaction is available
-     */
-    static async createManyWithRls<TModel extends typeof ModelWithRls>(
-      this: TModel,
-      values: Partial<ModelAttributes<InstanceType<TModel>>>[]
-    ): Promise<InstanceType<TModel>[]> {
-      const trx = this.getRlsTransaction()
-
-      if (!trx) {
-        throw new Error(
-          `${this.name}.createManyWithRls() requires an active RLS context from HttpContext. ` +
-            `Ensure the request goes through AuthContextMiddleware or TenantContextMiddleware. ` +
-            `For system operations, use ${this.name}.createMany([...], { client: trx }) instead.`
-        )
-      }
-
-      return this.createMany(values as Partial<ModelAttributes<InstanceType<TModel>>>[], {
-        client: trx,
-      })
-    }
   }
 
   return ModelWithRls
@@ -161,7 +123,6 @@ function withRlsContext<T extends NormalizeConstructor<typeof LucidBaseModel>>(s
  * - Model.query().where(...).delete() ✅ (query() is overridden)
  * - instance.save() ✅ (overridden)
  * - instance.delete() ✅ (overridden)
- * - Model.createManyWithRls([...]) ✅ (RLS-aware wrapper)
  *
  * NOT COVERED (requires explicit handling):
  * -----------------------------------------
@@ -171,10 +132,8 @@ function withRlsContext<T extends NormalizeConstructor<typeof LucidBaseModel>>(s
  * Outside a request (webhooks, commands), or for privileged cross-tenant operations, use
  * SystemOperationService and pass its transaction: Model.query({ client: trx })
  *
- * For createMany in authenticated context, use:
- *   Model.createManyWithRls([...])  // Automatically uses RLS context
- * Or for system operations:
- *   Model.createMany([...], { client: trx })  // Explicit transaction
+ * For createMany, pass the transaction:
+ *   Model.createMany([...], { client: trx })
  */
 const BaseModel = withRlsContext(LucidBaseModel)
 export default BaseModel

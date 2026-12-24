@@ -169,13 +169,3 @@ export class AuditContext {
     return ip && isIP(ip) ? ip : null
   }
 }
-
-/**
- * Factory function for creating audit context.
- *
- * @param ctx - HTTP context
- * @returns AuditContext instance
- */
-export function createAuditContext(ctx: HttpContext): AuditContext {
-  return new AuditContext(ctx)
-}

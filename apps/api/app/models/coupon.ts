@@ -133,8 +133,4 @@ export default class Coupon extends BaseModel {
   static async findByCode(code: string): Promise<Coupon | null> {
     return this.query().where('code', code.toUpperCase()).first()
   }
-
-  static async findByCodeOrFail(code: string): Promise<Coupon> {
-    return this.query().where('code', code.toUpperCase()).firstOrFail()
-  }
 }

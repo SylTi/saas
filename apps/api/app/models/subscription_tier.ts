@@ -98,11 +98,4 @@ export default class SubscriptionTier extends BaseModel {
   hasAccessToTier(other: SubscriptionTier): boolean {
     return this.level >= other.level
   }
-
-  /**
-   * Check if this tier has access to a tier by level
-   */
-  hasAccessToLevel(level: number): boolean {
-    return this.level >= level
-  }
 }
