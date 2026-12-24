@@ -13,12 +13,7 @@ export {
 } from './plugin_capability_service.js'
 export { RoutesRegistrar, createRoutesRegistrar } from './routes_registrar.js'
 export type { RouteHandler, RouteDefinition, RegisteredRoute } from './routes_registrar.js'
-export {
-  setPluginSchemaVersion,
-  getPluginSchemaVersion,
-  getAllPluginSchemaVersions,
-  updatePluginMigrationInfo,
-} from './schema_version_helper.js'
+export { setPluginSchemaVersion, getPluginSchemaVersion } from './schema_version_helper.js'
 export {
   default as ResourceProviderRegistry,
   resourceProviderRegistry,
