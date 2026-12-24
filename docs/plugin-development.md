@@ -281,6 +281,10 @@ The third argument of `routes.get()` and the other methods accepts:
 
 Private routes accept 300 requests per minute per user, and public routes 20 per minute per IP address. Above that the caller gets `429`.
 
+### Uploaded Files
+
+A `multipart/form-data` request is read before your handler runs, and before the checks that may refuse it. Its files are in the temporary folder of the system, and `file.tmpPath` is the path of each one. The core removes them when the request ends, whether it succeeds, fails or the client leaves. To keep a file, move it with `file.move()` or store its content before the handler ends. A background job cannot read `tmpPath`.
+
 ### Public Tenant Routes
 
 A `public: true` route runs like a private one, in a transaction bound to the tenant that is rolled back when the handler throws. The visitor is unknown, even when signed in: `ctx.tenant` is absent and there is no acting user.
@@ -709,7 +713,7 @@ export function register({ hooks, pluginState }: ServerPluginContext): void {
 { "hook": "auth:registered", "handler": "onRegistered", "tenantless": true }
 ```
 
-The core does not check the tenant: the handler receives the events of every tenant, those that disabled the plugin included, and must check by itself that the plugin is enabled for the tenant it ends up acting on. `pluginState.isEnabledForTenant(tenantId)` answers for your own plugin only. It is part of the `register()` context, so keep a reference to it when the handler is declared in the manifest. It is also meant for `tenantless` routes. Always await it. For another tenant than the one of the request it uses a second connection, so do not call it in a loop.
+The core does not check the tenant: the handler receives the events of every tenant, those that disabled the plugin included, and must check by itself that the plugin is enabled for the tenant it ends up acting on. `pluginState.isEnabledForTenant(tenantId)` answers for your own plugin only. It is part of the `register()` context, so keep a reference to it when the handler is declared in the manifest. It is also meant for `tenantless` routes. Always await it. For another tenant than the one of the request it uses one of two connections kept for this, so do not call it in a loop.
 
 The option works for actions and filters, and only for the listener that declares it. For `team:deleted` you do not need it, and `isEnabledForTenant` is `false` by then.
 

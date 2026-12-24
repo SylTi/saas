@@ -333,7 +333,10 @@ export interface CoreFacadeFactory {
  * handlers of tenantless hooks and routes.
  */
 export interface PluginStateService {
-  /** Only about the calling plugin. False for an unknown or deleted tenant */
+  /**
+   * Only about the calling plugin. False for an unknown or deleted tenant. For another tenant
+   * than the caller's it uses one of a few connections kept for this: do not call it in a loop.
+   */
   isEnabledForTenant(tenantId: number): Promise<boolean>
 }
 

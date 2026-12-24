@@ -34,6 +34,8 @@ const LISTENERS = ['connection-a', 'connection-b'] as const
 const BLIND = 'connection-blind'
 const PLUGIN_IDS = [CALLER, ...LISTENERS, BLIND]
 const ESCALATED = `${CALLER}:escalated`
+/** Only heard by the plugin without a client, for every tenant */
+const ASKED = `${CALLER}:asked`
 const CORE_CAPABILITIES: PluginCapability[] = ['core:hooks:define']
 /** Connections of the pool of the API */
 const POOL_SIZE = 10
@@ -69,6 +71,7 @@ let call: Caller = async () => {}
 let listeners: Record<string, Listener | undefined> = {}
 /** What the listeners without a client received after the arguments */
 let blindContexts: unknown[] = []
+let tenantlessListener: () => Promise<void> = async () => {}
 let pluginState: PluginStateService
 
 function register(context: ServerPluginContext): Promise<void> {
@@ -89,7 +92,7 @@ await mountPluginFixture(
     CALLER,
     'C',
     ['app:routes', 'app:jobs', 'app:db:write', ...CORE_CAPABILITIES],
-    [ESCALATED]
+    [ESCALATED, ASKED]
   ),
   register,
   CORE_CAPABILITIES
@@ -117,6 +120,7 @@ await mountPluginFixture(manifestOf(BLIND, 'B', ['app:routes']), ({ hooks }) => 
   hooks.registerAction(ESCALATED, (_payload, context) => {
     blindContexts.push(context)
   })
+  hooks.registerAction(ASKED, () => tenantlessListener(), { tenantless: true })
 })
 
 test.group('Database client of plugin listeners', (group) => {
@@ -128,6 +132,7 @@ test.group('Database client of plugin listeners', (group) => {
     call = async () => {}
     listeners = {}
     blindContexts = []
+    tenantlessListener = async () => {}
     ;({ tenant, owner } = await createTenant())
     for (const pluginId of PLUGIN_IDS) {
       await setPluginEnabled(tenant, pluginId, true)
@@ -213,9 +218,11 @@ test.group('Database client of plugin listeners', (group) => {
       call = async (tenantDb, hooks) => {
         own = await readSession(tenantDb)
         const transaction = sinon.spy(db, 'transaction')
+        const connection = sinon.spy(db, 'connection')
         const outcome = await hooks.dispatchAction(ESCALATED, {})
-        opened = transaction.callCount
+        opened = transaction.callCount + connection.callCount
         transaction.restore()
+        connection.restore()
         assert.deepEqual(outcome, { succeeded: 3, failed: 0 })
       }
 
@@ -299,6 +306,7 @@ test.group('Database client of plugin listeners', (group) => {
         await Promise.all([
           hooks.dispatchAction(ESCALATED, {}),
           observeOften(),
+          pluginState.isEnabledForTenant(other.tenant.id),
           hooks.dispatchAction(ESCALATED, {}),
         ])
       }
@@ -333,6 +341,32 @@ test.group('Database client of plugin listeners', (group) => {
     assert.equal(mostUsed, POOL_SIZE)
     assert.lengthOf(await written(), (POOL_SIZE + 5) * LISTENERS.length)
   }).timeout(15_000)
+
+  test('more parallel {$self} than connections can ask about another tenant')
+    .with(['routes', 'tenantless listeners'] as const)
+    .run(async ({ assert }, asker) => {
+      const other = await createTenant()
+      await setPluginEnabled(other.tenant, LISTENERS[1], true)
+      const cookies = await loginAndGetCookie(owner.email)
+      const everyConnectionIsTaken = Promise.withResolvers<void>()
+      const answers: boolean[] = []
+      let holding = 0
+      const ask = async (): Promise<void> => {
+        answers.push(await pluginState.isEnabledForTenant(other.tenant.id))
+      }
+      tenantlessListener = ask
+      call = async (_tenantDb, hooks) => {
+        if (++holding === POOL_SIZE) everyConnectionIsTaken.resolve()
+        await everyConnectionIsTaken.promise
+        if (asker === 'routes') return ask()
+        assert.deepEqual(await hooks.dispatchAction(ASKED, {}), { succeeded: 1, failed: 0 })
+      }
+
+      await Promise.all(Array.from({ length: POOL_SIZE + 5 }, () => postPrivately(cookies)))
+
+      assert.deepEqual(answers, Array(POOL_SIZE + 5).fill(true))
+    })
+    .timeout(15_000)
 
   test('a listener that opens its own transaction still works', async ({ assert }) => {
     listeners[LISTENERS[0]] = async () => {

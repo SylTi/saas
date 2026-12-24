@@ -8,13 +8,10 @@
 import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
 import { ACTION_HOOKS, type HookTenantGate } from '@saas/plugins-core'
 import PluginState from '#models/plugin_state'
-import { systemOps } from '#services/system_operation_service'
-import {
-  currentTenantTransaction,
-  runDetachedFromRequest,
-  waitForCommit,
-} from '#utils/rls_transaction'
+import { setRlsContext } from '#utils/rls_context'
+import { currentTenantTransaction, waitForCommit } from '#utils/rls_transaction'
 import { isDetachedAction } from './plugin_hook_capabilities.js'
+import { withLookupTransaction } from './plugin_state_lookup.js'
 
 export const allowEnabledPlugins: HookTenantGate = async ({ hookName, tenantId, pluginIds }) => {
   if (!isDetachedAction(hookName)) {
@@ -53,7 +50,5 @@ export async function findEnabledPlugins(
   if (tenantTransaction) {
     return query(tenantTransaction)
   }
-  // On its own connection: on the one of the request, the queries that the plugin runs in
-  // parallel would see the other tenant
-  return runDetachedFromRequest(() => systemOps.withTenantContext(tenantId, query))
+  return withLookupTransaction((trx) => setRlsContext(trx, tenantId), query)
 }

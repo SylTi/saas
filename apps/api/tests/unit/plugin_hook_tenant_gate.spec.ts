@@ -1,10 +1,11 @@
 import { test } from '@japa/runner'
+import type { Assert } from '@japa/assert'
 import sinon from 'sinon'
 import { HttpContext } from '@adonisjs/core/http'
+import db from '@adonisjs/lucid/services/db'
 import PluginState from '#models/plugin_state'
 import { allowEnabledPlugins } from '#services/plugins/plugin_hook_tenant_gate'
 import { createPluginStateService } from '#services/plugins/plugin_state_service'
-import { systemOps } from '#services/system_operation_service'
 
 const PLUGIN_IDS = ['shop', 'crm']
 
@@ -21,10 +22,21 @@ test.group('allowEnabledPlugins', (group) => {
     return sandbox.stub(PluginState, 'query').returns(query as never)
   }
 
-  function stubTenantContext(): sinon.SinonStub {
-    return sandbox
-      .stub(systemOps, 'withTenantContext')
-      .callsFake((_tenantId, callback) => callback({} as never))
+  /** The pool for other tenants. Returns the client that its transactions get */
+  function stubLookupConnection(): { rawQuery: sinon.SinonStub; connection: sinon.SinonStub } {
+    const rawQuery = sandbox.stub().resolves()
+    const trx = { rawQuery, connection: sandbox.stub(db, 'connection') }
+    trx.connection.returns({
+      transaction: (callback: (client: unknown) => unknown) => callback(trx),
+    } as never)
+    return trx
+  }
+
+  function assertBoundTo(assert: Assert, rawQuery: sinon.SinonStub, tenantId: number): void {
+    assert.deepEqual(rawQuery.args, [
+      ["SELECT set_config('app.tenant_id', ?, true)", [String(tenantId)]],
+      ["SELECT set_config('app.user_id', ?, true)", ['0']],
+    ])
   }
 
   function stubRequest(tenantId: number): { after: sinon.SinonStub; isCompleted: boolean } {
@@ -44,7 +56,7 @@ test.group('allowEnabledPlugins', (group) => {
   }) => {
     const tenantDb = stubRequest(7)
     const query = stubEnabledPlugins('crm')
-    const withTenantContext = stubTenantContext()
+    const lookup = stubLookupConnection()
 
     const allowed = await allowEnabledPlugins({
       hookName: 'chat:escalated',
@@ -55,25 +67,24 @@ test.group('allowEnabledPlugins', (group) => {
     assert.deepEqual([...allowed!], ['crm'])
     assert.isTrue(query.calledOnce)
     assert.strictEqual(query.firstCall.args[0].client, tenantDb)
-    assert.isFalse(withTenantContext.called)
+    assert.isFalse(lookup.connection.called)
   })
 
-  test('a hook for another tenant than the request opens the context of that tenant', async ({
-    assert,
-  }) => {
+  test('a hook for another tenant than the request uses the separate pool', async ({ assert }) => {
     stubRequest(7)
-    stubEnabledPlugins()
-    const withTenantContext = stubTenantContext()
+    const query = stubEnabledPlugins()
+    const lookup = stubLookupConnection()
 
     await allowEnabledPlugins({ hookName: 'chat:escalated', tenantId: 8, pluginIds: PLUGIN_IDS })
 
-    assert.equal(withTenantContext.firstCall.args[0], 8)
+    assertBoundTo(assert, lookup.rawQuery, 8)
+    assert.strictEqual(query.firstCall.args[0].client, lookup)
   })
 
   test('a core action is checked once the request commits', async ({ assert }) => {
     const trx = stubRequest(7)
     const query = stubEnabledPlugins('shop')
-    stubTenantContext()
+    stubLookupConnection()
 
     const pending = allowEnabledPlugins({
       hookName: 'team:updated',
@@ -118,11 +129,11 @@ test.group('allowEnabledPlugins', (group) => {
 
   test('a plugin can ask about its own state, for any tenant', async ({ assert }) => {
     const query = stubEnabledPlugins('shop')
-    const withTenantContext = stubTenantContext()
+    const lookup = stubLookupConnection()
 
     assert.isTrue(await createPluginStateService('shop').isEnabledForTenant(8))
+    assertBoundTo(assert, lookup.rawQuery, 8)
     assert.isFalse(await createPluginStateService('crm').isEnabledForTenant(8))
-    assert.equal(withTenantContext.firstCall.args[0], 8)
     assert.deepEqual(query.firstCall.returnValue.whereIn.firstCall.args, ['plugin_id', ['shop']])
   })
 
