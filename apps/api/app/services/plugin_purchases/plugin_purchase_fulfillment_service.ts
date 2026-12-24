@@ -5,7 +5,7 @@ import PluginPurchasablePrice from '#models/plugin_purchasable_price'
 import PluginPurchase from '#models/plugin_purchase'
 import { auditEventEmitter } from '#services/audit_event_emitter'
 import { AUDIT_EVENT_TYPES } from '#constants/audit_events'
-import { setRlsContext } from '#utils/rls_context'
+import { setTenantOnlyRlsContext } from '#utils/rls_context'
 import type { ProviderPurchase } from '#services/plugin_purchases/provider_purchase_extractors'
 import {
   purchaseHandlerRegistry,
@@ -41,7 +41,8 @@ export class PluginPurchaseFulfillmentService {
     }
 
     const price = await this.resolvePrice(purchase, trx)
-    await setRlsContext(trx, purchase.metadata.tenantId)
+    // The plugin handler gets this transaction: never the system identity
+    await setTenantOnlyRlsContext(trx, purchase.metadata.tenantId)
 
     const existing = await PluginPurchase.query({ client: trx })
       .where('provider', purchase.provider)

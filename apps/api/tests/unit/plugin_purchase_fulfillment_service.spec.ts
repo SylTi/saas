@@ -90,9 +90,10 @@ test.group('PluginPurchaseFulfillmentService', (group) => {
     const outcome = await service.fulfill(buildPurchase(), trx as never)
 
     assert.equal(outcome, 'fulfilled')
-    assert.isTrue(
-      trx.rawQuery.calledWith("SELECT set_config('app.tenant_id', ?, true)", ['5']),
-      'tenant RLS context must be set before writing'
+    assert.deepEqual(
+      trx.rawQuery.args,
+      [["SELECT set_config('app.tenant_id', ?, true), set_config('app.user_id', '', true)", ['5']]],
+      'tenant RLS context, without the system identity, must be set before writing'
     )
     assert.deepInclude(createStub.firstCall.args[0], {
       tenantId: 5,

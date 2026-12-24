@@ -115,9 +115,13 @@ test.group('PluginPurchaseRefundService', (group) => {
         "SELECT set_config('app.user_id', '0', true)",
         "SELECT set_config('app.tenant_id', '0', true)",
         '5',
-        '0',
       ],
       'purchase is found as system, then locked and refunded under its tenant'
+    )
+    assert.include(
+      trx.rawQuery.lastCall.args[0],
+      "set_config('app.user_id', '', true)",
+      'the plugin handler never gets the system identity'
     )
     assert.isTrue(purchaseQuery.where.calledWith('providerPaymentReference', 'pi_1'))
     assert.isTrue(purchaseQuery.forUpdate.calledOnce)

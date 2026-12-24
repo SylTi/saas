@@ -20,6 +20,10 @@ import SubscriptionTier from '#models/subscription_tier'
 import type Tenant from '#models/tenant'
 import TenantInvitation from '#models/tenant_invitation'
 import type User from '#models/user'
+import {
+  purchaseHandlerRegistry,
+  refundHandlerRegistry,
+} from '#services/plugin_purchases/purchase_handler_registry'
 import { runPluginJobs } from '#services/plugins/plugin_job_runner'
 import { pluginJobRegistry } from '#services/plugins/plugin_job_registry'
 import { resolveTenantSubscription } from '#services/tenant_subscription_resolver'
@@ -28,8 +32,12 @@ import { mountPluginFixture, setPluginEnabled } from './helpers/plugin_fixtures.
 import {
   BASE_URL,
   adminDb,
+  chargeRefundedEvent,
+  checkoutSessionEvent,
+  createStripePurchasePrice,
   createTenant,
   loginAndGetCookie,
+  postStripeWebhook,
   uniqueId,
 } from './helpers/plugin_purchase_fixtures.js'
 
@@ -46,6 +54,7 @@ const manifest: PluginManifest = {
     { capability: 'app:db:write', reason: 'Test' },
     { capability: 'app:jobs', reason: 'Test' },
     { capability: 'app:billing:read', reason: 'Test' },
+    { capability: 'app:billing:purchase', reason: 'Test' },
   ],
 }
 
@@ -62,6 +71,12 @@ await mountPluginFixture(manifest, async (context) => {
   pluginState = context.pluginState
   billing = context.billing
   authTokens = context.authTokens
+  billing.onPurchaseCompleted((_purchase, { tenantDb }) =>
+    probe(tenantDb as TransactionClientContract)
+  )
+  billing.onPurchaseRefunded((_refund, { tenantDb }) =>
+    probe(tenantDb as TransactionClientContract)
+  )
   await context.routes.post('/probe', async (ctx) => {
     await probe(ctx.tenantDb as TransactionClientContract, ctx)
     ;(ctx as unknown as HttpContext).response.noContent()
@@ -175,6 +190,8 @@ test.group('Plugin work without a user stays in its tenant', (group) => {
   })
 
   group.teardown(() => {
+    purchaseHandlerRegistry.unregister(PLUGIN_ID)
+    refundHandlerRegistry.unregister(PLUGIN_ID)
     pluginJobRegistry.unregister(PLUGIN_ID)
     pluginRegistry.unregister(PLUGIN_ID)
   })
@@ -198,6 +215,48 @@ test.group('Plugin work without a user stays in its tenant', (group) => {
     }
   }
 
+  async function sendWebhook(payload: string): Promise<void> {
+    const response = await postStripeWebhook(payload)
+    if (response.status !== 200) {
+      throw new Error(`The webhook answered ${response.status}`)
+    }
+  }
+
+  async function payPurchase(): Promise<string> {
+    const price = await createStripePurchasePrice({
+      pluginId: PLUGIN_ID,
+      sku: 'credits',
+      providerPriceId: `price_${uniqueId()}`,
+      unitAmount: 1999,
+    })
+    const paymentIntentId = `pi_${uniqueId()}`
+    await sendWebhook(
+      checkoutSessionEvent({
+        eventId: `evt_${uniqueId()}`,
+        type: 'checkout.session.completed',
+        sessionId: `cs_${uniqueId()}`,
+        tenantId: own.tenant.id,
+        priceId: price.id,
+        buyerId: own.owner.id,
+        paymentStatus: 'paid',
+        paymentIntentId,
+      })
+    )
+    return paymentIntentId
+  }
+
+  async function refundPurchase(paymentIntentId: string): Promise<void> {
+    await sendWebhook(
+      chargeRefundedEvent({
+        eventId: `evt_${uniqueId()}`,
+        chargeId: `ch_${uniqueId()}`,
+        paymentIntentId,
+        amount: 1999,
+        amountRefunded: 1999,
+      })
+    )
+  }
+
   async function runJob(): Promise<void> {
     const [{ status }] = await runPluginJobs(pluginJobRegistry.list({ pluginId: PLUGIN_ID }))
     if (status !== 'completed') {
@@ -207,6 +266,9 @@ test.group('Plugin work without a user stays in its tenant', (group) => {
 
   /** Run the plugin code through its entry point, and rethrow what it throws */
   async function run(entryPoint: string, callback: Probe): Promise<void> {
+    // The purchase to refund must not run the callback
+    probe = async () => {}
+    const paidPurchase = entryPoint === 'refund handler' ? await payPurchase() : ''
     const { promise, resolve, reject } = Promise.withResolvers<void>()
     promise.catch(() => {})
     probe = async (tenantDb, ctx) => {
@@ -218,10 +280,12 @@ test.group('Plugin work without a user stays in its tenant', (group) => {
         throw error
       }
     }
-    const entryPoints: Record<string, () => Promise<void>> = {
+    const entryPoints: Record<string, () => Promise<unknown>> = {
       'public route': requestPublicRoute,
       'private route': requestPrivateRoute,
       'job': runJob,
+      'purchase handler': payPurchase,
+      'refund handler': () => refundPurchase(paidPurchase),
     }
     const entry = entryPoints[entryPoint]()
     // An entry point that never reaches the plugin must fail, not hang
@@ -231,7 +295,7 @@ test.group('Plugin work without a user stays in its tenant', (group) => {
 
   test('a {entryPoint} cannot reach another tenant in {table}')
     .with(
-      ['public route', 'job'].flatMap((entryPoint) =>
+      ['public route', 'job', 'purchase handler', 'refund handler'].flatMap((entryPoint) =>
         Object.entries(CORE_TABLES).map(([table, ownedBy]) => ({ entryPoint, table, ownedBy }))
       )
     )
