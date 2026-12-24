@@ -314,6 +314,7 @@ for (const [name, createDriver] of Object.entries(DRIVERS)) {
         [...active, ...cancelledAtProvider],
         [input.subscriptionId, second.subscriptionId]
       )
+      assert.lengthOf(await adminDb().from('payment_customers').where('tenant_id', tenantId), 1)
     })
 
     test('the discount code of a paid checkout is used exactly once', async ({ assert }) => {

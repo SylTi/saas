@@ -105,7 +105,6 @@ export function recordWebhooks(
   })
   sinon.stub(PaymentCustomer, 'upsertByTenant').callsFake(async (tenantId, provider, customer) => {
     steps.push(`customer ${customer} of ${tenantId} at ${provider}`)
-    return new PaymentCustomer()
   })
   sinon.stub(Price, 'findByProviderPriceId').callsFake(async (_provider, priceId) => {
     recording.prices.push(priceId)

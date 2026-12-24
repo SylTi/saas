@@ -32,19 +32,9 @@ export default class PaymentCustomer extends BaseModel {
 
   /**
    * Find payment customer by tenant and provider
-   *
-   * @param trx - Optional transaction client with RLS context set
    */
-  static async findByTenant(
-    tenantId: number,
-    provider: string,
-    trx?: TransactionClientContract
-  ): Promise<PaymentCustomer | null> {
-    const queryOptions = trx ? { client: trx } : {}
-    return PaymentCustomer.query(queryOptions)
-      .where('tenantId', tenantId)
-      .where('provider', provider)
-      .first()
+  static async findByTenant(tenantId: number, provider: string): Promise<PaymentCustomer | null> {
+    return PaymentCustomer.query().where('tenantId', tenantId).where('provider', provider).first()
   }
 
   /**
@@ -59,25 +49,29 @@ export default class PaymentCustomer extends BaseModel {
   }
 
   /**
-   * Update or create a payment customer for a tenant (upsert)
+   * Record the provider customer of a tenant, replacing the one it had. When another transaction
+   * records the customer of the same tenant and provider, this waits until that one ends.
    *
-   * @param trx - Optional transaction client with RLS context set
+   * @param trx - Transaction client with RLS context set
    */
   static async upsertByTenant(
     tenantId: number,
     provider: string,
     providerCustomerId: string,
-    trx?: TransactionClientContract
-  ): Promise<PaymentCustomer> {
-    const existing = await PaymentCustomer.findByTenant(tenantId, provider, trx)
-
-    if (existing) {
-      existing.providerCustomerId = providerCustomerId
-      await existing.save()
-      return existing
-    }
-
-    const createOptions = trx ? { client: trx } : {}
-    return PaymentCustomer.create({ tenantId, provider, providerCustomerId }, createOptions)
+    trx: TransactionClientContract
+  ): Promise<void> {
+    const now = DateTime.now().toJSDate()
+    await trx
+      .insertQuery()
+      .table(this.table)
+      .insert({
+        tenant_id: tenantId,
+        provider,
+        provider_customer_id: providerCustomerId,
+        created_at: now,
+        updated_at: now,
+      })
+      .onConflict(['tenant_id', 'provider'])
+      .merge(['provider_customer_id', 'updated_at'])
   }
 }
