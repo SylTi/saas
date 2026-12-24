@@ -52,13 +52,11 @@ export default class SignInService {
       { type: 'user', id: user.id },
       { mfaUsed, method }
     )
-    hookRegistry
-      .doAction('auth:logged_in', {
-        userId: user.id,
-        method: recordedMethod,
-        tenantId: user.currentTenantId,
-      })
-      .catch(() => {})
+    void hookRegistry.doAction('auth:logged_in', {
+      userId: user.id,
+      method: recordedMethod,
+      tenantId: user.currentTenantId,
+    })
   }
 
   /**

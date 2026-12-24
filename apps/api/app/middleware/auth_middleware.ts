@@ -20,7 +20,7 @@ export default class AuthMiddleware {
     options: {
       guards?: (keyof Authenticators)[]
     } = {}
-  ) {
+  ): Promise<unknown> {
     try {
       await ctx.auth.authenticateUsing(options.guards, { loginRoute: this.redirectTo })
     } catch (error) {

@@ -1,3 +1,4 @@
+import logger from '@adonisjs/core/services/logger'
 import type {
   PluginPurchaseCompletedHandler,
   PluginPurchaseRefundedHandler,
@@ -15,9 +16,7 @@ export class PluginHandlerRegistry<THandler> {
 
   register(pluginId: string, handler: THandler): () => void {
     if (this.handlers.has(pluginId)) {
-      console.warn(
-        `[PluginHandlerRegistry] Plugin "${pluginId}" replaced its ${this.label} handler`
-      )
+      logger.warn(`[PluginHandlerRegistry] Plugin "${pluginId}" replaced its ${this.label} handler`)
     }
     this.handlers.set(pluginId, handler)
 

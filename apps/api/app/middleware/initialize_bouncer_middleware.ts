@@ -10,7 +10,7 @@ import type { NextFn } from '@adonisjs/core/types/http'
  * during an HTTP request
  */
 export default class InitializeBouncerMiddleware {
-  async handle(ctx: HttpContext, next: NextFn) {
+  async handle(ctx: HttpContext, next: NextFn): Promise<unknown> {
     /**
      * Create bouncer instance for the ongoing HTTP request.
      * We will pull the user from the HTTP context.

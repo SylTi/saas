@@ -130,15 +130,13 @@ class AuditEventBus {
     })
 
     // Also emit to plugin hook system (fire-and-forget)
-    hookRegistry
-      .doAction('audit:record', {
-        type: event.type,
-        tenantId: event.tenantId,
-        actor: event.actor,
-        resource: event.resource,
-        meta: event.meta,
-      })
-      .catch(() => {})
+    void hookRegistry.doAction('audit:record', {
+      type: event.type,
+      tenantId: event.tenantId,
+      actor: event.actor,
+      resource: event.resource,
+      meta: event.meta,
+    })
   }
 
   /**

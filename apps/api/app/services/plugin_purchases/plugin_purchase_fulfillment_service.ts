@@ -128,16 +128,14 @@ export class PluginPurchaseFulfillmentService {
       },
     })
 
-    hookRegistry
-      .doAction('billing:purchase_completed', {
-        tenantId: record.tenantId,
-        purchaseId: record.id,
-        pluginId: record.pluginId,
-        sku: record.sku,
-        amount: record.amount,
-        currency: record.currency,
-      })
-      .catch(() => {})
+    void hookRegistry.doAction('billing:purchase_completed', {
+      tenantId: record.tenantId,
+      purchaseId: record.id,
+      pluginId: record.pluginId,
+      sku: record.sku,
+      amount: record.amount,
+      currency: record.currency,
+    })
   }
 }
 

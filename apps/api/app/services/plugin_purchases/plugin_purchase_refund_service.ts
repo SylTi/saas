@@ -152,19 +152,17 @@ export class PluginPurchaseRefundService {
       },
     })
 
-    hookRegistry
-      .doAction('billing:purchase_refunded', {
-        tenantId: purchase.tenantId,
-        purchaseId: purchase.id,
-        refundId: record.id,
-        pluginId: purchase.pluginId,
-        sku: purchase.sku,
-        amount: record.amount,
-        refundedAmount: purchase.refundedAmount,
-        fullyRefunded: purchase.isFullyRefunded,
-        currency: purchase.currency,
-      })
-      .catch(() => {})
+    void hookRegistry.doAction('billing:purchase_refunded', {
+      tenantId: purchase.tenantId,
+      purchaseId: purchase.id,
+      refundId: record.id,
+      pluginId: purchase.pluginId,
+      sku: purchase.sku,
+      amount: record.amount,
+      refundedAmount: purchase.refundedAmount,
+      fullyRefunded: purchase.isFullyRefunded,
+      currency: purchase.currency,
+    })
   }
 }
 

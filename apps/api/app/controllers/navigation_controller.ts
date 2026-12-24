@@ -12,10 +12,12 @@
  */
 
 import type { HttpContext } from '@adonisjs/core/http'
+import logger from '@adonisjs/core/services/logger'
 import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
 import { designRegistry, buildNavModel, type NavContext, type NavModel } from '@saas/plugins-core'
 import TenantMembership from '#models/tenant_membership'
 import { resolveTenantSubscription } from '#services/tenant_subscription_resolver'
+import { isSafeMode } from '#utils/safe_mode'
 
 /**
  * Navigation model response.
@@ -46,7 +48,7 @@ export default class NavigationController {
     }
 
     // Check safe mode
-    const safeMode = this.isSafeMode()
+    const safeMode = isSafeMode()
     if (safeMode) {
       // In safe mode, return minimal nav without design
       return response.ok({
@@ -92,8 +94,7 @@ export default class NavigationController {
       })
     } catch (error) {
       // Log full error details server-side for debugging
-      const errorMessage = error instanceof Error ? error.message : String(error)
-      console.error('[NavigationController] Navigation build failed:', errorMessage)
+      logger.error({ err: error }, '[NavigationController] Navigation build failed')
 
       // Return sanitized error to client (no internal details)
       return response.internalServerError({
@@ -101,13 +102,6 @@ export default class NavigationController {
         message: 'Navigation model could not be built. Please contact support if this persists.',
       })
     }
-  }
-
-  /**
-   * Check if running in safe mode.
-   */
-  private isSafeMode(): boolean {
-    return process.env.SAFE_MODE === '1' || process.env.SAFE_MODE === 'true'
   }
 
   /**

@@ -19,7 +19,7 @@ export default class GuestMiddleware {
     ctx: HttpContext,
     next: NextFn,
     options: { guards?: (keyof Authenticators)[] } = {}
-  ) {
+  ): Promise<unknown> {
     for (let guard of options.guards || [ctx.auth.defaultGuard]) {
       if (await ctx.auth.use(guard).check()) {
         return ctx.response.redirect(this.redirectTo, true)

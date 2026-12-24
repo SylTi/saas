@@ -7,6 +7,7 @@
  * Plugins MUST NOT access the raw router directly.
  */
 
+import logger from '@adonisjs/core/services/logger'
 import type { HttpContext } from '@adonisjs/core/http'
 import type router from '@adonisjs/core/services/router'
 import type { MiddlewareFn } from '@adonisjs/core/types/http'
@@ -71,7 +72,7 @@ function captureTrustedPluginRequestScope(ctx: HttpContext): void {
 
   const response = pluginCtx.response?.response
   if (response && typeof response.once === 'function') {
-    const cleanup = () => {
+    const cleanup = (): void => {
       trustedPluginRequestScopes.delete(ctx)
     }
     response.once('finish', cleanup)
@@ -203,13 +204,6 @@ export class RoutesRegistrar {
   }
 
   /**
-   * Get the route prefix for this plugin.
-   */
-  getPrefix(): string {
-    return this.prefix
-  }
-
-  /**
    * Register a GET route.
    */
   get(path: string, handler: RouteHandler, options?: RouteRegistrationOptions): Promise<void> {
@@ -242,18 +236,6 @@ export class RoutesRegistrar {
    */
   delete(path: string, handler: RouteHandler, options?: RouteRegistrationOptions): Promise<void> {
     return this.registerRoute('delete', path, handler, options)
-  }
-
-  /**
-   * Register multiple routes at once.
-   */
-  async registerRoutes(routes: RouteDefinition[]): Promise<void> {
-    for (const route of routes) {
-      await this.registerRoute(route.method, route.path, route.handler, {
-        middleware: route.middleware,
-        requiredFeatures: route.requiredFeatures,
-      })
-    }
   }
 
   /**
@@ -306,7 +288,7 @@ export class RoutesRegistrar {
     const isLate = this.committed
     registration.catch((error) => {
       if (isLate) {
-        console.error('[RoutesRegistrar]', error)
+        logger.error({ err: error }, '[RoutesRegistrar] Route registration failed')
       }
     })
 
@@ -401,7 +383,7 @@ export class RoutesRegistrar {
       registeredAt: new Date(),
     })
 
-    console.log(
+    logger.info(
       `[RoutesRegistrar] Registered ${method.toUpperCase()} ${fullPath} for plugin ${pluginId}`
     )
   }
