@@ -357,6 +357,29 @@ Exemple de crontab, une fois par heure, depuis l'API compilée :
 - Chaque exécution utilise deux connexions à la base.
 - Une tâche est limitée à 2 minutes par tenant. Au-delà, elle est notée en échec pour ce tenant, sa connexion à la base est fermée et la commande passe au tenant suivant. L'ordre des tenants est aléatoire : une exécution interrompue ne pénalise pas toujours les mêmes. Le code de la tâche ne peut pas être interrompu : il s'arrête seulement quand la commande se termine. Une boucle sans fin bloque la commande : prévoir aussi une limite de temps dans le planificateur.
 - Sans planification, rien ne s'exécute : par exemple, le plugin support ne ferme jamais les tickets résolus.
+- Pour le plugin support, une exécution par heure convient. Chacune ferme au plus 200 tickets par tenant, en commençant par ceux résolus depuis le plus longtemps. Le délai avant fermeture se règle par tenant, avec `autoCloseAfterDays` dans la configuration du plugin : 7 jours par défaut, `0` pour désactiver la fermeture.
+
+#### Stockage des fichiers (plugin files)
+
+L'opérateur choisit où le plugin files enregistre les fichiers envoyés. Les tenants ne peuvent pas le changer. Sans ces
+variables, ou si elles sont invalides, l'API démarre et l'écrit dans ses journaux, mais les envois, les téléchargements
+et les suppressions de fichiers répondent `503` `FilesConfigInvalid`.
+
+| Variable | Rôle |
+|----------|------|
+| `FILES_STORAGE_DRIVER` | `local`, `aws_s3`, `cloudflare_r2`, `backblaze_b2`, `gcs` ou `azure_blob` |
+| `FILES_STORAGE_LOCAL_ROOT` | `local` : chemin absolu d'un dossier réservé aux fichiers, créé s'il n'existe pas |
+| `FILES_STORAGE_BUCKET`, `FILES_STORAGE_REGION`, `FILES_STORAGE_ACCESS_KEY_ID`, `FILES_STORAGE_SECRET_ACCESS_KEY` | Drivers S3 (`aws_s3`, `cloudflare_r2`, `backblaze_b2`, `gcs`). La région est facultative pour `cloudflare_r2` |
+| `FILES_STORAGE_ENDPOINT` | Obligatoire pour `cloudflare_r2` et `backblaze_b2` |
+| `FILES_STORAGE_FORCE_PATH_STYLE` | `true` par défaut pour `cloudflare_r2` et `backblaze_b2` |
+| `FILES_STORAGE_PREFIX` | Préfixe des clés dans le stockage, facultatif |
+| `FILES_STORAGE_AZURE_CONTAINER_URL`, `FILES_STORAGE_AZURE_SAS_TOKEN` | `azure_blob` |
+| `FILES_MAX_FILE_SIZE_MB` | Taille maximale qu'un tenant peut autoriser, en Mo (20 par défaut) |
+
+- Ces variables sont lues au démarrage : relancer l'API après une modification.
+- Changer de driver ou de dossier ne déplace pas les fichiers déjà enregistrés : les copier avant.
+- Avec plusieurs instances de l'API, le dossier de `local` doit être partagé entre elles.
+- L'API refuse les requêtes multipart de plus de 20 Mo : augmenter seulement `FILES_MAX_FILE_SIZE_MB` ne suffit pas pour accepter des fichiers plus gros.
 
 ### Frontend
 

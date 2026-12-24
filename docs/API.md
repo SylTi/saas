@@ -526,26 +526,41 @@ Base prefix: `/api/v1/apps/collab`
 | Method | Endpoint | Description |
 |--------|----------|-------------|
 | POST | `/comments` | Create comment |
-| GET | `/comments` | List comments for a resource |
+| GET | `/comments` | List comments for a resource (`?resource_type=&resource_id=&limit=`) |
 | DELETE | `/comments/:id` | Delete comment |
 | POST | `/shares` | Create or update a share |
-| GET | `/shares` | List shares for a resource |
+| GET | `/shares` | List shares for a resource (`?resource_type=&resource_id=&limit=`) |
 | DELETE | `/shares/:id` | Revoke share |
-| GET | `/mentions` | List unresolved mentions |
-| POST | `/mentions/:id/read` | Mark mention as read |
+| GET | `/mentions` | List the current user's unresolved mentions |
+| POST | `/mentions/:id/read` | Mark mention as read, which resolves it |
+
+Request bodies:
+- `POST /comments`: `{ "resource_type", "resource_id", "body", "parent_id"? }`. `@<userId>` in `body` mentions a user.
+- `POST /shares`: `{ "resource_type", "resource_id", "shared_with_user_id", "permission"? }`. `permission` is `read` (default), `comment` or `manage`.
+
+`limit` goes from 1 to 200 (default 50). Creating returns `201`, deleting returns `200` with `{ "data": { "id": 1, "deleted": true } }`.
 
 Feature gates:
 - Disabled route features return `403` with `E_FEATURE_DISABLED`.
+- `comments` gates the `/comments` routes, `shares` the `/shares` routes and `mentions` the `/mentions` routes.
 - Threaded comments (`parent_id`) require `threads`.
 - Mention side effects require `mentions`.
 
 Roles, unless the plugin config sets other rights in `rbac.roles`:
-- Comments: owners, admins and members create them. The author can delete a comment, owners and admins can delete any.
-- Shares: owners, admins and members create them. Members change and revoke only the shares they created, owners and admins all of them. Every role can list them.
-- Viewers and custom roles create neither comments nor shares.
+- Comments: owners, admins and members create them. The author can delete a comment, owners and admins can delete any. Every role can list them.
+- Shares: only owners and admins list, create, change and revoke them.
+- Viewers and custom roles only read comments.
 - A refusal is `403` `Forbidden`.
 
-Creating or listing the comments or shares of a resource that does not exist returns `404` `ResourceNotFound`.
+`rbac.roles.<role>` accepts `comment_create`, `comment_delete`, `share_create` and `share_manage`:
+- `share_create` lets a role list the shares of a resource, create shares and change its own.
+- `share_manage` includes `share_create` and extends it to the shares created by others.
+- The creator of a share can always revoke it. The owner always has every right.
+
+Errors:
+- `400` `ValidationError`
+- `404` `ResourceNotFound` (creating or listing the comments or shares of a resource that does not exist), `CommentNotFound`, `ShareNotFound`, `MentionNotFound`, `UserNotFound`
+- `503` `ServiceUnavailable` or `CoreFacadeUnavailable`: a core service the plugin needs is not available to it
 
 ---
 
@@ -555,11 +570,11 @@ Base prefix: `/api/v1/apps/files`
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| POST | `/admin/config/validate` | Validate local/cloud storage config (requires `files.policy.manage`) |
+| POST | `/admin/config/validate` | Check tenant settings and test the connection to the storage (requires `files.policy.manage`) |
 | GET | `/admin/rbac` | Read tenant RBAC policy for files plugin |
 | PUT | `/admin/rbac` | Update tenant RBAC policy for files plugin |
 | POST | `/upload` | Upload file object |
-| GET | `/objects` | List visible file metadata |
+| GET | `/objects` | List file metadata (`?resource_type=&resource_id=&limit=`, `limit` 1-200, default 50) |
 | GET | `/objects/:id` | Get one file metadata record |
 | GET | `/objects/:id/content` | Download file bytes |
 | DELETE | `/objects/:id` | Soft-delete file |
@@ -572,19 +587,65 @@ Feature gates:
 - `downloads` gates all GET object routes.
 - `deletes` gates `DELETE /objects/:id`.
 
-Storage config examples:
-- Local: `{ "storageMode": "local", "local": { "basePath": "/var/app/files" } }`
-- Cloud: `{ "storageMode": "cloud", "cloud": { "provider": "aws_s3", "aws_s3": { "bucket": "...", "region": "...", "accessKeyId": "...", "secretAccessKey": "..." } } }`
-- Supported cloud providers: `aws_s3`, `cloudflare_r2`, `backblaze_b2`, `gcs`, `azure_blob`.
+Storage:
+- The operator chooses where files are stored, with the `FILES_STORAGE_*` environment variables of the API (see `apps/api/.env.example`). Drivers: `local`, `aws_s3`, `cloudflare_r2`, `backblaze_b2`, `gcs`, `azure_blob`.
+- Without a valid configuration the API starts and logs it once. Uploads, downloads and deletes then return `503` `FilesConfigInvalid`. Listing files and reading their metadata still work.
+- Tenants cannot choose the storage: `storageMode`, `local` and `cloud` in the plugin config have no effect.
+
+Tenant settings, in the plugin config:
+- `maxFileSizeMb`: positive integer, at most the operator's `FILES_MAX_FILE_SIZE_MB` (20 by default).
+- `allowedMimeTypes`: array of accepted MIME types.
+- `rbac`: see below.
+
+#### POST `/admin/config/validate` body:
+
+```json
+{
+  "config": {
+    "maxFileSizeMb": 10,
+    "allowedMimeTypes": ["image/png", "application/pdf"]
+  }
+}
+```
+
+- `200`: `{ "data": { "valid": true, "provider": "local" }, "message": "..." }`. The settings are not saved.
+- `400` `ValidationError`: invalid settings, or a size above the operator's maximum.
+- `503` `FilesConfigInvalid`: the operator has not configured the storage. `503` `StorageUnavailable`: the connection test failed.
+
+#### POST `/upload`
+
+`multipart/form-data` with the file in `file`, and optionally `resource_type`, `resource_id` and `metadata` (object). Returns `201`.
+
+- `400`: missing file, file too large, MIME type not allowed, or `resource_type` without a valid `resource_id`.
+- `400` also when the file name has more than 255 characters, contains `/`, `\` or control characters, or is `.` or `..`.
+- `404` `ResourceNotFound`: the resource does not exist.
+- `503` `FilesConfigInvalid` (storage not configured, or invalid tenant settings) or `StorageUnavailable` (the storage failed).
+
+#### GET `/objects/:id/content`
+
+- PNG, JPEG, GIF, WebP, AVIF and plain text are served with their type, to display in the browser.
+- Every other type, HTML, SVG and PDF included, is an `application/octet-stream` attachment. `mimeType` in the metadata keeps the declared type.
+- Every answer has `X-Content-Type-Options: nosniff`.
+
+An unknown file returns `404` `FileNotFound`. `DELETE /objects/:id` returns `200` with `{ "data": { "id": 1, "deleted": true } }`, even if the storage could not remove the bytes: that failure is logged.
+
+Authorization:
 - RBAC policy: `config.rbac.roles.{owner|admin|member|viewer}.{upload|read|delete|manage}`.
   - Without a saved policy, viewers can only read. Custom roles have the rights of `member`.
   - A saved policy without a `viewer` entry gives viewers the rights of `member`.
   - `PUT /admin/rbac` with a `member` right set to `false` and no `viewer` entry also removes that right from viewers.
+  - The owner always keeps `manage`.
+  - `PUT /admin/rbac` body: `{ "rbac": { "roles": { "member": { "delete": false } } } }`. An invalid policy returns `400` `ValidationError`.
+  - A refusal is `403` `Forbidden`.
 - Abilities enforced through core authz namespace `files.`:
   - `files.file.upload`
   - `files.file.read`
   - `files.file.delete`
   - `files.policy.manage`
+
+Hooks:
+- `files:file.uploaded`
+- `files:file.deleted`
 
 ---
 
@@ -602,10 +663,23 @@ Base prefix: `/api/v1/apps/webhooks`
 | POST | `/admin/subscriptions` | Create webhook subscription |
 | PUT | `/admin/subscriptions/:id` | Update webhook subscription |
 | POST | `/admin/events` | Queue webhook event for matching subscriptions |
-| GET | `/admin/deliveries` | List webhook deliveries |
+| GET | `/admin/deliveries` | List webhook deliveries (`?status=&limit=`, `limit` default 10, max 50) |
 | GET | `/admin/deliveries/:id` | Get one webhook delivery |
-| POST | `/admin/deliveries/:id/replay` | Queue replay for one delivery |
-| POST | `/admin/deliveries/dispatch` | Run delivery dispatch loop for due jobs |
+| POST | `/admin/deliveries/:id/replay` | Queue a new delivery of the same event |
+| POST | `/admin/deliveries/dispatch` | Send the due deliveries (`{ "limit"? }`) |
+
+Only owners and admins can use these routes. Other roles, custom ones included, get `403` `Forbidden`.
+
+Request bodies:
+- `POST /admin/endpoints`: `{ "name", "url", "secret", "enabled"?, "timeoutMs"? }`. `name` has at most 120 characters, `timeoutMs` goes from 1 to 60000 (default 10000). Every field is optional in `PUT`. The secret is never returned: `hasSecret` tells whether there is one.
+- `POST /admin/subscriptions`: `{ "endpointId", "hookName", "enabled"? }`. `hookName` looks like `namespace:event.name`. Subscribing an endpoint again to the same hook updates the subscription.
+- `POST /admin/events`: `{ "hookName", "payload"? }`. Returns `201` with `{ "data": { "event": { ... }, "queuedDeliveryCount": 2 } }`.
+
+`status` is `pending`, `processing`, `failed`, `succeeded` or `dead_letter`.
+
+Errors:
+- `400` `ValidationError`: also for a URL that is refused, with the reason in `message`
+- `404` `EndpointNotFound`, `SubscriptionNotFound`, `DeliveryNotFound`
 
 Feature gates:
 - Disabled route features return `403` with `E_FEATURE_DISABLED`.
@@ -620,6 +694,25 @@ Abilities enforced through core authz namespace `webhooks.`:
 - `webhooks.delivery.read`
 - `webhooks.delivery.replay`
 
+Endpoint URLs:
+- The URL must use `https`. `http://localhost`, `http://127.0.0.1` and `http://[::1]` are accepted outside production only.
+- Refused: URLs with credentials, host names that do not resolve, addresses that are not public (loopback, private, link-local, reserved, cloud metadata), and the ports 21, 22, 23, 25, 465, 587, 6379 and 11211.
+- The URL is checked when it is saved and again at each delivery.
+
+Deliveries:
+- Nothing is sent in the background, and the plugin does not listen to the hooks of other plugins. `POST /admin/events` queues an event, `POST /admin/deliveries/dispatch` sends the due deliveries.
+- The request is a `POST` with the JSON body `{ "id", "tenantId", "hook", "occurredAt", "payload" }` and two headers: `x-saas-event-id`, and `x-saas-signature: sha256=<hex>`, the HMAC-SHA256 of the body with the endpoint secret.
+- A `2xx` answer is a success. Any other status, a timeout or a network error is a failed attempt. Redirects are not followed, so a `3xx` is a failed attempt.
+- Retries come after 1, 5, 15 and 60 minutes. After 5 attempts the delivery is `dead_letter`.
+- A URL that is refused at delivery time makes the delivery `dead_letter` at once, without retry.
+- At most 64 KiB of the answer are read, and 4000 characters are kept.
+- A dispatch starts no new delivery after 10 seconds. The rest stays due for the next one. It returns `{ "data": { "processed", "succeeded", "failed", "deadLettered" } }`.
+
+Hooks:
+- `webhooks:delivery.succeeded`
+- `webhooks:delivery.failed`
+- `webhooks:delivery.dead_letter`
+
 ---
 
 ## Workers Plugin
@@ -629,13 +722,42 @@ Base prefix: `/api/v1/apps/workers`
 | Method | Endpoint | Description |
 |--------|----------|-------------|
 | GET | `/admin/stats` | Read worker queue counters |
-| GET | `/admin/tasks` | List worker tasks |
+| GET | `/admin/tasks` | List worker tasks (`?status=&taskType=&handlerKey=&limit=`, `limit` default 20, max 100) |
 | GET | `/admin/tasks/:id` | Get one worker task |
 | GET | `/admin/tasks/:id/attempts` | List attempt history for one task |
 | POST | `/admin/tasks` | Enqueue worker task |
 | POST | `/admin/tasks/:id/cancel` | Cancel pending/failed/processing task |
-| POST | `/admin/tasks/:id/requeue` | Requeue terminal task |
-| POST | `/admin/dispatch` | Run worker dispatch loop for due jobs |
+| POST | `/admin/tasks/:id/requeue` | Requeue failed/dead-letter/cancelled/succeeded task |
+| POST | `/admin/dispatch` | Run the due tasks (`{ "limit"? }`) |
+
+Only owners and admins can use these routes. Other roles, custom ones included, get `403` `Forbidden`.
+
+#### POST `/admin/tasks` body:
+
+```json
+{
+  "taskType": "crm.sync",
+  "handlerKey": "http_request",
+  "payload": {
+    "url": "https://example.com/sync",
+    "method": "POST",
+    "headers": { "x-source": "saas" },
+    "body": { "full": true },
+    "timeoutMs": 10000
+  },
+  "priority": 100,
+  "maxAttempts": 5,
+  "scheduledAt": "2026-03-01T08:00:00.000Z",
+  "dedupeKey": "crm-sync-2026-03-01"
+}
+```
+
+- `priority`: 1 to 1000 (default 100), lower first. `maxAttempts`: 1 to 50 (default 5).
+- `payload` above is the one of `http_request`. `method` is `GET`, `POST` (default), `PUT`, `PATCH` or `DELETE`. `timeoutMs` is 10000 by default and 60000 at most.
+- Returns `201`, or `200` with the existing task when a pending, processing or failed task has the same `dedupeKey`.
+- `400` `ValidationError`: also for an `http_request` payload that is invalid or whose URL is refused.
+
+`status` is `pending`, `processing`, `failed`, `succeeded`, `dead_letter` or `cancelled`. An unknown task returns `404` `TaskNotFound`.
 
 Feature gates:
 - Disabled route features return `403` with `E_FEATURE_DISABLED`.
@@ -653,10 +775,18 @@ Abilities enforced through core authz namespace `workers.`:
 
 Execution model:
 - Generic queue with retries and dead-letter state.
-- Handlers: `noop`, `fail_test`, `http_request`, `hook_action`, `webhooks_event`.
-- `http_request` only calls public HTTPS URLs. Internal and reserved addresses are refused. `http://localhost` is accepted outside production only.
-- `http_request` does not follow redirects: a `3xx` answer is a failed attempt.
-- `webhooks_event` is optional integration; it only succeeds if the `webhooks` plugin is enabled for the tenant.
+- Nothing runs in the background: `POST /admin/dispatch` runs the due tasks and returns `{ "data": { "processed", "succeeded", "failed", "deadLettered" } }`. It starts no new task after 10 seconds. The rest stays due.
+- Handlers: `noop`, `fail_test`, `http_request`, `hook_action`.
+- A failed task is retried after 1, 5, 15 and 60 minutes, then every 6 hours, until `maxAttempts`. It is then `dead_letter`.
+- `http_request` only calls public HTTPS URLs. Refused: URLs with credentials, addresses that are not public (loopback, private, link-local, reserved, cloud metadata), and the ports 21, 22, 23, 25, 465, 587, 6379 and 11211. `http://localhost` is accepted outside production only.
+- The URL is checked when the task is created and again when it runs. A name that does not resolve is accepted at creation. A URL refused when the task runs makes it `dead_letter` at once, without retry.
+- `http_request` does not follow redirects: a `3xx` answer is a failed attempt. At most 64 KiB of the answer are read, and 4000 characters are kept.
+
+Hooks:
+- `workers:task.queued`
+- `workers:task.succeeded`
+- `workers:task.failed`
+- `workers:task.dead_letter`
 
 ---
 
@@ -670,7 +800,7 @@ Base prefix: `/api/v1/apps/wiki`
 | POST | `/spaces` | Create wiki space |
 | PUT | `/spaces/:id` | Update wiki space |
 | DELETE | `/spaces/:id` | Soft-delete wiki space |
-| GET | `/pages` | List wiki pages |
+| GET | `/pages` | List wiki pages (`?spaceId=&status=draft\|published&limit=`, `limit` 1-200, default 50) |
 | POST | `/pages` | Create wiki page |
 | GET | `/pages/:id` | Get wiki page |
 | PUT | `/pages/:id` | Update wiki page |
@@ -679,8 +809,23 @@ Base prefix: `/api/v1/apps/wiki`
 | POST | `/pages/:id/unpublish` | Unpublish page |
 | GET | `/pages/:id/revisions` | List page revisions |
 | POST | `/pages/:id/revisions/:revisionId/restore` | Restore page revision |
-| POST | `/pages/:id/comments` | Optional comments endpoint (collab integration) |
-| POST | `/pages/:id/attachments` | Optional attachment endpoint (files integration) |
+| POST | `/pages/:id/comments` | Reserved for the collab integration, not implemented (see below) |
+| POST | `/pages/:id/attachments` | Reserved for the files integration, not implemented (see below) |
+
+Request bodies:
+- `POST /spaces`: `{ "name", "description"?, "slug"? }`. `name` has at most 120 characters, `description` 2000.
+- `POST /pages`: `{ "spaceId", "title", "body"?, "slug"? }`. `title` has at most 200 characters, `body` 1,000,000. Without `body`, or with an empty or `null` one, the page is created empty. A new page is a `draft`.
+- `PUT /pages/:id`: at least one of `title`, `body` and `slug`. An empty or `null` `body` clears the page.
+
+Behavior:
+- Deleting a space also deletes its pages.
+- Restoring a revision returns `{ "data": { "page": { ... }, "restoredFrom": { ... } } }`, where `restoredFrom` is the revision.
+- `POST /pages/:id/comments` and `POST /pages/:id/attachments` create nothing yet. With their feature on, they return `403` `E_FEATURE_DISABLED` when the tenant has not enabled `collab` or `files`, and `503` `IntegrationUnavailable` otherwise.
+
+Errors:
+- `400` `ValidationError`
+- `403` `Forbidden`
+- `404` `SpaceNotFound`, `PageNotFound`, `RevisionNotFound`
 
 Feature gates:
 - Disabled route features return `403` with `E_FEATURE_DISABLED`.
@@ -688,8 +833,8 @@ Feature gates:
 - `pages` gates all `/pages` CRUD routes.
 - `publishing` gates publish/unpublish routes.
 - `history` gates revision routes.
-- `comments` gates comments integration route.
-- `attachments` gates attachment integration route.
+- `comments` gates comments integration route. Off by default.
+- `attachments` gates attachment integration route. Off by default.
 
 Abilities enforced through core authz namespace `wiki.`:
 - `wiki.space.manage`
@@ -697,6 +842,17 @@ Abilities enforced through core authz namespace `wiki.`:
 - `wiki.page.write`
 - `wiki.page.publish`
 - `wiki.page.delete`
+
+Roles, unless the plugin config sets other rights in `rbac.roles`:
+- Owners and admins have every right.
+- Members read and write pages. Writing includes restoring a revision.
+- Viewers and custom roles only read.
+- `rbac.roles.<role>` accepts `space_manage`, `page_read`, `page_write`, `page_publish` and `page_delete`. The owner always keeps `space_manage` and `page_read`.
+
+Hooks:
+- `wiki:space.created`
+- `wiki:page.created`, `wiki:page.updated`, `wiki:page.deleted`, `wiki:page.published`
+- `wiki:page.render` (filter): applied to the page returned by `GET /pages/:id`
 
 ---
 
@@ -706,7 +862,7 @@ Base prefix: `/api/v1/apps/calendar`
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| GET | `/events` | List calendar events |
+| GET | `/events` | List calendar events (`?from=&to=&limit=`, `limit` 1-200, default 50) |
 | POST | `/events` | Create event |
 | GET | `/events/:id` | Get one event |
 | PUT | `/events/:id` | Update event |
@@ -720,18 +876,30 @@ Base prefix: `/api/v1/apps/calendar`
 | DELETE | `/events/:id/recurrence` | Clear recurrence rule |
 | GET | `/admin/booking/config` | Read booking page config |
 | PUT | `/admin/booking/config` | Update booking page config |
-| POST | `/admin/reminders/dispatch` | Process due reminders |
-| GET | `/public/booking/:tenantId/:pageSlug/slots` | Public: list available slots for a date |
+| POST | `/admin/reminders/dispatch` | Send the due reminders (`{ "limit"? }`, 200 at most) |
+| GET | `/public/booking/:tenantId/:pageSlug/slots` | Public: list available slots for a date (`?date=YYYY-MM-DD`) |
 | POST | `/public/booking/:tenantId/:pageSlug/reservations` | Public: reserve one slot |
+
+Request bodies:
+- `POST /events`: `{ "title", "startAt", "endAt", "description"?, "location"?, "timezone"?, "isAllDay"?, "organizerUserId"? }`. `endAt` must be after `startAt`.
+- `POST /events/:id/attendees`: `{ "userId" }` or `{ "externalEmail" }`, with an optional `displayName`.
+- `POST /events/:id/rsvp`: `{ "status": "accepted" }`, `declined` or `tentative`.
+- `POST /events/:id/reminders`: `{ "minutesBeforeStart", "recipientUserId"? }`. `minutesBeforeStart` goes from 1 to 10080.
+- `POST /events/:id/recurrence`: `{ "rrule" }`.
+
+Errors:
+- `400` `ValidationError`
+- `403` `Forbidden`
+- `404` `EventNotFound`
 
 Feature gates:
 - Disabled route features return `403` with `E_FEATURE_DISABLED`.
 - `events` gates event CRUD routes.
 - `attendees` gates attendee and RSVP routes.
 - `reminders` gates reminder CRUD and dispatch route.
-- `recurrence` gates recurrence set/clear routes.
+- `recurrence` gates recurrence set/clear routes. Off by default.
 - `booking` gates `/admin/booking/config` read/update.
-- Public booking routes validate plugin state/feature/page config in-handler.
+- Public booking routes return `403` `PluginDisabled` when the tenant has not enabled the plugin. The handler checks the `booking` feature and the page config.
 
 Abilities enforced through core authz namespace `calendar.`:
 - `calendar.event.create`
@@ -741,9 +909,31 @@ Abilities enforced through core authz namespace `calendar.`:
 - `calendar.event.manage_attendees`
 - `calendar.reminder.manage`
 
+Roles, unless the plugin config sets other rights in `rbac.roles`:
+- Owners and admins have every right.
+- Members create events, read all of them and update those they organize.
+- Viewers and custom roles only read. An attendee of any role with read access can RSVP.
+- `rbac.roles.<role>` accepts `event_create`, `event_read`, `event_update`, `event_delete`, `event_manage_attendees` and `reminder_manage`. Even with these rights, other roles than owner and admin only change the events they organize.
+- Only owners and admins can update the booking page and dispatch reminders.
+
+Reminders:
+- Nothing is sent in the background: `POST /admin/reminders/dispatch` sends the due reminders and returns `{ "data": { "processed", "sent", "failed", "retryScheduled" } }`.
+- The recipient gets a `calendar.reminder` notification that links to `/apps/calendar`. A reminder is attempted 5 times at most.
+
 Booking behavior:
-- `slotDurationMinutes` is tenant-configured by admin.
+- `PUT /admin/booking/config` body: `{ "booking": { "enabled", "pageSlug", "title", "description", "timezone", "organizerUserId", "slotDurationMinutes", "bufferBeforeMinutes", "bufferAfterMinutes", "advanceNoticeMinutes", "maxDaysAhead", "availability": [{ "dayOfWeek": 1, "windows": [{ "start": "09:00", "end": "17:00" }] }] } }`. The page is off until `enabled` is `true`.
+- `slotDurationMinutes` is tenant-configured by admin, from 15 to 180. Out-of-range numbers are replaced by the default value, not refused.
+- The response is `{ "data": { "booking": { ... }, "publicUrlPath": "/book/{tenantId}/{pageSlug}" } }`.
+- The slots route returns `{ "data": { "title", "timezone", "slotDurationMinutes", "date", "slots": [{ "startAt", "endAt" }] } }`, with the tenant, slug and description of the page.
 - Public reservations are accepted only for generated slots matching that duration exactly.
+- Reservation body: `{ "name", "email", "startAt", "notes"? }`. Returns `201` with `{ "data": { "eventId", "startAt", "endAt", "guest" } }`.
+- Two visitors cannot get the same slot: a slot that is taken or not offered returns `400` `ReservationFailed`.
+- An unknown or disabled page returns `404` `BookingPageNotFound`.
+
+Hooks:
+- `calendar:event.created`, `calendar:event.updated`, `calendar:event.deleted`
+- `calendar:event.rsvp.updated`
+- `calendar:event.reminder.sent`
 
 ---
 
@@ -3130,9 +3320,19 @@ SaaS KPI tracking plugin. Subscribes to auth and billing hooks to track DAU/MAU,
 
 **Note:** This plugin requires the tenant to have it enabled first via `POST /api/v1/plugins/analytics/enable`.
 
-Overview, MRR and revenue are for owners, admins and members. Other roles, viewers included, get `403` `Forbidden`.
+Figures start on the day the plugin is enabled. Sign-ins, subscriptions and payments that happen while it is disabled are not recorded.
 
-Active users, MRR and revenue accept a period of at most 3650 days. A longer one returns `400` `ValidationError`.
+Roles:
+- Active users and cohorts: every role.
+- Overview, MRR, revenue, funnels, alerts, reports and exports: owners, admins and members. Other roles, viewers and custom roles included, get `403` `Forbidden`.
+- Admin config: owners and admins.
+
+Periods (`from`, `to`):
+- A period has at most 3650 days. A longer one returns `400` `ValidationError`.
+- A missing or invalid date takes its default value: the last 30 days, or 180 days for cohorts.
+- When `from` is after `to`, the period is the day `to`. `POST /reports/run` returns `400` instead.
+
+An unexpected failure returns `500` `ServerError`.
 
 ### Overview
 
@@ -3323,6 +3523,12 @@ GET /api/v1/apps/analytics/funnels?from=2026-01-01&to=2026-01-31
         "label": "Subscriptions created",
         "count": 30,
         "conversionFromPrevious": 8.57
+      },
+      {
+        "id": "invoices_paid",
+        "label": "Invoices paid",
+        "count": 21,
+        "conversionFromPrevious": 70
       }
     ],
     "overallConversionRate": 6,
@@ -3378,6 +3584,27 @@ Runs saved report definitions from analytics admin config.
 **Headers:**
 - `X-Tenant-ID`: Required tenant ID
 
+**Response:** `data` in each report has the shape of the route of its dataset.
+```json
+{
+  "data": {
+    "reports": [
+      {
+        "definition": {
+          "id": "report-overview-30d",
+          "name": "Overview (30d)",
+          "dataset": "overview",
+          "fromDaysAgo": 30,
+          "toDaysAgo": 0
+        },
+        "generatedAt": "2026-02-13T12:00:00.000Z",
+        "data": {}
+      }
+    ]
+  }
+}
+```
+
 ### Run Ad-hoc Report
 
 ```
@@ -3405,6 +3632,8 @@ Supported datasets:
 - `cohort`
 - `funnel`
 
+**Response:** `{ "data": { "dataset", "period", "generatedAt", "data" } }`. A missing or unknown dataset returns `400` `ValidationError`.
+
 ### Data Export (CSV / Excel / PDF)
 
 ```
@@ -3420,6 +3649,8 @@ GET /api/v1/apps/analytics/exports?format=csv&dataset=overview&from=2026-01-01&t
 - `dataset` (required): one of the supported datasets
 - `from` (optional): Start date (YYYY-MM-DD)
 - `to` (optional): End date (YYYY-MM-DD)
+
+The response is an attachment named `analytics-<dataset>-<date>` with the extension `.csv`, `.xls` or `.pdf`. A PDF shows 40 rows at most.
 
 ### Admin Config (Owner/Admin only)
 
@@ -3455,6 +3686,11 @@ Admin config schema:
 }
 ```
 
+- `metric`: `dau`, `mau`, `mrr`, `arr`, `churnRate`, `ltv`, `arpu`, `overallConversionRate` or `failedPaymentCount`. `operator`: `gt`, `gte`, `lt` or `lte`. `severity`: `info`, `warning` or `critical`.
+- `PUT` keeps the value of the keys that the body omits. It does not enable the plugin.
+- At most 25 reports, 25 alert rules and 3 funnel labels. Invalid entries are dropped, and an empty list restores the defaults. Reports with a `fromDaysAgo` above 3650 are dropped too.
+- `503` `ServiceUnavailable`: the config could not be saved because a core service is not available.
+
 ---
 
 ## Chatbot Plugin
@@ -3485,8 +3721,14 @@ All routes require authentication and the `chat` feature to be enabled.
 }
 ```
 
-- `apiKey` is optional on updates (omit to keep existing key)
+- `provider` is `openai`, `anthropic` or `google`. `model` must be one of the models that `GET /config` lists for it.
+- `mode` is `support` or `assistant`.
+- `apiKey` is required the first time and optional on updates (omit to keep existing key). It is never returned: `hasApiKey` tells whether there is one.
 - `requiredTierSlug` can be `null` for no tier restriction
+- `temperature` goes from 0 to 2 (default 0.7), `maxTokens` from 1 to 128000 (default 4096). `systemPrompt` is cut at 10,000 characters.
+- Other fields than `apiKey` are not kept when omitted: they return to their default value.
+- `GET /config` returns `"config": null` until the provider is configured.
+- An invalid value returns `400` `ValidationError`.
 
 ### Knowledge Base (admin/owner only)
 
@@ -3497,14 +3739,21 @@ All routes require authentication and the `chat` feature to be enabled.
 | PUT | `/knowledge/:id` | Update knowledge document |
 | DELETE | `/knowledge/:id` | Delete knowledge document |
 
+The body of `POST` and `PUT` is `{ "title", "content" }`, with at most 200 and 100,000 characters.
+
 ### Conversations (authenticated users, tier-gated)
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| GET | `/conversations` | List user's conversations (paginated via `?limit=`) |
-| POST | `/conversations` | Create new conversation |
+| GET | `/conversations` | List user's conversations (`?limit=`, default 50, max 100) |
+| POST | `/conversations` | Create new conversation (`{ "title"? }`) |
 | GET | `/conversations/:id` | Get conversation with all messages |
-| DELETE | `/conversations/:id` | Delete conversation (owner only) |
+| DELETE | `/conversations/:id` | Delete conversation |
+| POST | `/conversations/:id/escalate` | Ask for human support (see below) |
+
+- A user only reaches their own conversations. Another one returns `404` `NotFound`.
+- Viewers can read their conversations, but not create, delete or escalate one, nor send messages: `403` `Forbidden`.
+- Until an admin saves the provider config, conversation and message routes return `503` `ChatbotNotConfigured`. Escalation does not need it.
 
 ### Messages (streaming)
 
@@ -3520,11 +3769,27 @@ All routes require authentication and the `chat` feature to be enabled.
 }
 ```
 
-Response is a streamed text response (`text/plain; charset=utf-8`).
+Response is a streamed text response (`text/plain; charset=utf-8`). `content` has at most 32,000 characters.
+
+- A failure before the first byte is a JSON error: `503` `ConfigurationError`, `ProviderError` or `StreamingError`. An answer without text is a failure.
+- A failure after the first byte cuts the connection, so an incomplete response is an error, not a short answer.
+- The stream ends once the answer is saved. The answer is also saved when the browser disconnects.
+- After a failure the user's message stays in the conversation, and no answer is saved.
+
+### Escalation
+
+`POST /conversations/:id/escalate`, with an optional `{ "reason": "..." }` (500 characters at most), asks the support plugin to create a ticket. The assistant can do the same during a conversation, in both modes.
+
+| Status | Error | Meaning |
+|--------|-------|---------|
+| `200` | | A ticket was created. A system message is added to the conversation. Response: `{ "data": { "escalated": true, "message": "..." } }` |
+| `404` | `NotFound` | Unknown conversation |
+| `409` | `AlreadyEscalated` | The conversation already has a ticket |
+| `503` | `TicketNotCreated` | No ticket: the support plugin is not installed, not enabled for the tenant, or failed. The request can be repeated |
 
 ### Tier Gating
 
-When `required_tier_slug` is set on the provider config, conversation and message routes check the tenant's subscription tier level. Returns `403` with:
+When `required_tier_slug` is set on the provider config, conversation and message routes, except escalation, check the tenant's subscription tier level. Returns `403` with:
 ```json
 {
   "error": "TIER_REQUIRED",
@@ -3534,8 +3799,13 @@ When `required_tier_slug` is set on the provider config, conversation and messag
 
 ### Modes
 
-- **support**: AI answers from admin-managed knowledge base documents
-- **assistant**: AI has tool access to search notes, list calendar events, and search wiki pages
+- **support**: AI answers from admin-managed knowledge base documents (the 20 latest)
+- **assistant**: AI searches the knowledge base with a tool when it needs to
+
+### Hooks
+
+- `chatbot:message.created` — dispatched when an answer is saved
+- `chatbot:conversation.escalated` — dispatched on escalation. A ticket counts as created only when a listener succeeds
 
 ---
 
@@ -3543,7 +3813,7 @@ When `required_tier_slug` is set on the provider config, conversation and messag
 
 Base prefix: `/api/v1/apps/notifications`
 
-All routes require authentication and the `preferences` feature to be enabled.
+All routes require authentication and the `preferences` feature to be enabled. Every role, viewers included, reads and changes its own preferences.
 
 ### Preferences
 
@@ -3565,10 +3835,11 @@ All routes require authentication and the `preferences` feature to be enabled.
 ```
 
 - `preferences` must be an array of 1-50 items
-- `notificationType` must be alphanumeric with dots (max 200 chars)
+- `notificationType` accepts letters, digits, `_` and dots (max 200 chars)
 - `channel` must be one of: `in_app`, `email`
 - `enabled` must be a boolean
 - Uses `ON CONFLICT` upsert: creates new or updates existing preference
+- Returns all the preferences of the user. An invalid item returns `400` `ValidationError` and nothing is saved
 
 #### GET `/preferences/types` response:
 
@@ -3587,6 +3858,10 @@ Returns known notification types with descriptions and available channels:
 }
 ```
 
+Types: `messaging.message.received`, `collab.comment.created`, `collab.mention.created`, `calendar.event.reminder`, `calendar.event.invite`, `tenant.member.joined` (`in_app` only) and `tenant.invitation.received`.
+
+`PUT /preferences` also accepts types that are not in this list. The calendar plugin sends its reminders with the type `calendar.reminder`, so a preference for `calendar.event.reminder` does not apply to them.
+
 ### Database
 
 - `plugin_notifications_preferences` (tenant-scoped, RLS)
@@ -3600,7 +3875,8 @@ Base prefix: `/api/v1/apps/messaging`
 
 All routes require authentication and the `messaging` feature to be enabled.
 
-Viewers are read-only: they can read conversations, mark them as read and leave them. Any other change returns `403` `Forbidden`.
+Viewers are read-only: they can read conversations, mark them as read and leave them. Any other change returns `403` `Forbidden`. Custom roles can read and mark as read, but not leave.
+Only participants reach a conversation: the others get `403` `Forbidden`. An unknown conversation returns `404` `NotFound`.
 
 ### Conversations
 
@@ -3608,7 +3884,7 @@ Viewers are read-only: they can read conversations, mark them as read and leave 
 |--------|----------|-------------|
 | GET | `/conversations` | List user's conversations with unread counts + last message + participants |
 | POST | `/conversations` | Create direct or group conversation |
-| GET | `/conversations/:id` | Get conversation with participants + recent messages |
+| GET | `/conversations/:id` | Get conversation with participants + recent messages (`?limit=`, default 50, max 100) |
 | PUT | `/conversations/:id` | Update group name (group admin only) |
 | DELETE | `/conversations/:id` | Leave conversation |
 
@@ -3622,7 +3898,7 @@ Viewers are read-only: they can read conversations, mark them as read and leave 
 ```
 
 - Exactly 1 other participant required (self auto-added)
-- Deduplicates: returns existing direct conversation if one exists with same participants
+- Deduplicates: returns existing direct conversation, with `200` instead of `201`, if one exists with same participants
 
 #### POST `/conversations` body (group):
 
@@ -3648,7 +3924,9 @@ For both types, every participant must be a member of the workspace, otherwise `
 }
 ```
 
-- Group admin only, group conversations only
+- Group admin only, group conversations only. A direct conversation returns `400` `InvalidOperation`
+
+Leaving returns `{ "data": { "left": true } }`. A conversation that nobody is left in is deleted.
 
 ### Messages
 
@@ -3668,9 +3946,11 @@ For both types, every participant must be a member of the workspace, otherwise `
 ```
 
 - Content max 10,000 characters
-- Sends notification (`messaging.message.received`) to other participants
+- Sends notification (`messaging.message.received`) to other participants, with a link to `/apps/messaging?conversation=<id>`
 - Auto-marks conversation as read for sender
 - Dispatches `messaging:message.sent` hook
+
+Editing or deleting the message of someone else returns `404` `NotFound`. Deleting returns `{ "data": { "deleted": true } }`.
 
 #### Pagination
 
@@ -3683,6 +3963,8 @@ For both types, every participant must be a member of the workspace, otherwise `
 | Method | Endpoint | Description |
 |--------|----------|-------------|
 | POST | `/conversations/:id/read` | Mark conversation as read (sets last_read_message_id) |
+
+Returns `{ "data": { "read": true, "lastReadMessageId": 120 } }`, with `null` for a conversation without messages.
 
 ### Participants
 
@@ -3699,10 +3981,12 @@ For both types, every participant must be a member of the workspace, otherwise `
 }
 ```
 
-- Group conversations only, admin role required
+- Group conversations only, admin role required. A direct conversation returns `400` `InvalidOperation`
 - Every user must be a member of the workspace, otherwise `400` `ValidationError`
 - Skips already-existing participants (ON CONFLICT DO NOTHING)
 - Returns updated participant list with user details
+
+An admin cannot remove themselves with the `DELETE` route (`400` `InvalidOperation`): use `DELETE /conversations/:id` to leave.
 
 ### User Search
 
@@ -3710,9 +3994,9 @@ For both types, every participant must be a member of the workspace, otherwise `
 |--------|----------|-------------|
 | GET | `/users/search` | Search tenant users (`?q=term&limit=20`) |
 
-- Minimum 2 characters for query
+- With less than 2 characters the list is empty
 - Max 20 results
-- Uses `UsersFacade` if available, falls back to direct DB query
+- `403` `E_CAPABILITY_DENIED` when the plugin was not granted access to the users of the tenant
 
 ### Unread Count
 
@@ -3749,6 +4033,17 @@ Typeform-like feedback and satisfaction surveys with conversational UX. Tier C p
 | POST | `/forms/:id/publish` | Publish form | `forms.form.write` |
 | POST | `/forms/:id/close` | Close form | `forms.form.write` |
 
+- `POST /forms` body: `{ "title", "description"?, "slug"? }`. `title` has at most 255 characters.
+- `PUT /forms/:id` accepts `title`, `description`, `slug`, `theme`, `settings` (`requireEmail`, `maxResponses`), `questions` (each with an `id`, a `type` and a `title`) and `thankYouMessage`.
+- A slug is unique in the workspace.
+- A form needs at least one question to be published.
+- `DELETE` returns `204`.
+
+Errors:
+- `403` `AuthzDenied`
+- `404` `FormNotFound`, `ResponseNotFound`
+- `422` `ValidationError`, with the fields in `errors`
+
 ### Responses (authenticated)
 
 | Method | Endpoint | Description | Auth |
@@ -3757,6 +4052,8 @@ Typeform-like feedback and satisfaction surveys with conversational UX. Tier C p
 | GET | `/forms/:id/responses/:rid` | Get single response | `forms.response.read` |
 | DELETE | `/forms/:id/responses/:rid` | Delete response | `forms.response.delete` |
 
+The list accepts `page`, `per_page` (default 50, max 100) and `search`, on the name and e-mail of the respondent. Newest first, with `"meta": { "total", "page", "perPage", "lastPage" }`.
+
 ### Analytics & Export (authenticated)
 
 | Method | Endpoint | Description | Auth |
@@ -3764,12 +4061,18 @@ Typeform-like feedback and satisfaction surveys with conversational UX. Tier C p
 | GET | `/forms/:id/analytics` | Get form analytics summary (90 days) | `forms.analytics.read` |
 | GET | `/forms/:id/export/csv` | Export responses as CSV | `forms.response.read` |
 
+- Analytics: `{ "data": { "totalViews", "totalStarts", "totalCompletions", "completionRate", "avgCompletionTimeSeconds", "dailyBreakdown" } }`. `completionRate` is completions divided by starts, from 0 to 1. The figures cover the latest 90 days with activity.
+- The CSV is the attachment `form-<id>-responses.csv`. The route needs the `X-Tenant-ID` header like the others, so fetch it instead of linking to it. Values that a spreadsheet would run as a formula are prefixed with `'`.
+
 ### Public Routes (no auth)
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| GET | `/public/:tenantId/:slug` | Get a published form of a workspace by slug |
+| GET | `/public/:tenantId/:slug` | Get a published form of a workspace by slug. Counts a view |
+| POST | `/public/:tenantId/:slug/start` | Count a visitor who starts to answer. Returns `204` |
 | POST | `/public/:tenantId/:slug/submit` | Submit response (rate limited: 10/min per IP) |
+
+The routes name the workspace because two workspaces can use the same slug. They also have the limit of all public plugin routes, 20 requests per minute per IP.
 
 A slug has at most 255 characters: letters of any alphabet, digits, `-` and `_`. Creating or updating a form with another slug returns `422`.
 
@@ -3789,20 +4092,32 @@ A slug has at most 255 characters: letters of any alphabet, digits, `-` and `_`.
 }
 ```
 
+Returns `201`. The creator of the form gets a `forms.response.submitted` notification that links to `/apps/forms/<id>/responses`, and the `forms:response.submitted` hook runs. If either fails, the response is still saved.
+
+Errors of the public routes:
+- `400` `TenantRequired`: `:tenantId` is not a valid id
+- `403` `PluginDisabled`: the workspace has not enabled the plugin
+- `404` `FormNotFound`: no published form has this slug
+- `422` `ValidationError`: a required answer or e-mail is missing, or an e-mail, URL, number or scale value is invalid
+- `422` `FormClosed`: the form reached `maxResponses`
+- `429` `RateLimited`: more than 10 submissions per minute
+
 ### Abilities
 
-- `forms.form.read` — all roles
+- `forms.form.read` — owner, admin, member, viewer
 - `forms.form.write` — owner, admin, member
 - `forms.form.delete` — owner, admin
 - `forms.response.read` — owner, admin, member
 - `forms.response.delete` — owner, admin
 - `forms.analytics.read` — owner, admin, member
 
+Custom roles have no access.
+
 ### Hooks
 
 - `forms:form.published` — dispatched when a form is published
 - `forms:form.closed` — dispatched when a form is closed
-- `forms:response.submitted` — dispatched when a new response is submitted
+- `forms:response.submitted` — dispatched when a new response is submitted (`formId`, `responseId`, `tenantId`)
 
 ### Question Types
 
@@ -3827,31 +4142,87 @@ Base prefix: `/api/v1/apps/support`
 | GET | `/categories` | List active categories |
 | GET | `/config/mode` | Get support mode (chatbot availability, bypass categories) |
 | POST | `/tickets` | Create a new ticket (subject, description, categorySlug) |
-| GET | `/tickets` | List own tickets (filterable by status, cursor pagination) |
+| GET | `/tickets` | List own tickets (`?status=&limit=&beforeId=`, `limit` default 20, max 100) |
 | GET | `/tickets/:id` | Get ticket detail with public comments |
 | POST | `/tickets/:id/comments` | Add comment to own ticket |
 | POST | `/tickets/:id/reopen` | Reopen a resolved/closed ticket |
-| POST | `/tickets/:id/csat` | Submit CSAT rating (1-5) on resolved ticket |
+| POST | `/tickets/:id/csat` | Submit CSAT rating (1-5) on resolved ticket, which closes it |
+
+- `POST /tickets` body: `{ "subject", "description", "categorySlug" }`, with at most 200 and 10,000 characters. The category must be active. The priority is always `normal`: only an agent changes it.
+- `POST /tickets/:id/comments` body: `{ "content" }`, 5000 characters at most. A comment on a ticket `waiting_on_customer` moves it to `in_progress`.
+- `POST /tickets/:id/csat` body: `{ "rating", "comment"? }`. The comment is cut at 500 characters.
+- A user only reaches the tickets they created. Another one returns `404` `NotFound`.
 
 ### Admin Routes
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| GET | `/admin/tickets` | List all tickets cross-tenant (filters: status, priority, category, assignee, tenant) |
+| GET | `/admin/tickets` | List all tickets of the tenant |
 | GET | `/admin/tickets/:id` | Get ticket detail with all comments (including internal) |
-| PUT | `/admin/tickets/:id` | Update ticket status/priority |
+| PUT | `/admin/tickets/:id` | Update ticket status/priority (`{ "status"?, "priority"? }`) |
 | POST | `/admin/tickets/:id/assign` | Assign ticket to a user (`{ "assigneeId": number }`), or remove the assignee (`{ "assigneeId": null }`) |
-| POST | `/admin/tickets/:id/comments` | Add comment (public or internal) |
+| POST | `/admin/tickets/:id/comments` | Add comment (`{ "content", "visibility"? }`: `public` by default, or `internal`) |
 | GET | `/admin/tickets/:id/activity` | Get ticket activity log |
 | GET | `/admin/stats` | Get support stats (open, unassigned, SLA %, avg response, avg CSAT) |
 | GET | `/admin/config` | Get support configuration |
 | PUT | `/admin/config` | Update support configuration (categories, SLA, auto-close) |
 
+`GET /admin/tickets` filters on `status`, `priority`, `categorySlug` and `assignedToUserId`, sorts with `sortBy` (`created_at`, `updated_at`, `priority`, `ticket_number`) and `sortOrder` (`asc`, `desc`), and pages with `limit` (default 20, max 100) and `beforeId`. It never returns tickets of another tenant: with another `tenantId` the list is empty.
+
+Status transitions:
+- `open` → `in_progress`
+- `in_progress` → `waiting_on_customer`, `resolved`, `open`
+- `waiting_on_customer` → `in_progress`, `resolved`, `open`
+- `resolved` → `open`, `closed`
+- `closed` → `open`
+
+Assigning an `open` ticket moves it to `in_progress`. The assignee must be a member of the tenant (`400` `ValidationError`).
+
+`PUT /admin/config` keeps the value of the keys that the body omits:
+- `categories`: `[{ "slug", "label", "description"?, "isActive"?, "sortOrder"?, "isBypass"? }]`
+- `bypassCategories`: slugs of existing categories
+- `slaProfiles`, `defaultProfile`: response and resolution targets, in whole hours per priority
+- `autoCloseAfterDays`: integer from 0 to 90, 7 by default. `0` turns auto-close off
+
+### Errors
+
+| Status | Error | Meaning |
+|--------|-------|---------|
+| `400` | `ValidationError` | Invalid ticket id, status, priority or assignee |
+| `403` | `AuthzDenied`, `Forbidden` | The role does not allow the action |
+| `404` | `NotFound` | Unknown ticket |
+| `409` | `TicketClosed` | A user comments on a closed ticket |
+| `409` | `InvalidTransition` | The status change is not in the list above, or the ticket to reopen is neither resolved nor closed |
+| `409` | `InvalidState`, `AlreadySubmitted` | CSAT on a ticket that is not resolved, or already rated |
+| `422` | `ValidationError` | Invalid body, with the fields in `errors` |
+| `503` | `CoreFacadeUnavailable` | A core service the plugin needs is not available to it |
+
+### Feature gates
+
+- Disabled route features return `403` with `E_FEATURE_DISABLED`.
+- `tickets` gates the user routes, `admin` the admin routes.
+
+### Auto-close
+
+The job `support:auto-close-resolved` closes the tickets that have been resolved for `autoCloseAfterDays` days. It only runs when the operator schedules `node ace plugins:run-jobs` (see "Tâches planifiées des plugins" in the README), for example every hour:
+
+```bash
+node ace plugins:run-jobs support support:auto-close-resolved
+```
+
+- One run closes at most 200 tickets per tenant, those resolved for the longest time first. The next run takes the rest.
+- A closed ticket has the same hooks and notification as when an agent closes it. The activity log shows no actor.
+
+### Notifications
+
+- Agents get links to `/apps/support/admin/<id>`: owners and admins for a new ticket, the assignee for an assignment or a new comment.
+- The creator of the ticket gets links to `/apps/support/<id>` for a status change or a public reply.
+
 ### Authorization
 
-- `support.ticket.create` — owner, admin, member (NOT viewer)
+- `support.ticket.create` — all roles except viewer, custom roles included
 - `support.ticket.read` — all roles
-- `support.ticket.comment` — owner, admin, member (NOT viewer)
+- `support.ticket.comment` — all roles except viewer, custom roles included
 - `support.admin.read` — owner, admin
 - `support.admin.manage` — owner, admin
 
@@ -3867,14 +4238,14 @@ Base prefix: `/api/v1/apps/support`
 - `support:csat.submitted` — when CSAT rating is submitted
 
 **Listened (consumed by support plugin):**
-- `chatbot:conversation.escalated` — creates a ticket from chatbot escalation
-- `team:member_removed` — unassigns tickets from removed member
+- `chatbot:conversation.escalated` — creates a ticket from chatbot escalation, and fails when it cannot, so that the chatbot can tell the user
+- `team:member_removed` — unassigns the tickets of the removed member that are not resolved or closed. Only when the plugin is enabled at that time
 
 ### Chatbot Escalation Route
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| POST | `/api/v1/apps/chatbot/conversations/:id/escalate` | Escalate conversation to human support (dispatches `chatbot:conversation.escalated` hook) |
+| POST | `/api/v1/apps/chatbot/conversations/:id/escalate` | Escalate conversation to human support (dispatches `chatbot:conversation.escalated` hook). See [Chatbot Plugin](#chatbot-plugin) |
 
 ### Database
 
@@ -3882,7 +4253,170 @@ Base prefix: `/api/v1/apps/support`
 - `plugin_support_comments` (tenant-scoped, RLS) — ticket comments (public/internal)
 - `plugin_support_activity_log` (tenant-scoped, RLS) — ticket activity history
 - `plugin_chatbot_conversations.escalated_at` — added column for escalation tracking
-- `plugin_chatbot_conversations.support_ticket_id` — FK to support ticket
+- `plugin_chatbot_conversations.support_ticket_id` — nullable column, not a foreign key. Nothing fills it today
+
+---
+
+## Referrals Plugin
+
+Base prefix: `/api/v1/apps/referrals`
+
+A tenant shares a referral link. When a tenant that signed up with it pays an invoice, the referrer gets a payout.
+
+### Routes
+
+| Method | Endpoint | Description | Access |
+|--------|----------|-------------|--------|
+| GET | `/profile/link` | Referral code, link and figures of the tenant | Every role |
+| POST | `/public/visits` | Record a visit of a referral link | Public, no tenant needed |
+| GET | `/admin/settings` | Read the platform settings | App admin |
+| PUT | `/admin/settings` | Update the platform settings | App admin |
+| GET | `/admin/overview` | Figures of the current tenant (`?email=`) | App admin |
+| PUT | `/admin/tenants/:tenantId/policy` | Set the policy of one tenant | App admin |
+| GET | `/admin/payouts` | List the payouts of the current tenant (`?status=`) | App admin |
+| POST | `/admin/payouts/manual` | Create a payout for the current tenant | App admin |
+| POST | `/admin/payouts/process` | Pay the due payouts of the current tenant | App admin |
+
+App admin means `user.role === 'admin'`, not the tenant role. Other users get `403` `Forbidden`. Invalid values return `400` `ValidationError`.
+
+### Feature gates
+
+- Disabled route features return `403` with `E_FEATURE_DISABLED`.
+- `profile_referrals` gates `/profile/link`.
+- `admin_referrals` gates the settings, overview and policy routes.
+- `payouts` gates the payout routes.
+
+#### GET `/profile/link` response:
+
+```json
+{
+  "data": {
+    "referralCode": "r12-9f3ac1d2",
+    "referralLink": "https://app.example.com/register?ref=r12-9f3ac1d2",
+    "stats": {
+      "visits": 40,
+      "registrations": 5,
+      "paid": 2,
+      "pendingRewards": 1,
+      "paidRewards": 1
+    }
+  }
+}
+```
+
+#### POST `/public/visits` body:
+
+```json
+{
+  "referralCode": "r12-9f3ac1d2",
+  "source": "newsletter"
+}
+```
+
+- Returns `201` with `{ "data": { "recorded": true, "referralCode": "..." } }`. `source` is optional.
+- `400` `ValidationError`: missing or malformed code.
+- `404` `ReferralCodeNotFound`: unknown code, or the referrer has not enabled the plugin.
+- The IP address and the user agent are stored as hashes.
+
+#### PUT `/admin/settings` body:
+
+```json
+{
+  "successEventDefault": "paid",
+  "attributionWindowDaysDefault": 7,
+  "attributionModel": "last_click",
+  "holdPeriodDays": 30,
+  "benefitMode": "hybrid",
+  "fixedAmountCents": 500,
+  "commissionPercent": 10,
+  "payoutMethodDefault": "coupon",
+  "autoRewardEnabled": true,
+  "autoRewardMinSuccessfulReferrals": 1
+}
+```
+
+- These are the default values. An omitted field keeps its value.
+- `successEventDefault` is `visit`, `registration` or `paid`. It only decides what `successfulReferrals` counts in the overview: a payout always comes from a paid invoice.
+- `benefitMode` is `fixed`, `commission` (a percentage of the invoice) or `hybrid` (both added).
+- `payoutMethodDefault` is `coupon`, `cash` or `both`.
+- `holdPeriodDays` is the time between the invoice and the moment the payout is due.
+- `attributionWindowDaysDefault`, `autoRewardEnabled` and `autoRewardMinSuccessfulReferrals` are saved but have no effect yet.
+
+#### PUT `/admin/tenants/:tenantId/policy` body:
+
+```json
+{
+  "successEventOverride": null,
+  "attributionWindowDaysOverride": null,
+  "payoutMethodOverride": "cash",
+  "isFraudBlocked": false
+}
+```
+
+- `null` returns to the platform setting. An omitted field keeps its value.
+- `isFraudBlocked: true` blocks the pending payouts of the tenant and the next ones. `false` does not release the payouts already blocked.
+
+#### POST `/admin/payouts/manual` body:
+
+```json
+{
+  "amountCents": 1000,
+  "payoutMethod": "coupon",
+  "note": "Goodwill"
+}
+```
+
+Returns `201`. The payout is `pending` and due at once. `payoutMethod` is `coupon` by default.
+
+### Payouts
+
+`status` is `pending`, `paid`, `reversed`, `blocked` or `failed`.
+
+`POST /admin/payouts/process` dispatches `referrals:payout.coupon.requested` or `referrals:payout.cash.requested` for each due payout, with `payoutId`, `tenantId` and `amountCents`. It returns:
+
+```json
+{
+  "data": {
+    "processed": 1,
+    "unhandled": 2,
+    "pendingBeforeRun": 3
+  },
+  "message": "Referral payout processing run completed"
+}
+```
+
+- A payout is `paid` only when a listener of its hook succeeded. No bundled plugin listens to these hooks: without a plugin that pays, payouts stay `pending`.
+- A payout that nobody took counts in `unhandled` and is tried again 5 minutes later at the earliest, by the next call of the route. Nothing runs in the background.
+- `failureReason` in `GET /admin/payouts` tells why: `no_handler`, `handler_failed`, or `webhooks_plugin_required` (a `cash` payout needs the tenant to have enabled the webhooks plugin).
+- A listener can receive the same `payoutId` again, for example when the run fails after it paid. It must not pay twice.
+
+### Attribution
+
+- A registration is attributed when the `auth:registered` hook carries a `referralCode`. The core does not send it today, so sign-ups from a referral link are not attributed yet.
+- Each paid invoice of a referred tenant creates a payout for the referrer. The referred tenant does not need the plugin. While the referrer has it disabled, invoices create no payout.
+- A failed payment or a cancelled subscription of the referred tenant reverses the payouts that are not paid yet, even while the referrer has the plugin disabled.
+
+### Abilities
+
+- `referrals.profile.read` — all roles
+- `referrals.admin.read`, `referrals.admin.manage`, `referrals.payout.manage` — owner, admin. The admin routes check the app admin role instead
+
+### Hooks
+
+**Defined:**
+- `referrals:visit.recorded`
+- `referrals:conversion.registered`
+- `referrals:conversion.paid`
+- `referrals:payout.coupon.requested`
+- `referrals:payout.cash.requested`
+- `referrals:payout.reversed`
+
+**Listened:** `auth:registered`, `billing:invoice_paid`, `billing:payment_failed`, `billing:subscription_cancelled`
+
+### Database
+
+- `plugin_referrals_profiles`, `plugin_referrals_visits`, `plugin_referrals_conversions`, `plugin_referrals_payouts` (tenant-scoped, RLS)
+- `plugin_referrals_admin_settings`, `plugin_referrals_conversion_index` (global)
 
 ---
 
@@ -3903,6 +4437,12 @@ Base prefix: `/api/v1/apps/experiments`
 | POST | `/experiments/:id/pause` | Pause experiment (running -> paused) |
 | POST | `/experiments/:id/complete` | Complete experiment (set winner, running/paused -> completed) |
 
+- `key`: 3 to 100 lowercase letters, digits and hyphens, unique on the platform. It cannot be changed.
+- `trafficPercentage`: integer from 0 to 100, 100 by default. Raising it only adds users.
+- To start, an experiment needs at least two variants, exactly one of them the control.
+- A completed experiment cannot be changed. It can be deleted.
+- Start, pause and complete return the experiment with its `variants`. `DELETE` returns `204`.
+
 ### Variant Routes (admin only)
 
 | Method | Endpoint | Description |
@@ -3912,6 +4452,8 @@ Base prefix: `/api/v1/apps/experiments`
 | PUT | `/experiments/:id/variants/:vid` | Update variant |
 | DELETE | `/experiments/:id/variants/:vid` | Delete variant |
 
+`weight` is an integer from 0 to 1000, 50 by default. The variant `key` is unique in the experiment and cannot be changed.
+
 ### Assignment & Tracking (any authenticated user)
 
 | Method | Endpoint | Description |
@@ -3919,12 +4461,24 @@ Base prefix: `/api/v1/apps/experiments`
 | GET | `/resolve/:experimentKey` | Resolve variant for current user (sticky assignment) |
 | POST | `/events` | Track conversion/engagement event (experimentKey, eventType, eventValue, metadata) |
 
+- `/resolve` returns `{ "data": { "inExperiment": false } }` when the experiment does not exist, is not running, or does not include the user.
+- `/events` returns `201`, or `404` `AssignmentNotFound` when the user has no variant of the experiment.
+
 ### Results (admin only)
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
 | GET | `/experiments/:id/results` | Get results with statistical analysis (Z-test) |
-| GET | `/experiments/:id/assignments` | List all assignments for experiment (paginated) |
+| GET | `/experiments/:id/assignments` | List all assignments for experiment (`?page=&per_page=`, `per_page` default 50, max 100) |
+
+Assignments come with `"meta": { "total", "page", "perPage", "lastPage" }`.
+
+### Errors
+
+- `403` `AdminRequired`: an admin route called by another user
+- `404` `ExperimentNotFound`, `VariantNotFound`, `AssignmentNotFound`
+- `422` `ValidationError`
+- `422` `InvalidState`: the status of the experiment does not allow the action
 
 ### Request/Response Examples
 
@@ -3995,6 +4549,8 @@ POST /api/v1/apps/experiments/experiments/1/complete
 
 Admin-only routes check `user.role === 'admin'` (app-level admin, not tenant role). Regular users can only resolve variants and track events.
 
+App admins manage the experiments of every tenant. Resolving a variant and tracking an event find the experiment by key in any tenant. Assignments and events belong to the tenant of the user.
+
 ### Abilities
 
 - `experiments.experiment.read` — admin only (via route handler check)
@@ -4014,15 +4570,15 @@ Admin-only routes check `user.role === 'admin'` (app-level admin, not tenant rol
 ### Statistical Analysis
 
 Results endpoint performs Z-test for two proportions:
-- Compares conversion rates between control and test variants
-- Reports: p-value, confidence level, uplift, z-score
+- Compares conversion rates between control and test variants. A conversion is an event of type `conversion`, counted once per user
+- Reports: p-value, confidence level (percent), uplift (percent, relative to the control), z-score
 - Flags `isSignificant` when p < 0.05
 - Flags `sampleSizeSufficient` when both variants have n >= 30
-- For multivariate tests: compares each variant against control independently
+- For multivariate tests: gives the `uplift` of each variant against control, and `statistical` is `null`
 
 ### Database
 
-- `plugin_experiments_experiments` (permissive SELECT RLS) — experiment definitions with targeting rules
-- `plugin_experiments_variants` (permissive SELECT RLS) — variant definitions with feature overrides
-- `plugin_experiments_assignments` (permissive SELECT RLS) — sticky user-to-variant assignments (unique per experiment+user)
-- `plugin_experiments_events` (permissive SELECT RLS) — conversion/engagement events per assignment
+- `plugin_experiments_experiments` (tenant-scoped, RLS) — experiment definitions with targeting rules
+- `plugin_experiments_variants` (tenant-scoped, RLS) — variant definitions with feature overrides
+- `plugin_experiments_assignments` (tenant-scoped, RLS) — sticky user-to-variant assignments (unique per experiment+user)
+- `plugin_experiments_events` (tenant-scoped, RLS) — conversion/engagement events per assignment
