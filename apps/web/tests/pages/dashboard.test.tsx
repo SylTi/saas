@@ -92,4 +92,11 @@ describe('dashboard page', () => {
     render(<DashboardPage />)
     await waitFor(() => expect(router.push).toHaveBeenCalledWith('/login'))
   })
+
+  it('sums up the account', async () => {
+    render(<DashboardPage />)
+    for (const text of ['dashboard.days(3)', 'dashboard.memberSinceSignup', '4', 'dashboard.successfulSignIns', 'dashboard.basic', 'dashboard.twoFactorDisabled']) {
+      expect(await screen.findByText(text)).toBeInTheDocument()
+    }
+  })
 })

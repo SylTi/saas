@@ -15,6 +15,7 @@ import { getErrorMessage } from "@/lib/api-error"
 import { useLeaveAdminWhenRefused } from "@/lib/use-leave-admin"
 import { useLoad } from "@/lib/use-load"
 import { LoadError } from "@/components/load-error"
+import { StatCard } from "@/components/stat-card"
 import { useI18n } from "@/contexts/i18n-context"
 import {
   Users,
@@ -96,55 +97,30 @@ export default function AdminDashboardPage(): React.ReactElement {
 
       {/* Stats Grid */}
       <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-            <CardTitle className="text-sm font-medium">{t("adminDashboard.totalUsers")}</CardTitle>
-            <Users className="h-4 w-4 text-muted-foreground" />
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold">{stats.totalUsers}</div>
-            <p className="text-xs text-muted-foreground">
-              {t("adminDashboard.newUsersThisMonth", { count: stats.newUsersThisMonth })}
-            </p>
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-            <CardTitle className="text-sm font-medium">{t("adminDashboard.verifiedUsers")}</CardTitle>
-            <UserCheck className="h-4 w-4 text-muted-foreground" />
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold">{stats.verifiedUsers}</div>
-            <p className="text-xs text-muted-foreground">
-              {t("adminDashboard.verificationRate", { rate: verificationRate })}
-            </p>
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-            <CardTitle className="text-sm font-medium">{t("adminDashboard.mfaEnabled")}</CardTitle>
-            <Shield className="h-4 w-4 text-muted-foreground" />
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold">{stats.mfaEnabledUsers}</div>
-            <p className="text-xs text-muted-foreground">
-              {t("adminDashboard.adoptionRate", { rate: mfaRate })}
-            </p>
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-            <CardTitle className="text-sm font-medium">{t("adminDashboard.activeThisWeek")}</CardTitle>
-            <Activity className="h-4 w-4 text-muted-foreground" />
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold">{stats.activeUsersThisWeek}</div>
-            <p className="text-xs text-muted-foreground">{t("adminDashboard.uniqueLogins")}</p>
-          </CardContent>
-        </Card>
+        <StatCard
+          title={t("adminDashboard.totalUsers")}
+          icon={<Users className="h-4 w-4 text-muted-foreground" />}
+          value={stats.totalUsers}
+          note={t("adminDashboard.newUsersThisMonth", { count: stats.newUsersThisMonth })}
+        />
+        <StatCard
+          title={t("adminDashboard.verifiedUsers")}
+          icon={<UserCheck className="h-4 w-4 text-muted-foreground" />}
+          value={stats.verifiedUsers}
+          note={t("adminDashboard.verificationRate", { rate: verificationRate })}
+        />
+        <StatCard
+          title={t("adminDashboard.mfaEnabled")}
+          icon={<Shield className="h-4 w-4 text-muted-foreground" />}
+          value={stats.mfaEnabledUsers}
+          note={t("adminDashboard.adoptionRate", { rate: mfaRate })}
+        />
+        <StatCard
+          title={t("adminDashboard.activeThisWeek")}
+          icon={<Activity className="h-4 w-4 text-muted-foreground" />}
+          value={stats.activeUsersThisWeek}
+          note={t("adminDashboard.uniqueLogins")}
+        />
       </div>
 
       {/* Secondary Stats */}

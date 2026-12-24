@@ -19,6 +19,7 @@ import { getErrorMessage } from "@/lib/api-error";
 import { formatDate, formatDateTime } from "@/lib/format";
 import { useLoad } from "@/lib/use-load";
 import { LoadError } from "@/components/load-error";
+import { StatCard } from "@/components/stat-card";
 import {
   User,
   Shield,
@@ -37,7 +38,7 @@ import {
   Users,
   Building2,
 } from "lucide-react";
-import { type BillingTierDTO, type SubscriptionTierDTO } from "@saas/shared";
+import { type BillingTierDTO } from "@saas/shared";
 
 interface UserStats {
   accountAgeDays: number;
@@ -45,7 +46,7 @@ interface UserStats {
   lastLoginAt: string | null;
   emailVerified: boolean;
   mfaEnabled: boolean;
-  subscriptionTier: SubscriptionTierDTO;
+  subscriptionTier: string;
   connectedOAuthAccounts: number;
   recentActivity: Array<{
     method: string;
@@ -164,61 +165,36 @@ export default function DashboardPage(): React.ReactElement {
 
       {/* Account Status Cards */}
       <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4 mb-8">
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-            <CardTitle className="text-sm font-medium">{t("dashboard.accountAge")}</CardTitle>
-            <Calendar className="h-4 w-4 text-muted-foreground" />
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold">
-              {stats ? formatAccountAge(stats.accountAgeDays) : "-"}
-            </div>
-            <p className="text-xs text-muted-foreground">{t("dashboard.memberSinceSignup")}</p>
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-            <CardTitle className="text-sm font-medium">{t("dashboard.totalLogins")}</CardTitle>
-            <Activity className="h-4 w-4 text-muted-foreground" />
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold">{stats?.totalLogins ?? 0}</div>
-            <p className="text-xs text-muted-foreground">{t("dashboard.successfulSignIns")}</p>
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-            <CardTitle className="text-sm font-medium">{t("dashboard.emailStatus")}</CardTitle>
-            {user.emailVerified ? (
+        <StatCard
+          title={t("dashboard.accountAge")}
+          icon={<Calendar className="h-4 w-4 text-muted-foreground" />}
+          value={stats ? formatAccountAge(stats.accountAgeDays) : "-"}
+          note={t("dashboard.memberSinceSignup")}
+        />
+        <StatCard
+          title={t("dashboard.totalLogins")}
+          icon={<Activity className="h-4 w-4 text-muted-foreground" />}
+          value={stats?.totalLogins ?? 0}
+          note={t("dashboard.successfulSignIns")}
+        />
+        <StatCard
+          title={t("dashboard.emailStatus")}
+          icon={
+            user.emailVerified ? (
               <CheckCircle className="h-4 w-4 text-green-600" />
             ) : (
               <XCircle className="h-4 w-4 text-red-600" />
-            )}
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold">
-              {user.emailVerified ? t("dashboard.verified") : t("dashboard.unverified")}
-            </div>
-            <p className="text-xs text-muted-foreground">{user.email}</p>
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-            <CardTitle className="text-sm font-medium">{t("dashboard.security")}</CardTitle>
-            <Shield className="h-4 w-4 text-muted-foreground" />
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold">
-              {user.mfaEnabled ? t("dashboard.protected") : t("dashboard.basic")}
-            </div>
-            <p className="text-xs text-muted-foreground">
-              {user.mfaEnabled ? t("dashboard.twoFactorEnabled") : t("dashboard.twoFactorDisabled")}
-            </p>
-          </CardContent>
-        </Card>
+            )
+          }
+          value={user.emailVerified ? t("dashboard.verified") : t("dashboard.unverified")}
+          note={user.email}
+        />
+        <StatCard
+          title={t("dashboard.security")}
+          icon={<Shield className="h-4 w-4 text-muted-foreground" />}
+          value={user.mfaEnabled ? t("dashboard.protected") : t("dashboard.basic")}
+          note={user.mfaEnabled ? t("dashboard.twoFactorEnabled") : t("dashboard.twoFactorDisabled")}
+        />
       </div>
 
       {/* Team & Subscription Info */}
