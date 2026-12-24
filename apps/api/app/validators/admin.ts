@@ -1,6 +1,14 @@
 import vine from '@vinejs/vine'
+import { MAX_DATABASE_ID } from '#utils/route_id'
 
 const paymentProviders = ['stripe', 'paddle', 'lemonsqueezy', 'polar'] as const
+
+const databaseId = vine.number().withoutDecimals().positive().max(MAX_DATABASE_ID)
+
+// Longest values that the columns hold
+const tierName = vine.string().trim().minLength(1).maxLength(50)
+const providerName = vine.string().minLength(1).maxLength(20)
+const providerId = vine.string().minLength(1).maxLength(255)
 
 /**
  * Validator for pagination query params
@@ -49,9 +57,8 @@ export const updateTenantQuotasValidator = vine.compile(
  */
 export const createTierValidator = vine.compile(
   vine.object({
-    slug: vine.string().trim().minLength(1).maxLength(50),
-    name: vine.string().trim().minLength(1).maxLength(100),
-    description: vine.string().optional(),
+    slug: vine.string().trim().minLength(1).maxLength(20),
+    name: tierName,
     level: vine.number().min(0),
     maxTeamMembers: vine.number().min(1).optional(),
     priceMonthly: vine.number().min(0).optional(),
@@ -66,8 +73,7 @@ export const createTierValidator = vine.compile(
  */
 export const updateTierValidator = vine.compile(
   vine.object({
-    name: vine.string().trim().minLength(1).maxLength(100).optional(),
-    description: vine.string().nullable().optional(),
+    name: tierName.optional(),
     level: vine.number().min(0).optional(),
     maxTeamMembers: vine.number().min(1).nullable().optional(),
     priceMonthly: vine.number().min(0).nullable().optional(),
@@ -82,9 +88,9 @@ export const updateTierValidator = vine.compile(
  */
 export const createProductValidator = vine.compile(
   vine.object({
-    tierId: vine.number().positive(),
-    provider: vine.string().minLength(1),
-    providerProductId: vine.string().minLength(1),
+    tierId: databaseId,
+    provider: providerName,
+    providerProductId: providerId,
   })
 )
 
@@ -93,7 +99,7 @@ export const createProductValidator = vine.compile(
  */
 export const updateProductValidator = vine.compile(
   vine.object({
-    providerProductId: vine.string().minLength(1).optional(),
+    providerProductId: providerId.optional(),
   })
 )
 
@@ -102,7 +108,7 @@ export const updateProductValidator = vine.compile(
  */
 export const listPricesValidator = vine.compile(
   vine.object({
-    productId: vine.number().positive().optional(),
+    productId: databaseId.optional(),
   })
 )
 
@@ -111,9 +117,9 @@ export const listPricesValidator = vine.compile(
  */
 export const createPriceValidator = vine.compile(
   vine.object({
-    productId: vine.number().positive(),
-    provider: vine.string().minLength(1),
-    providerPriceId: vine.string().minLength(1),
+    productId: databaseId,
+    provider: providerName,
+    providerPriceId: providerId,
     interval: vine.enum(['month', 'year']),
     currency: vine.string().fixedLength(3),
     unitAmount: vine.number().min(0),
@@ -162,7 +168,7 @@ export const updatePurchasablePriceValidator = vine.compile(
  */
 export const updatePriceValidator = vine.compile(
   vine.object({
-    providerPriceId: vine.string().minLength(1).optional(),
+    providerPriceId: providerId.optional(),
     unitAmount: vine.number().min(0).optional(),
     taxBehavior: vine.enum(['inclusive', 'exclusive']).optional(),
     isActive: vine.boolean().optional(),

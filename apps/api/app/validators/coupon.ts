@@ -1,12 +1,14 @@
 import vine from '@vinejs/vine'
 
+/** A coupon is worth money to whoever guesses its code, so short codes are refused */
+const couponCode = vine.string().trim().minLength(6).maxLength(50)
+
 /**
- * Validator for creating a coupon. A coupon is worth money to whoever guesses its code, so short
- * codes are refused.
+ * Validator for creating a coupon
  */
 export const createCouponValidator = vine.compile(
   vine.object({
-    code: vine.string().trim().minLength(6).maxLength(50),
+    code: couponCode,
     description: vine.string().optional(),
     creditAmount: vine.number().min(1),
     currency: vine.string().fixedLength(3).optional(),
@@ -16,11 +18,12 @@ export const createCouponValidator = vine.compile(
 )
 
 /**
- * Validator for updating a coupon
+ * Validator for updating a coupon. The code of an older coupon can be shorter: it stays valid as
+ * long as `code` is left out.
  */
 export const updateCouponValidator = vine.compile(
   vine.object({
-    code: vine.string().trim().minLength(3).maxLength(50).optional(),
+    code: couponCode.optional(),
     description: vine.string().nullable().optional(),
     creditAmount: vine.number().min(1).optional(),
     currency: vine.string().fixedLength(3).optional(),

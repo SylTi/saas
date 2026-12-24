@@ -2,10 +2,12 @@
 
 import { useState } from "react"
 import { adminCouponsApi } from "@/lib/api"
-import { getErrorMessage, toastApiError } from "@/lib/api-error"
+import { getErrorMessage } from "@/lib/api-error"
 import { formatDate, formatMoney } from "@/lib/format"
 import { useLoad } from "@/lib/use-load"
+import { useMutation } from "@/lib/use-mutation"
 import { LoadError } from "@/components/load-error"
+import { PageSpinner } from "@/components/page-spinner"
 import { formatExpiryDay, toExpiryDateInput, toExpiryDateTime } from "@/lib/expiry-date"
 import { useI18n } from "@/contexts/i18n-context"
 import type { CouponDTO, UpdateCouponDTO } from "@saas/shared"
@@ -45,7 +47,8 @@ const MIN_NEW_CODE_LENGTH = 6
 export default function AdminCouponsPage(): React.ReactElement {
   const { locale, t } = useI18n("skeleton")
   const { data: coupons, error: loadError, isLoading, reload } = useLoad("coupons", () => adminCouponsApi.list())
-  const [actionLoading, setActionLoading] = useState<number | null>(null)
+  // The id of the row that changes, or -1 for the dialog
+  const { pending, mutate } = useMutation<number>(reload)
   const [isDialogOpen, setIsDialogOpen] = useState(false)
   const [editingCoupon, setEditingCoupon] = useState<CouponDTO | null>(null)
   const [formData, setFormData] = useState({
@@ -92,43 +95,39 @@ export default function AdminCouponsPage(): React.ReactElement {
   }
 
   const handleSubmit = async (): Promise<void> => {
-    if (!editingCoupon && formData.code.trim().length < MIN_NEW_CODE_LENGTH) {
+    const codeChanged = formData.code !== editingCoupon?.code
+    if (codeChanged && formData.code.trim().length < MIN_NEW_CODE_LENGTH) {
       toast.error(t("adminCoupons.codeTooShort"))
       return
     }
-    try {
-      setActionLoading(-1)
-      const payload = {
-        code: formData.code,
-        description: formData.description || undefined,
-        creditAmount: Number(formData.creditAmount),
-        currency: formData.currency,
-        expiresAt: formData.expiresAt ? toExpiryDateTime(formData.expiresAt) : undefined,
-        isActive: formData.isActive,
-      }
-
-      if (editingCoupon) {
-        // The API leaves omitted fields unchanged; null clears them.
-        const changes: UpdateCouponDTO = {
-          ...payload,
-          description: payload.description ?? null,
-          expiresAt: payload.expiresAt ?? null,
-        }
-        await adminCouponsApi.update(editingCoupon.id, changes)
-        toast.success(t("adminCoupons.updateSuccess"))
-      } else {
-        await adminCouponsApi.create(payload)
-        toast.success(t("adminCoupons.createSuccess"))
-      }
-
-      setIsDialogOpen(false)
-      resetForm()
-      void reload()
-    } catch (error) {
-      toastApiError(error, t("adminCoupons.saveError"))
-    } finally {
-      setActionLoading(null)
+    const payload = {
+      code: formData.code,
+      description: formData.description || undefined,
+      creditAmount: Number(formData.creditAmount),
+      currency: formData.currency,
+      expiresAt: formData.expiresAt ? toExpiryDateTime(formData.expiresAt) : undefined,
+      isActive: formData.isActive,
     }
+    // The API leaves omitted fields unchanged; null clears them.
+    const changes: UpdateCouponDTO = {
+      ...payload,
+      code: codeChanged ? formData.code : undefined,
+      description: payload.description ?? null,
+      expiresAt: payload.expiresAt ?? null,
+    }
+
+    await mutate(-1, {
+      request: () =>
+        editingCoupon
+          ? adminCouponsApi.update(editingCoupon.id, changes)
+          : adminCouponsApi.create(payload),
+      success: t(editingCoupon ? "adminCoupons.updateSuccess" : "adminCoupons.createSuccess"),
+      error: t("adminCoupons.saveError"),
+      onSuccess: () => {
+        setIsDialogOpen(false)
+        resetForm()
+      },
+    })
   }
 
   const handleDelete = async (id: number): Promise<void> => {
@@ -136,16 +135,11 @@ export default function AdminCouponsPage(): React.ReactElement {
       return
     }
 
-    try {
-      setActionLoading(id)
-      await adminCouponsApi.delete(id)
-      toast.success(t("adminCoupons.deleteSuccess"))
-      void reload()
-    } catch (error) {
-      toastApiError(error, t("adminCoupons.deleteError"))
-    } finally {
-      setActionLoading(null)
-    }
+    await mutate(id, {
+      request: () => adminCouponsApi.delete(id),
+      success: t("adminCoupons.deleteSuccess"),
+      error: t("adminCoupons.deleteError"),
+    })
   }
 
   const handleToggleActive = async (coupon: CouponDTO): Promise<void> => {
@@ -153,18 +147,11 @@ export default function AdminCouponsPage(): React.ReactElement {
       toast.error(t("adminCoupons.cannotModifyRedeemed"))
       return
     }
-    try {
-      setActionLoading(coupon.id)
-      await adminCouponsApi.update(coupon.id, { isActive: !coupon.isActive })
-      toast.success(
-        t(coupon.isActive ? "adminCoupons.disabledSuccess" : "adminCoupons.enabledSuccess"),
-      )
-      void reload()
-    } catch (error) {
-      toastApiError(error, t("adminCoupons.updateError"))
-    } finally {
-      setActionLoading(null)
-    }
+    await mutate(coupon.id, {
+      request: () => adminCouponsApi.update(coupon.id, { isActive: !coupon.isActive }),
+      success: t(coupon.isActive ? "adminCoupons.disabledSuccess" : "adminCoupons.enabledSuccess"),
+      error: t("adminCoupons.updateError"),
+    })
   }
 
   const formatExpiryDate = (expiresAt: string | null): string => {
@@ -186,11 +173,7 @@ export default function AdminCouponsPage(): React.ReactElement {
   }
 
   if (isLoading) {
-    return (
-      <div className="flex items-center justify-center h-64">
-        <Loader2 className="h-8 w-8 animate-spin text-primary" />
-      </div>
-    )
+    return <PageSpinner />
   }
 
   if (!coupons) {
@@ -266,7 +249,7 @@ export default function AdminCouponsPage(): React.ReactElement {
                       variant="ghost"
                       size="sm"
                       onClick={() => openEditDialog(coupon)}
-                      disabled={actionLoading === coupon.id || coupon.redeemedByUserId !== null}
+                      disabled={pending === coupon.id || coupon.redeemedByUserId !== null}
                       aria-label={t("adminCoupons.editNamed", { code: coupon.code })}
                     >
                       <Pencil className="h-4 w-4" />
@@ -276,9 +259,9 @@ export default function AdminCouponsPage(): React.ReactElement {
                         variant="ghost"
                         size="sm"
                         onClick={() => handleToggleActive(coupon)}
-                        disabled={actionLoading === coupon.id}
+                        disabled={pending === coupon.id}
                       >
-                        {actionLoading === coupon.id ? (
+                        {pending === coupon.id ? (
                           <Loader2 className="h-4 w-4 animate-spin" />
                         ) : coupon.isActive ? (
                           t("adminCoupons.disable")
@@ -291,7 +274,7 @@ export default function AdminCouponsPage(): React.ReactElement {
                       variant="ghost"
                       size="sm"
                       onClick={() => handleDelete(coupon.id)}
-                      disabled={actionLoading === coupon.id}
+                      disabled={pending === coupon.id}
                       aria-label={t("adminCoupons.deleteNamed", { code: coupon.code })}
                     >
                       <Trash2 className="h-4 w-4 text-destructive" />
@@ -391,8 +374,8 @@ export default function AdminCouponsPage(): React.ReactElement {
             <Button variant="outline" onClick={() => setIsDialogOpen(false)}>
               {t("adminCoupons.cancel")}
             </Button>
-            <Button onClick={handleSubmit} disabled={actionLoading === -1}>
-              {actionLoading === -1 && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
+            <Button onClick={handleSubmit} disabled={pending === -1}>
+              {pending === -1 && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
               {editingCoupon ? t("adminCoupons.update") : t("adminCoupons.create")}
             </Button>
           </DialogFooter>
