@@ -88,8 +88,6 @@ export const mfaCodeSchema = z.object({
     .regex(/^\d+$/, 'Code must contain only digits'),
 })
 
-export type MfaCodeFormData = z.infer<typeof mfaCodeSchema>
-
 /**
  * MFA code validation when disabling MFA
  * Backend: code (TOTP or backup code)
