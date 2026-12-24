@@ -468,9 +468,8 @@ export default class OAuthController {
    * DELETE /api/v1/auth/oauth/:provider/unlink
    */
   async unlink(ctx: HttpContext): Promise<void> {
-    const { params, auth, response } = ctx
+    const { params, auth, authDb, response } = ctx
     const provider = params.provider
-    const user = auth.user!
 
     if (!this.isValidProvider(provider)) {
       response.badRequest({
@@ -479,6 +478,13 @@ export default class OAuthController {
       })
       return
     }
+
+    // Locked until the request ends, so that simultaneous requests cannot each count the
+    // account that the other one removes
+    const user = await User.query({ client: authDb })
+      .where('id', auth.user!.id)
+      .forUpdate()
+      .firstOrFail()
 
     // Check if user has a password or other OAuth accounts
     const oauthAccounts = await OAuthAccount.query().where('user_id', user.id)
