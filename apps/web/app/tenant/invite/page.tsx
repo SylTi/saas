@@ -9,6 +9,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@saas
 import { Alert, AlertDescription } from '@saas/ui/alert'
 import { invitationsApi, setTenantId } from '@/lib/api'
 import { ApiError } from '@/lib/api'
+import { getErrorMessage } from '@/lib/api-error'
 import { useAuth } from '@/contexts/auth-context'
 import { useI18n } from '@/contexts/i18n-context'
 import type { InvitationDetailsDTO } from '@saas/shared'
@@ -97,11 +98,7 @@ function InviteContent(): React.ReactElement {
       setState('accepted')
     } catch (err) {
       setState('error')
-      if (err instanceof ApiError) {
-        setError(err.message)
-      } else {
-        setError(t('tenantInvite.acceptError'))
-      }
+      setError(getErrorMessage(err, t('tenantInvite.acceptError')))
     }
   }
 
@@ -113,11 +110,7 @@ function InviteContent(): React.ReactElement {
       setState('declined')
     } catch (err) {
       setState('error')
-      if (err instanceof ApiError) {
-        setError(err.message)
-      } else {
-        setError(t('tenantInvite.declineError'))
-      }
+      setError(getErrorMessage(err, t('tenantInvite.declineError')))
     }
   }
 

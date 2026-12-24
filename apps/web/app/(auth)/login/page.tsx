@@ -6,15 +6,14 @@ import Link from "next/link";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Loader2 } from "lucide-react";
-import { GoogleIcon, GitHubIcon } from "@/components/oauth-icons";
+import { OAuthButtons } from "@/components/oauth-buttons";
 import { Button } from "@saas/ui/button";
 import { Input } from "@saas/ui/input";
 import { Label } from "@saas/ui/label";
 import { Alert, AlertDescription } from "@saas/ui/alert";
-import { Separator } from "@saas/ui/separator";
 import { useAuth } from "@/contexts/auth-context";
 import { useI18n } from "@/contexts/i18n-context";
-import { mfaApi, oauthApi } from "@/lib/auth";
+import { mfaApi } from "@/lib/auth";
 import { getSafeRedirectPath } from "@/lib/safe-redirect";
 import {
   disableMfaSchema,
@@ -105,12 +104,6 @@ export default function LoginPage(): React.ReactElement {
     } catch (err) {
       showError(err);
     }
-  };
-
-  const handleOAuthLogin = (provider: "google" | "github"): void => {
-    // Pass callbackUrl to OAuth flow so it can be restored after authentication
-    const oauthUrl = oauthApi.getRedirectUrl(provider, redirectUrl);
-    window.location.href = oauthUrl;
   };
 
   if (isMfaChallenge) {
@@ -272,35 +265,7 @@ export default function LoginPage(): React.ReactElement {
           )}
         </Button>
 
-        <div className="relative">
-          <div className="absolute inset-0 flex items-center">
-            <Separator className="w-full" />
-          </div>
-          <div className="relative flex justify-center text-sm">
-            <span className="bg-background px-2 text-muted-foreground">
-              {t("auth.login.orContinueWith")}
-            </span>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-2 gap-3">
-          <Button
-            type="button"
-            variant="outline"
-            onClick={() => handleOAuthLogin("google")}
-          >
-            <GoogleIcon className="mr-2" />
-            Google
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            onClick={() => handleOAuthLogin("github")}
-          >
-            <GitHubIcon className="mr-2" />
-            GitHub
-          </Button>
-        </div>
+        <OAuthButtons redirectPath={redirectUrl} />
       </form>
     </>
   );

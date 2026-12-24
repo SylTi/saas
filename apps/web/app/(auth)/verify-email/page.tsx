@@ -9,6 +9,7 @@ import { useAuth } from '@/contexts/auth-context'
 import { useI18n } from '@/contexts/i18n-context'
 import { authApi } from '@/lib/auth'
 import { ApiError } from '@/lib/api'
+import { getErrorMessage } from '@/lib/api-error'
 import { pendingVerification } from '@/lib/pending-verification'
 
 const LOGIN_URL = `/login?${new URLSearchParams({ returnTo: '/verify-email' })}`
@@ -65,7 +66,7 @@ function VerifyEmailContent(): React.ReactElement {
           return
         }
         setResult('failed')
-        setError(err instanceof ApiError ? err.message : t('common.unexpectedError'))
+        setError(getErrorMessage(err, t('common.unexpectedError')))
       }
     }
 
