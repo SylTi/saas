@@ -350,11 +350,11 @@ Exemple de crontab, une fois par heure, depuis l'API compilée :
 0 * * * * cd /srv/app/apps/api/build && node ace plugins:run-jobs
 ```
 
-- Chaque tâche s'exécute une fois pour chaque tenant qui a activé le plugin.
+- Chaque tâche s'exécute une fois pour chaque tenant qui a activé le plugin, pour 4 tenants à la fois au maximum.
 - Une tâche déjà en cours, même sur un autre serveur, est ignorée : la commande peut être planifiée sur plusieurs machines.
 - L'échec d'une tâche est journalisé avec le plugin, la tâche et le tenant. Les autres continuent et la commande se termine avec le code 1. C'est aussi le cas si le plugin ou la tâche nommés dans la commande ne peuvent pas s'exécuter (inconnus, plugin en quarantaine).
 - Avec un serveur PostgreSQL antérieur à la version 14, la commande échoue : la limite de temps n'y fonctionnerait pas.
-- Chaque exécution utilise deux connexions à la base.
+- Chaque exécution utilise en général jusqu'à 5 connexions à la base, 10 au maximum, en plus de celles de l'API.
 - Une tâche est limitée à 2 minutes par tenant. Au-delà, elle est notée en échec pour ce tenant, sa connexion à la base est fermée et la commande passe au tenant suivant. L'ordre des tenants est aléatoire : une exécution interrompue ne pénalise pas toujours les mêmes. Le code de la tâche ne peut pas être interrompu : il s'arrête seulement quand la commande se termine. Une boucle sans fin bloque la commande : prévoir aussi une limite de temps dans le planificateur.
 - Sans planification, rien ne s'exécute : par exemple, le plugin support ne ferme jamais les tickets résolus.
 - Pour le plugin support, une exécution par heure convient. Chacune ferme au plus 200 tickets par tenant, en commençant par ceux résolus depuis le plus longtemps. Le délai avant fermeture se règle par tenant, avec `autoCloseAfterDays` dans la configuration du plugin : 7 jours par défaut, `0` pour désactiver la fermeture.

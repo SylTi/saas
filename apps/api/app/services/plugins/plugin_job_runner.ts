@@ -12,6 +12,7 @@ import { hookRegistry, pluginRegistry, type PluginJobContext } from '@saas/plugi
 import PluginState from '#models/plugin_state'
 import { systemOps } from '#services/system_operation_service'
 import { trackBackgroundWork, waitForBackgroundWork } from '#utils/background_work'
+import { createConcurrencyLimit } from '#utils/concurrency_limit'
 import { setTenantOnlyRlsContext } from '#utils/rls_context'
 import { runInRlsTransaction } from '#utils/rls_transaction'
 import type { PluginJob } from './plugin_job_registry.js'
@@ -19,6 +20,13 @@ import { createPluginContext, trustPluginJobContext } from './routes_registrar.j
 
 /** For one tenant in one run of a job, with the work its handler started without awaiting it */
 const TENANT_TIME_LIMIT_MS = 2 * 60 * 1000
+
+/**
+ * Tenants of a job that run at the same time. The pool of this process has 10 connections:
+ * one holds the lock, each tenant holds one and may need a second for the hooks and audit
+ * events it starts, and one is left to end the connection of a tenant that hangs.
+ */
+export const MAX_PARALLEL_TENANTS = 4
 
 /** Older servers cannot wait for a connection to end, see endConnection() */
 const MIN_POSTGRES_VERSION = 14
@@ -98,7 +106,7 @@ async function withJobLock(
 ): Promise<PluginJobResult['status']> {
   return db.transaction(async (trx) => {
     // This connection does nothing while the tenants run
-    await trx.rawQuery('SET LOCAL idle_in_transaction_session_timeout = 0')
+    await allowIdleTransaction(trx)
     const { rows } = await trx.rawQuery<{ rows: Array<{ locked: boolean }> }>(
       'SELECT pg_try_advisory_xact_lock(hashtextextended(?, 0)) AS locked',
       [`plugin_job:${pluginId}:${name}`]
@@ -112,6 +120,13 @@ async function withJobLock(
       await trx.rawQuery('SELECT 1')
     })
   })
+}
+
+/**
+ * Keep the server from ending a transaction that waits for something else than the database.
+ */
+async function allowIdleTransaction(trx: TransactionClientContract): Promise<void> {
+  await trx.rawQuery('SET LOCAL idle_in_transaction_session_timeout = 0')
 }
 
 /**
@@ -137,6 +152,8 @@ async function withTimeLimit<T>(
 }
 
 /**
+ * Waits for the tenants in progress in every case: the lock must cover them.
+ *
  * @param assertLocked - Rejects when another process may be running the job by now
  */
 async function runForEnabledTenants(
@@ -144,28 +161,45 @@ async function runForEnabledTenants(
   timeLimitMs: number,
   assertLocked: () => Promise<void>
 ): Promise<PluginJobResult['status']> {
-  const { pluginId, name } = job
-  let status: PluginJobResult['status'] = 'completed'
+  const limitParallel = createConcurrencyLimit(MAX_PARALLEL_TENANTS)
+  const tenantIds = await listEnabledTenants(job.pluginId)
+  const runs = await Promise.allSettled(
+    tenantIds.map((tenantId) =>
+      limitParallel(async () => {
+        await assertLocked()
+        return tryTenant(job, tenantId, timeLimitMs)
+      })
+    )
+  )
 
-  for (const tenantId of await listEnabledTenants(pluginId)) {
-    await assertLocked()
-    try {
-      await withTimeLimit(timeLimitMs, (limit) =>
-        waitForBackgroundWork(
-          () =>
-            runInRlsTransaction(
-              (trx) => setTenantOnlyRlsContext(trx, tenantId),
-              (trx) => runForTenant(job, tenantId, trx, limit)
-            ),
-          limit.expired
-        )
-      )
-    } catch (error) {
-      logger.error({ err: error, pluginId, job: name, tenantId }, 'Plugin job failed for a tenant')
-      status = 'failed'
-    }
+  const lockLost = runs.find((run) => run.status === 'rejected')
+  if (lockLost) {
+    throw lockLost.reason
   }
-  return status
+  return runs.every((run) => run.status === 'fulfilled' && run.value) ? 'completed' : 'failed'
+}
+
+/**
+ * Returns false when the job failed for the tenant or passed the time limit.
+ */
+async function tryTenant(job: PluginJob, tenantId: number, timeLimitMs: number): Promise<boolean> {
+  const { pluginId, name } = job
+  try {
+    await withTimeLimit(timeLimitMs, (limit) =>
+      waitForBackgroundWork(
+        () =>
+          runInRlsTransaction(
+            (trx) => setTenantOnlyRlsContext(trx, tenantId),
+            (trx) => runForTenant(job, tenantId, trx, limit)
+          ),
+        limit.expired
+      )
+    )
+    return true
+  } catch (error) {
+    logger.error({ err: error, pluginId, job: name, tenantId }, 'Plugin job failed for a tenant')
+    return false
+  }
 }
 
 /**
@@ -188,6 +222,8 @@ async function runForTenant(
   trx: TransactionClientContract,
   limit: TimeLimit
 ): Promise<void> {
+  // The handler may wait for an outbound request. The time limit bounds it instead.
+  await allowIdleTransaction(trx)
   // Read again: the tenant may have disabled the plugin since the run started
   const state = await PluginState.query({ client: trx })
     .where('tenant_id', tenantId)

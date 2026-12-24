@@ -17,7 +17,11 @@ import { auditEventEmitter } from '#services/audit_event_emitter'
 import { createCoreFacadeFactory } from '#services/plugins/core_facade_factory'
 import { detachActionHandler } from '#services/plugins/plugin_hook_capabilities'
 import { pluginJobRegistry, type PluginJobHandler } from '#services/plugins/plugin_job_registry'
-import { runPluginJobs, type PluginJobResult } from '#services/plugins/plugin_job_runner'
+import {
+  MAX_PARALLEL_TENANTS,
+  runPluginJobs,
+  type PluginJobResult,
+} from '#services/plugins/plugin_job_runner'
 import { createAuditAdapter } from '#services/plugins/plugin_route_mounter'
 import PluginsRunJobs from '../../commands/plugins_run_jobs.js'
 import { truncateAllTables } from '../bootstrap.js'
@@ -52,6 +56,10 @@ async function createTenantWithPlugin(enabled = true, config: object = {}): Prom
     config,
   })
   return tenant.id
+}
+
+async function createTenantsWithPlugin(count: number): Promise<void> {
+  for (let created = 0; created < count; created++) await createTenantWithPlugin()
 }
 
 /** Register a job and run it on its own. */
@@ -106,19 +114,23 @@ test.group('Plugin jobs', (group) => {
   })
 
   test('skips a tenant that disables the plugin during the run', async ({ assert }) => {
-    await createTenantWithPlugin()
-    await createTenantWithPlugin()
+    await createTenantsWithPlugin(MAX_PARALLEL_TENANTS + 1)
     const tenants: number[] = []
+    const disabled = Promise.withResolvers<void>()
 
     await run('cleanup', async (job) => {
       tenants.push(job.tenant.id)
-      await adminDb()
-        .from('plugin_states')
-        .whereNot('tenant_id', job.tenant.id)
-        .update({ enabled: false })
+      if (tenants.length === MAX_PARALLEL_TENANTS) {
+        await adminDb()
+          .from('plugin_states')
+          .whereNotIn('tenant_id', tenants)
+          .update({ enabled: false })
+        disabled.resolve()
+      }
+      await disabled.promise
     })
 
-    assert.lengthOf(tenants, 1)
+    assert.lengthOf(tenants, MAX_PARALLEL_TENANTS)
   })
 
   test('a second run is refused while the first one is in progress', async ({ assert }) => {
@@ -267,7 +279,8 @@ test.group('Plugin jobs', (group) => {
     })
 
   test('every tenant gets the whole time limit', async ({ assert }) => {
-    for (let count = 0; count < 4; count++) await createTenantWithPlugin()
+    // Together they need 1200 ms
+    await createTenantsWithPlugin(MAX_PARALLEL_TENANTS * 4)
     pluginJobRegistry.register(PLUGIN_ID, 'slow', async () => {
       await setTimeout(300)
     })
@@ -277,8 +290,76 @@ test.group('Plugin jobs', (group) => {
     assert.equal(result.status, 'completed')
   })
 
+  test('healthy tenants do not wait for one that hangs', async ({ assert }) => {
+    const healthy = MAX_PARALLEL_TENANTS * 2
+    await createTenantsWithPlugin(healthy + 1)
+    let calls = 0
+    let finished = 0
+    let finishedBeforeLimit = 0
+    const log = sandbox.stub(logger, 'error').callsFake(() => {
+      finishedBeforeLimit = finished
+    })
+    pluginJobRegistry.register(PLUGIN_ID, 'cleanup', async () => {
+      calls++
+      if (calls === 1) await new Promise(() => {})
+      await setTimeout(20)
+      finished++
+    })
+
+    const [result] = await runPluginJobs(pluginJobRegistry.list({ pluginId: PLUGIN_ID }), 1500)
+
+    assert.equal(result.status, 'failed')
+    assert.isTrue(log.calledOnce)
+    assert.equal(finishedBeforeLimit, healthy)
+  })
+
+  test('runs several tenants at the same time, up to the maximum', async ({ assert }) => {
+    await createTenantsWithPlugin(MAX_PARALLEL_TENANTS * 3)
+    let running = 0
+    let peak = 0
+    let calls = 0
+
+    const status = await run('cleanup', async () => {
+      calls++
+      running++
+      peak = Math.max(peak, running)
+      await setTimeout(50)
+      running--
+    })
+
+    assert.equal(status, 'completed')
+    assert.equal(calls, MAX_PARALLEL_TENANTS * 3)
+    assert.equal(peak, MAX_PARALLEL_TENANTS)
+  })
+
+  test('a handler may leave its transaction idle longer than the server allows', async ({
+    assert,
+    cleanup,
+  }) => {
+    const tenantId = await createTenantWithPlugin()
+    // Read by each new connection of the pool
+    process.env.PGOPTIONS = '-c idle_in_transaction_session_timeout=200'
+    await db.manager.close('postgres')
+    cleanup(async () => {
+      delete process.env.PGOPTIONS
+      await db.manager.close('postgres')
+    })
+    const { rows } = await db.rawQuery('SHOW idle_in_transaction_session_timeout')
+    assert.deepEqual(rows, [{ idle_in_transaction_session_timeout: '200ms' }])
+
+    const status = await run('cleanup', async (job) => {
+      const trx = job.tenantDb as TransactionClientContract
+      await setTimeout(600)
+      await trx.from('plugin_states').update({ version: '2.0.0' })
+    })
+
+    assert.equal(status, 'completed')
+    const state = await adminDb().from('plugin_states').where('tenant_id', tenantId).first()
+    assert.equal(state.version, '2.0.0')
+  })
+
   test('tenants do not always run in the same order', async ({ assert }) => {
-    for (let count = 0; count < 5; count++) await createTenantWithPlugin()
+    await createTenantsWithPlugin(5)
     const first = new Set<number>()
     let started = false
     pluginJobRegistry.register(PLUGIN_ID, 'cleanup', (job) => {
@@ -296,22 +377,32 @@ test.group('Plugin jobs', (group) => {
   })
 
   test('a run that loses its lock stops before the next tenant', async ({ assert }) => {
-    await createTenantWithPlugin()
-    await createTenantWithPlugin()
+    await createTenantsWithPlugin(MAX_PARALLEL_TENANTS + 1)
     const log = sandbox.stub(logger, 'error')
+    const lockLost = Promise.withResolvers<void>()
     let calls = 0
+    let finished = 0
 
     const status = await run('cleanup', async () => {
       calls++
+      if (calls < MAX_PARALLEL_TENANTS) {
+        await lockLost.promise
+        await setTimeout(calls * 20)
+        finished++
+        return
+      }
       const { rows } = await adminDb().rawQuery(
         `SELECT pg_terminate_backend(pid, 5000) AS ended FROM pg_locks
          WHERE locktype = 'advisory' AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`
       )
       assert.deepEqual(rows, [{ ended: true }])
+      lockLost.resolve()
     })
 
     assert.equal(status, 'failed')
-    assert.equal(calls, 1)
+    assert.equal(calls, MAX_PARALLEL_TENANTS)
+    // The run does not end before the tenants in progress
+    assert.equal(finished, MAX_PARALLEL_TENANTS - 1)
     assert.isTrue(log.calledOnce)
   })
 
