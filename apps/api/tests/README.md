@@ -23,7 +23,7 @@ tests/
 ```
 
 Plugin API tests live inside each plugin package under `plugins/<pluginId>/tests/api/*.spec.ts`.
-The API functional suite discovers them via a wildcard path (`../../plugins/*/tests/api/**/*.spec(.ts|.js)`), so no per-plugin hardcoded path is required.
+The API functional suite discovers them via a wildcard path (`../plugins/*/tests/api/**/*.spec(.ts|.js)`), so no per-plugin hardcoded path is required.
 
 ## Deux Approches pour Tester les APIs
 
