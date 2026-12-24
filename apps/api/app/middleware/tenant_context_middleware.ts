@@ -3,6 +3,7 @@ import type { NextFn } from '@adonisjs/core/types/http'
 import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
 import { runRequestTransaction } from '#utils/request_transaction'
 import { setRlsContext } from '#utils/rls_context'
+import { parseDatabaseId } from '#utils/route_id'
 
 /**
  * Tenant context middleware resolves the tenant from header/cookie
@@ -76,21 +77,8 @@ export default class TenantContextMiddleware {
    * This is just a HINT - actual tenant is verified via membership check.
    */
   private resolveTenantIdHint(ctx: HttpContext): number | null {
-    // Check header first (API clients)
-    const headerValue = ctx.request.header('X-Tenant-ID')
-    if (headerValue) {
-      const parsed = Number.parseInt(headerValue, 10)
-      return Number.isNaN(parsed) ? null : parsed
-    }
-
-    // Fallback to cookie (browser clients)
-    const cookieValue = ctx.request.cookie('tenant_id')
-    if (cookieValue) {
-      const parsed = Number.parseInt(cookieValue, 10)
-      return Number.isNaN(parsed) ? null : parsed
-    }
-
-    return null
+    // Header first (API clients), then cookie (browser clients)
+    return parseDatabaseId(ctx.request.header('X-Tenant-ID') || ctx.request.cookie('tenant_id'))
   }
 }
 

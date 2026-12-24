@@ -184,6 +184,23 @@ test.group('PluginPublicEnforcementMiddleware', (group) => {
     assert.isFalse(next.called)
   })
 
+  test('a tenantId param above the range of our ids is refused without a query', async ({
+    assert,
+  }) => {
+    stubActivePlugin()
+    const transaction = stubPluginState({ enabled: true, config: null })
+    const ctx = createCtx({ tenantIdParam: '2147483648' })
+    const next = sandbox.stub().resolves()
+
+    await new PluginPublicEnforcementMiddleware().handle(ctx as never, next as never, {
+      guards: ['calendar'],
+    })
+
+    assert.isTrue(ctx.response.badRequest.calledOnce)
+    assert.isFalse(transaction.called)
+    assert.isFalse(next.called)
+  })
+
   test('exposes the tenant that was checked', async ({ assert }) => {
     stubActivePlugin()
     stubPluginState({ enabled: true, config: null })

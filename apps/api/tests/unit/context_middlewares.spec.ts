@@ -103,6 +103,29 @@ test.group('Context middlewares', (group) => {
     assert.isTrue(authDb.rawQuery.calledWith("SELECT set_config('app.user_id', '0', true)"))
   })
 
+  test('tenant context treats an id that no tenant can have as missing: {$self}')
+    .with(['2147483648', '99999999999999999999', '42abc', '-1', '0', 'abc'])
+    .run(async ({ assert }, id) => {
+      const pool = stubPool(createTransaction())
+      const next = sandbox.stub().resolves()
+
+      for (const request of [
+        { header: () => id, cookie: () => undefined },
+        { header: () => undefined, cookie: () => id },
+      ]) {
+        const badRequest = sandbox.stub()
+        const ctx = { ...createCtx(), request, response: { badRequest } }
+
+        await new TenantContextMiddleware().handle(ctx as never, next)
+
+        assert.deepEqual(badRequest.args, [
+          [{ error: 'TenantRequired', message: 'X-Tenant-ID header is required' }],
+        ])
+      }
+      assert.isTrue(pool.notCalled)
+      assert.isTrue(next.notCalled)
+    })
+
   test('tenant context rejects a user who is not a member', async ({ assert }) => {
     stubPool(createTransaction(null))
     const ctx = createCtx()

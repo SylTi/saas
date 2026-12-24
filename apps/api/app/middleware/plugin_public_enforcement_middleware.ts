@@ -1,28 +1,29 @@
 import type { HttpContext } from '@adonisjs/core/http'
 import type { NextFn } from '@adonisjs/core/types/http'
 import db from '@adonisjs/lucid/services/db'
-import { pluginRegistry } from '@saas/plugins-core'
 import PluginState from '#models/plugin_state'
-import { createPluginFeaturePolicyService } from '#services/plugins/plugin_feature_policy_service'
+import {
+  checkRequiredFeatures,
+  isMissingPluginStatesTable,
+  refuseDisabledPlugin,
+  resolveActivePlugin,
+} from '#services/plugins/plugin_request_gate'
 import { setRlsContext } from '#utils/rls_context'
-
-function parsePositiveInteger(value: string | null | undefined): number | null {
-  return value && /^[1-9]\d*$/.test(value) ? Number(value) : null
-}
+import { parseDatabaseId } from '#utils/route_id'
 
 function resolveTenantIdHint(ctx: HttpContext): number | null {
   // A route that names its tenant is only checked against that tenant
   const routeParam = ctx.request.param('tenantId')
   if (routeParam !== undefined) {
-    return parsePositiveInteger(routeParam)
+    return parseDatabaseId(routeParam)
   }
 
-  const headerValue = parsePositiveInteger(ctx.request.header('X-Tenant-ID'))
+  const headerValue = parseDatabaseId(ctx.request.header('X-Tenant-ID'))
   if (headerValue) {
     return headerValue
   }
 
-  return parsePositiveInteger(ctx.request.cookie('tenant_id'))
+  return parseDatabaseId(ctx.request.cookie('tenant_id'))
 }
 
 export default class PluginPublicEnforcementMiddleware {
@@ -31,43 +32,14 @@ export default class PluginPublicEnforcementMiddleware {
     next: NextFn,
     options: { guards?: string[]; requiredFeatures?: string[]; tenantless?: boolean } = {}
   ): Promise<void> {
-    const pluginId = options.guards?.[0]
-    if (!pluginId) {
-      return ctx.response.internalServerError({
-        error: 'PluginEnforcementError',
-        message: 'Plugin ID not specified in middleware options',
-      })
-    }
-
-    const plugin = pluginRegistry.get(pluginId)
+    const plugin = resolveActivePlugin(ctx, options.guards?.[0])
     if (!plugin) {
-      return ctx.response.notFound({
-        error: 'PluginNotFound',
-        message: `Plugin "${pluginId}" is not registered`,
-      })
-    }
-
-    if (plugin.status === 'quarantined') {
-      return ctx.response.serviceUnavailable({
-        error: 'PluginQuarantined',
-        message: `Plugin "${pluginId}" is currently unavailable`,
-      })
-    }
-
-    if (plugin.status !== 'active') {
-      return ctx.response.serviceUnavailable({
-        error: 'PluginNotActive',
-        message: `Plugin "${pluginId}" is not active (status: ${plugin.status})`,
-      })
+      return
     }
 
     const requiredFeatures = options.requiredFeatures ?? []
     if (options.tenantless && requiredFeatures.length === 0) {
-      ctx.plugin = {
-        id: pluginId,
-        manifest: plugin.manifest,
-        grantedCapabilities: plugin.grantedCapabilities,
-      }
+      ctx.plugin = plugin
       return next()
     }
 
@@ -89,52 +61,24 @@ export default class PluginPublicEnforcementMiddleware {
 
         return PluginState.query({ client: trx })
           .where('tenant_id', tenantId)
-          .where('plugin_id', pluginId)
+          .where('plugin_id', plugin.id)
           .first()
       })
     } catch (error) {
-      if (
-        error instanceof Error &&
-        error.message.includes('relation "plugin_states" does not exist')
-      ) {
-        return ctx.response.forbidden({
-          error: 'PluginDisabled',
-          message: `Plugin "${pluginId}" is not enabled for this tenant`,
-        })
+      if (isMissingPluginStatesTable(error)) {
+        return refuseDisabledPlugin(ctx, plugin.id)
       }
       throw error
     }
 
     if (!pluginState || !pluginState.enabled) {
-      return ctx.response.forbidden({
-        error: 'PluginDisabled',
-        message: `Plugin "${pluginId}" is not enabled for this tenant`,
-      })
+      return refuseDisabledPlugin(ctx, plugin.id)
     }
 
-    ctx.plugin = {
-      id: pluginId,
-      manifest: plugin.manifest,
-      state: pluginState,
-      tenantId,
-      grantedCapabilities: plugin.grantedCapabilities,
-    }
+    ctx.plugin = { ...plugin, state: pluginState, tenantId }
 
-    if (requiredFeatures.length > 0) {
-      const featurePolicy = createPluginFeaturePolicyService({
-        pluginId,
-        manifest: plugin.manifest,
-      })
-
-      for (const featureId of requiredFeatures) {
-        const isEnabled = await featurePolicy.has(featureId, ctx)
-        if (!isEnabled) {
-          return ctx.response.forbidden({
-            error: 'E_FEATURE_DISABLED',
-            message: `Feature ${featureId} is disabled for this tenant`,
-          })
-        }
-      }
+    if (!(await checkRequiredFeatures(ctx, plugin, requiredFeatures))) {
+      return
     }
 
     await next()
