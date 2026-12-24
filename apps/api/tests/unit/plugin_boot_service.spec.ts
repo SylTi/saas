@@ -136,6 +136,33 @@ function clearRegistries(): void {
   pluginJobRegistry.clear()
 }
 
+const REGISTRIES: object[] = [
+  pluginRegistry,
+  hookRegistry,
+  designRegistry,
+  namespaceRegistry,
+  resourceProviderRegistry,
+  pluginRouteMounter,
+  pluginJobRegistry,
+]
+
+function copyOf(value: unknown): unknown {
+  if (value instanceof Map) return new Map(value)
+  if (value instanceof Set) return new Set(value)
+  return Array.isArray(value) ? [...value] : value
+}
+
+/**
+ * Functional specs run in the same process and need what the application boot registered.
+ * Returns the function that puts the state of the registries back.
+ */
+function keepRegistries(): () => void {
+  const states = REGISTRIES.map((registry) =>
+    Object.fromEntries(Object.entries(registry).map(([key, value]) => [key, copyOf(value)]))
+  )
+  return () => REGISTRIES.forEach((registry, index) => Object.assign(registry, states[index]))
+}
+
 function replaceEntries<T>(target: Record<string, T>, entries: Record<string, T>): void {
   for (const key of Object.keys(target)) {
     delete target[key]
@@ -147,6 +174,8 @@ test.group('PluginBootService isolation', (group) => {
   const sandbox = sinon.createSandbox()
   const originalManifests = { ...serverPluginManifests }
   const originalLoaders = { ...serverPluginLoaders }
+
+  group.setup(() => keepRegistries())
 
   group.each.setup(() => {
     clearRegistries()
