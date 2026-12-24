@@ -8,9 +8,9 @@ import { toast } from 'sonner'
 import { Button } from '@saas/ui/button'
 import { Input } from '@saas/ui/input'
 import { Label } from '@saas/ui/label'
-import { Avatar, AvatarFallback, AvatarImage } from '@saas/ui/avatar'
 import { Separator } from '@saas/ui/separator'
 import { Alert, AlertDescription } from '@saas/ui/alert'
+import { UserAvatar } from '@/components/user-avatar'
 import { useAuth } from '@/contexts/auth-context'
 import { useI18n } from '@/contexts/i18n-context'
 import { authApi } from '@/lib/auth'
@@ -57,15 +57,6 @@ export default function ProfilePage(): React.ReactElement {
     return <></>
   }
 
-  const initials = user.fullName
-    ? user.fullName
-        .split(' ')
-        .map((n: string) => n[0])
-        .join('')
-        .toUpperCase()
-        .slice(0, 2)
-    : user.email[0].toUpperCase()
-
   return (
     <div>
       <h1 className="text-2xl font-bold">{t('profile.title')}</h1>
@@ -82,10 +73,7 @@ export default function ProfilePage(): React.ReactElement {
 
         {/* Avatar Preview */}
         <div className="flex items-center gap-4">
-          <Avatar className="h-20 w-20">
-            <AvatarImage src={user.avatarUrl || undefined} alt={user.fullName || user.email} />
-            <AvatarFallback className="text-2xl">{initials}</AvatarFallback>
-          </Avatar>
+          <UserAvatar user={user} className="h-20 w-20" fallbackClassName="text-2xl" />
           <div>
             <p className="font-medium">{user.fullName || t('profile.noNameSet')}</p>
             <p className="text-sm text-muted-foreground">{user.email}</p>
