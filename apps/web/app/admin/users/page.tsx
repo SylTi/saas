@@ -4,10 +4,12 @@ import { useState } from "react"
 import { useAuth } from "@/contexts/auth-context"
 import { useI18n } from "@/contexts/i18n-context"
 import { adminUsersApi, api } from "@/lib/api"
-import { getErrorMessage, toastApiError } from "@/lib/api-error"
+import { getErrorMessage } from "@/lib/api-error"
 import { formatDateTime } from "@/lib/format"
 import { useLeaveAdminWhenRefused } from "@/lib/use-leave-admin"
 import { useLoad } from "@/lib/use-load"
+import { useMutation } from "@/lib/use-mutation"
+import { EmptyTableRow } from "@/components/empty-table-row"
 import { LoadError } from "@/components/load-error"
 import { PaginationControls } from "@/components/pagination-controls"
 import { Button } from "@saas/ui/button"
@@ -35,7 +37,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@saas/ui/dialog"
-import { toast } from "sonner"
 
 export default function AdminUsersPage(): React.ReactElement {
   const { locale, t } = useI18n("skeleton")
@@ -45,7 +46,7 @@ export default function AdminUsersPage(): React.ReactElement {
     adminUsersApi.listPage(page),
   )
   useLeaveAdminWhenRefused(loadError)
-  const [actionLoading, setActionLoading] = useState<number | null>(null)
+  const { pending, mutate } = useMutation<number>(reload)
   const [deleteDialog, setDeleteDialog] = useState<{
     open: boolean;
     userId: number | null;
@@ -57,29 +58,19 @@ export default function AdminUsersPage(): React.ReactElement {
   })
 
   async function handleVerifyEmail(userId: number): Promise<void> {
-    setActionLoading(userId)
-    try {
-      await api.post(`/api/v1/admin/users/${userId}/verify-email`)
-      toast.success(t("adminUsers.verifyEmailSuccess"))
-      void reload()
-    } catch (error) {
-      toastApiError(error, t("adminUsers.verifyEmailError"))
-    } finally {
-      setActionLoading(null)
-    }
+    await mutate(userId, {
+      request: () => api.post(`/api/v1/admin/users/${userId}/verify-email`),
+      success: t("adminUsers.verifyEmailSuccess"),
+      error: t("adminUsers.verifyEmailError"),
+    })
   }
 
   async function handleUnverifyEmail(userId: number): Promise<void> {
-    setActionLoading(userId)
-    try {
-      await api.post(`/api/v1/admin/users/${userId}/unverify-email`)
-      toast.success(t("adminUsers.unverifyEmailSuccess"))
-      void reload()
-    } catch (error) {
-      toastApiError(error, t("adminUsers.unverifyEmailError"))
-    } finally {
-      setActionLoading(null)
-    }
+    await mutate(userId, {
+      request: () => api.post(`/api/v1/admin/users/${userId}/unverify-email`),
+      success: t("adminUsers.unverifyEmailSuccess"),
+      error: t("adminUsers.unverifyEmailError"),
+    })
   }
 
   function openDeleteDialog(userId: number, email: string): void {
@@ -91,19 +82,15 @@ export default function AdminUsersPage(): React.ReactElement {
   }
 
   async function handleConfirmDelete(): Promise<void> {
-    if (!deleteDialog.userId) return
+    const { userId } = deleteDialog
+    if (!userId) return
 
-    setActionLoading(deleteDialog.userId)
-    try {
-      await api.delete(`/api/v1/admin/users/${deleteDialog.userId}`)
-      toast.success(t("adminUsers.deleteSuccess"))
-      closeDeleteDialog()
-      void reload()
-    } catch (error) {
-      toastApiError(error, t("adminUsers.deleteError"))
-    } finally {
-      setActionLoading(null)
-    }
+    await mutate(userId, {
+      request: () => api.delete(`/api/v1/admin/users/${userId}`),
+      success: t("adminUsers.deleteSuccess"),
+      error: t("adminUsers.deleteError"),
+      onSuccess: closeDeleteDialog,
+    })
   }
 
   function getTenantTypeBadgeVariant(
@@ -157,14 +144,7 @@ export default function AdminUsersPage(): React.ReactElement {
             </TableHeader>
             <TableBody>
               {users.length === 0 ? (
-                <TableRow>
-                  <TableCell
-                    colSpan={9}
-                    className="text-center text-muted-foreground py-8"
-                  >
-                    {t("adminUsers.noUsers")}
-                  </TableCell>
-                </TableRow>
+                <EmptyTableRow colSpan={9}>{t("adminUsers.noUsers")}</EmptyTableRow>
               ) : (
                 users.map((u) => (
                   <TableRow key={u.id}>
@@ -223,18 +203,18 @@ export default function AdminUsersPage(): React.ReactElement {
                             size="sm"
                             variant="outline"
                             onClick={() => handleUnverifyEmail(u.id)}
-                            disabled={actionLoading === u.id}
+                            disabled={pending === u.id}
                           >
-                            {actionLoading === u.id ? t("adminUsers.loading") : t("adminUsers.unverify")}
+                            {pending === u.id ? t("adminUsers.loading") : t("adminUsers.unverify")}
                           </Button>
                         ) : (
                           <Button
                             size="sm"
                             variant="default"
                             onClick={() => handleVerifyEmail(u.id)}
-                            disabled={actionLoading === u.id}
+                            disabled={pending === u.id}
                           >
-                            {actionLoading === u.id ? t("adminUsers.loading") : t("adminUsers.verify")}
+                            {pending === u.id ? t("adminUsers.loading") : t("adminUsers.verify")}
                           </Button>
                         )}
                         {u.id !== user?.id && (
@@ -242,7 +222,7 @@ export default function AdminUsersPage(): React.ReactElement {
                             size="sm"
                             variant="destructive"
                             onClick={() => openDeleteDialog(u.id, u.email)}
-                            disabled={actionLoading === u.id}
+                            disabled={pending === u.id}
                           >
                             {t("adminUsers.delete")}
                           </Button>
@@ -276,9 +256,9 @@ export default function AdminUsersPage(): React.ReactElement {
             <Button
               variant="destructive"
               onClick={handleConfirmDelete}
-              disabled={actionLoading !== null}
+              disabled={pending !== null}
             >
-              {actionLoading !== null ? t("adminUsers.deleting") : t("adminUsers.delete")}
+              {pending !== null ? t("adminUsers.deleting") : t("adminUsers.delete")}
             </Button>
           </DialogFooter>
         </DialogContent>

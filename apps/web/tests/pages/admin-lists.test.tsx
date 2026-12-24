@@ -127,6 +127,61 @@ describe('admin tenants', () => {
   })
 })
 
+describe('admin tenant limits', () => {
+  const limits = {
+    maxMembers: 3,
+    quotaOverrides: { maxPendingInvitations: 11, maxAuthTokensPerTenant: 12, maxAuthTokensPerUser: null },
+    effectiveLimits: { members: 21, pendingInvitations: 22, authTokensPerTenant: 23, authTokensPerUser: null },
+  }
+  const fields = [
+    ['adminTenants.maxMembers', '3', '21'],
+    ['adminTenants.maxPendingInvitations', '11', '22'],
+    ['adminTenants.maxTokensPerTenant', '12', '23'],
+    ['adminTenants.maxTokensPerUser', '', 'adminTenants.tierDefaultUnlimited'],
+  ]
+
+  async function openLimits(): Promise<void> {
+    tenants.getQuotas.mockReset().mockResolvedValue(limits)
+    render(<AdminTenantsPage />)
+    fireEvent.click(await screen.findByRole('button', { name: 'adminTenants.limits' }))
+    await screen.findByLabelText('adminTenants.maxMembers')
+  }
+
+  it('shows and saves each limit', async () => {
+    tenants.updateQuotas.mockReset().mockResolvedValue(limits)
+    await openLimits()
+    for (const [index, [label, value, effective]] of fields.entries()) {
+      const input = screen.getByLabelText(label)
+      expect(input).toHaveValue(value)
+      expect(input.parentElement).toHaveTextContent(`adminTenants.effective ${effective}`)
+      fireEvent.change(input, { target: { value: index === 1 ? '' : `${40 + index}` } })
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'adminTenants.saveLimits' }))
+
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('adminTenants.quotasUpdateSuccess'))
+    expect(tenants.updateQuotas).toHaveBeenCalledWith(1, {
+      maxMembers: 40,
+      maxPendingInvitations: null,
+      maxAuthTokensPerTenant: 42,
+      maxAuthTokensPerUser: 43,
+    })
+  })
+
+  it.each([
+    ['an invalid limit', '0', null, 'adminTenants.limitValidationError'],
+    ['a refusal of the API', '5', new ApiError(422, 'Error', 'Too many'), 'Too many'],
+    ['a network failure', '5', new TypeError('Failed to fetch'), 'Failed to fetch'],
+    ['anything else', '5', 'odd', 'adminTenants.quotasUpdateError'],
+  ])('explains %s', async (_, value, failure, message) => {
+    tenants.updateQuotas.mockReset().mockRejectedValue(failure)
+    await openLimits()
+    fireEvent.change(screen.getByLabelText('adminTenants.maxMembers'), { target: { value } })
+    fireEvent.click(screen.getByRole('button', { name: 'adminTenants.saveLimits' }))
+    await waitFor(() => expect(toast.error).toHaveBeenCalledExactlyOnceWith(message))
+    expect(tenants.updateQuotas).toHaveBeenCalledTimes(failure === null ? 0 : 1)
+  })
+})
+
 const stats = {
   totalUsers: 40,
   verifiedUsers: 10,
@@ -135,6 +190,14 @@ const stats = {
   activeUsersThisWeek: 2,
   usersByRole: [],
 }
+
+it('admin dashboard sums up the users', async () => {
+  api.get.mockResolvedValue({ data: stats })
+  render(<AdminDashboardPage />)
+  for (const text of ['40', 'adminDashboard.newUsersThisMonth(1)', '10', 'adminDashboard.verificationRate(25)', '4', 'adminDashboard.adoptionRate(10)', '2', 'adminDashboard.uniqueLogins']) {
+    expect(await screen.findByText(text)).toBeInTheDocument()
+  }
+})
 
 describe.each([
   ['users', AdminUsersPage, users.listPage, 'adminUsers.fetchError', 'user1@example.com'],

@@ -2,10 +2,12 @@
 
 import { useState } from "react"
 import { adminDiscountCodesApi } from "@/lib/api"
-import { getErrorMessage, toastApiError } from "@/lib/api-error"
+import { getErrorMessage } from "@/lib/api-error"
 import { formatMoney } from "@/lib/format"
 import { useLoad } from "@/lib/use-load"
+import { useMutation } from "@/lib/use-mutation"
 import { LoadError } from "@/components/load-error"
+import { PageSpinner } from "@/components/page-spinner"
 import { formatExpiryDay, toExpiryDateInput, toExpiryDateTime } from "@/lib/expiry-date"
 import { useI18n } from "@/contexts/i18n-context"
 import type { DiscountCodeDTO, UpdateDiscountCodeDTO } from "@saas/shared"
@@ -37,12 +39,12 @@ import {
   DialogFooter,
 } from "@saas/ui/dialog"
 import { Loader2, Plus, Pencil, Trash2 } from "lucide-react"
-import { toast } from "sonner"
 
 export default function AdminDiscountCodesPage(): React.ReactElement {
   const { locale, t } = useI18n("skeleton")
   const { data: discountCodes, error: loadError, isLoading, reload } = useLoad("discountCodes", () => adminDiscountCodesApi.list())
-  const [actionLoading, setActionLoading] = useState<number | null>(null)
+  // The id of the row that changes, or -1 for the dialog
+  const { pending, mutate } = useMutation<number>(reload)
   const [isDialogOpen, setIsDialogOpen] = useState(false)
   const [editingCode, setEditingCode] = useState<DiscountCodeDTO | null>(null)
   const [formData, setFormData] = useState({
@@ -99,48 +101,42 @@ export default function AdminDiscountCodesPage(): React.ReactElement {
   }
 
   const handleSubmit = async (): Promise<void> => {
-    try {
-      setActionLoading(-1)
-      const payload = {
-        code: formData.code,
-        description: formData.description || undefined,
-        discountType: formData.discountType,
-        discountValue: Number(formData.discountValue),
-        currency:
-          formData.discountType === "fixed" ? formData.currency : undefined,
-        minAmount: formData.minAmount ? Number(formData.minAmount) : undefined,
-        maxUses: formData.maxUses ? Number(formData.maxUses) : undefined,
-        maxUsesPerTenant: formData.maxUsesPerTenant
-          ? Number(formData.maxUsesPerTenant)
-          : undefined,
-        expiresAt: formData.expiresAt ? toExpiryDateTime(formData.expiresAt) : undefined,
-        isActive: formData.isActive,
-      }
-
-      if (editingCode) {
-        // The API leaves omitted fields unchanged; null clears them.
-        const changes: UpdateDiscountCodeDTO = {
-          ...payload,
-          description: payload.description ?? null,
-          maxUses: payload.maxUses ?? null,
-          maxUsesPerTenant: payload.maxUsesPerTenant ?? null,
-          expiresAt: payload.expiresAt ?? null,
-        }
-        await adminDiscountCodesApi.update(editingCode.id, changes)
-        toast.success(t("adminDiscountCodes.updateSuccess"))
-      } else {
-        await adminDiscountCodesApi.create(payload)
-        toast.success(t("adminDiscountCodes.createSuccess"))
-      }
-
-      setIsDialogOpen(false)
-      resetForm()
-      void reload()
-    } catch (error) {
-      toastApiError(error, t("adminDiscountCodes.saveError"))
-    } finally {
-      setActionLoading(null)
+    const payload = {
+      code: formData.code,
+      description: formData.description || undefined,
+      discountType: formData.discountType,
+      discountValue: Number(formData.discountValue),
+      currency:
+        formData.discountType === "fixed" ? formData.currency : undefined,
+      minAmount: formData.minAmount ? Number(formData.minAmount) : undefined,
+      maxUses: formData.maxUses ? Number(formData.maxUses) : undefined,
+      maxUsesPerTenant: formData.maxUsesPerTenant
+        ? Number(formData.maxUsesPerTenant)
+        : undefined,
+      expiresAt: formData.expiresAt ? toExpiryDateTime(formData.expiresAt) : undefined,
+      isActive: formData.isActive,
     }
+    // The API leaves omitted fields unchanged; null clears them.
+    const changes: UpdateDiscountCodeDTO = {
+      ...payload,
+      description: payload.description ?? null,
+      maxUses: payload.maxUses ?? null,
+      maxUsesPerTenant: payload.maxUsesPerTenant ?? null,
+      expiresAt: payload.expiresAt ?? null,
+    }
+
+    await mutate(-1, {
+      request: () =>
+        editingCode
+          ? adminDiscountCodesApi.update(editingCode.id, changes)
+          : adminDiscountCodesApi.create(payload),
+      success: t(editingCode ? "adminDiscountCodes.updateSuccess" : "adminDiscountCodes.createSuccess"),
+      error: t("adminDiscountCodes.saveError"),
+      onSuccess: () => {
+        setIsDialogOpen(false)
+        resetForm()
+      },
+    })
   }
 
   const handleDelete = async (id: number): Promise<void> => {
@@ -148,31 +144,19 @@ export default function AdminDiscountCodesPage(): React.ReactElement {
       return
     }
 
-    try {
-      setActionLoading(id)
-      await adminDiscountCodesApi.delete(id)
-      toast.success(t("adminDiscountCodes.deleteSuccess"))
-      void reload()
-    } catch (error) {
-      toastApiError(error, t("adminDiscountCodes.deleteError"))
-    } finally {
-      setActionLoading(null)
-    }
+    await mutate(id, {
+      request: () => adminDiscountCodesApi.delete(id),
+      success: t("adminDiscountCodes.deleteSuccess"),
+      error: t("adminDiscountCodes.deleteError"),
+    })
   }
 
   const handleToggleActive = async (code: DiscountCodeDTO): Promise<void> => {
-    try {
-      setActionLoading(code.id)
-      await adminDiscountCodesApi.update(code.id, { isActive: !code.isActive })
-      toast.success(
-        t(code.isActive ? "adminDiscountCodes.disabledSuccess" : "adminDiscountCodes.enabledSuccess"),
-      )
-      void reload()
-    } catch (error) {
-      toastApiError(error, t("adminDiscountCodes.updateError"))
-    } finally {
-      setActionLoading(null)
-    }
+    await mutate(code.id, {
+      request: () => adminDiscountCodesApi.update(code.id, { isActive: !code.isActive }),
+      success: t(code.isActive ? "adminDiscountCodes.disabledSuccess" : "adminDiscountCodes.enabledSuccess"),
+      error: t("adminDiscountCodes.updateError"),
+    })
   }
 
   const formatExpiryDate = (expiresAt: string | null): string => {
@@ -188,11 +172,7 @@ export default function AdminDiscountCodesPage(): React.ReactElement {
   }
 
   if (isLoading) {
-    return (
-      <div className="flex items-center justify-center h-64">
-        <Loader2 className="h-8 w-8 animate-spin text-primary" />
-      </div>
-    )
+    return <PageSpinner />
   }
 
   if (!discountCodes) {
@@ -260,7 +240,7 @@ export default function AdminDiscountCodesPage(): React.ReactElement {
                     variant="ghost"
                     size="sm"
                     onClick={() => openEditDialog(code)}
-                    disabled={actionLoading === code.id}
+                    disabled={pending === code.id}
                     aria-label={t("adminDiscountCodes.editNamed", { code: code.code })}
                   >
                     <Pencil className="h-4 w-4" />
@@ -269,9 +249,9 @@ export default function AdminDiscountCodesPage(): React.ReactElement {
                     variant="ghost"
                     size="sm"
                     onClick={() => handleToggleActive(code)}
-                    disabled={actionLoading === code.id}
+                    disabled={pending === code.id}
                   >
-                    {actionLoading === code.id ? (
+                    {pending === code.id ? (
                       <Loader2 className="h-4 w-4 animate-spin" />
                     ) : code.isActive ? (
                       t("adminDiscountCodes.disable")
@@ -283,7 +263,7 @@ export default function AdminDiscountCodesPage(): React.ReactElement {
                     variant="ghost"
                     size="sm"
                     onClick={() => handleDelete(code.id)}
-                    disabled={actionLoading === code.id}
+                    disabled={pending === code.id}
                     aria-label={t("adminDiscountCodes.deleteNamed", { code: code.code })}
                   >
                     <Trash2 className="h-4 w-4 text-destructive" />
@@ -443,8 +423,8 @@ export default function AdminDiscountCodesPage(): React.ReactElement {
             <Button variant="outline" onClick={() => setIsDialogOpen(false)}>
               {t("adminDiscountCodes.cancel")}
             </Button>
-            <Button onClick={handleSubmit} disabled={actionLoading === -1}>
-              {actionLoading === -1 && (
+            <Button onClick={handleSubmit} disabled={pending === -1}>
+              {pending === -1 && (
                 <Loader2 className="h-4 w-4 mr-2 animate-spin" />
               )}
               {editingCode ? t("adminDiscountCodes.update") : t("adminDiscountCodes.create")}

@@ -44,6 +44,7 @@ import { tenantsApi, ApiError } from "@/lib/api";
 import { getErrorMessage, toastApiError } from "@/lib/api-error";
 import { formatDate } from "@/lib/format";
 import { useLoad } from "@/lib/use-load";
+import { useMutation } from "@/lib/use-mutation";
 import { LoadError } from "@/components/load-error";
 import { toast } from "sonner";
 import {
@@ -102,6 +103,13 @@ function formatQuota(limit: number | null, used: number): string {
   return `${used} / ${limit}`;
 }
 
+const quotaTiles = [
+  { quota: "members", labelKey: "team.membersLabel" },
+  { quota: "pendingInvitations", labelKey: "team.pendingInvitationsLabel" },
+  { quota: "authTokensPerTenant", labelKey: "team.authTokensTenantLabel" },
+  { quota: "authTokensPerUser", labelKey: "team.authTokensCurrentUserLabel" },
+] as const;
+
 function getMemberName(member: TenantWithMembersDTO["members"][number]): string {
   return member.user?.fullName || member.user?.email || "";
 }
@@ -145,7 +153,9 @@ function TenantManagement({ user, authLoading }: {
     "member",
   );
   const [isSending, setIsSending] = useState(false);
-  const [updatingMemberId, setUpdatingMemberId] = useState<number | null>(null);
+  const { mutate } = useMutation<number>(reload);
+  // Apart from the other changes, so that only a role change disables the role select
+  const { pending: updatingMemberId, mutate: mutateRole } = useMutation<number>(reload);
 
   useEffect(() => {
     if (authLoading) return;
@@ -193,25 +203,21 @@ function TenantManagement({ user, authLoading }: {
   ): Promise<void> => {
     if (!tenant) return;
 
-    try {
-      await tenantsApi.cancelInvitation(tenant.id, invitationId);
-      toast.success(t("team.invitationCancelled"));
-      void reload();
-    } catch (error) {
-      toastApiError(error, t("team.invitationCancelError"));
-    }
+    await mutate(invitationId, {
+      request: () => tenantsApi.cancelInvitation(tenant.id, invitationId),
+      success: t("team.invitationCancelled"),
+      error: t("team.invitationCancelError"),
+    });
   };
 
   const handleRemoveMember = async (userId: number): Promise<void> => {
     if (!tenant) return;
 
-    try {
-      await tenantsApi.removeMember(tenant.id, userId);
-      toast.success(t("team.memberRemoved"));
-      void reload();
-    } catch (error) {
-      toastApiError(error, t("team.memberRemoveError"));
-    }
+    await mutate(userId, {
+      request: () => tenantsApi.removeMember(tenant.id, userId),
+      success: t("team.memberRemoved"),
+      error: t("team.memberRemoveError"),
+    });
   };
 
   const handleUpdateMemberRole = async (
@@ -220,16 +226,11 @@ function TenantManagement({ user, authLoading }: {
   ): Promise<void> => {
     if (!tenant) return;
 
-    setUpdatingMemberId(userId);
-    try {
-      await tenantsApi.updateMemberRole(tenant.id, userId, { role });
-      toast.success(t("team.memberRoleUpdated"));
-      void reload();
-    } catch (error) {
-      toastApiError(error, t("team.memberRoleUpdateError"));
-    } finally {
-      setUpdatingMemberId(null);
-    }
+    await mutateRole(userId, {
+      request: () => tenantsApi.updateMemberRole(tenant.id, userId, { role }),
+      success: t("team.memberRoleUpdated"),
+      error: t("team.memberRoleUpdateError"),
+    });
   };
 
   if (authLoading || isLoading) {
@@ -264,6 +265,7 @@ function TenantManagement({ user, authLoading }: {
   const pendingInvitations = data.invitations.filter(
     (inv) => inv.status === "pending" && !inv.isExpired,
   );
+  const { quotas } = tenant;
   const userRole = tenant.members.find((member) => member.userId === user.id)?.role;
   const userIsOwner = userRole === "owner";
   const userIsAdmin = userIsOwner || userRole === "admin";
@@ -289,7 +291,7 @@ function TenantManagement({ user, authLoading }: {
         </div>
       </div>
 
-      {tenant.quotas && (
+      {quotas && (
         <Card className="mb-6">
           <CardHeader>
             <CardTitle>{t("team.quotasTitle")}</CardTitle>
@@ -298,45 +300,14 @@ function TenantManagement({ user, authLoading }: {
             </CardDescription>
           </CardHeader>
           <CardContent className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            <div className="flex items-center justify-between rounded-md border p-3">
-              <span className="text-sm text-muted-foreground">{t("team.membersLabel")}</span>
-              <span className="font-medium">
-                {formatQuota(tenant.quotas.members.limit, tenant.quotas.members.used)}
-              </span>
-            </div>
-            <div className="flex items-center justify-between rounded-md border p-3">
-              <span className="text-sm text-muted-foreground">
-                {t("team.pendingInvitationsLabel")}
-              </span>
-              <span className="font-medium">
-                {formatQuota(
-                  tenant.quotas.pendingInvitations.limit,
-                  tenant.quotas.pendingInvitations.used,
-                )}
-              </span>
-            </div>
-            <div className="flex items-center justify-between rounded-md border p-3">
-              <span className="text-sm text-muted-foreground">
-                {t("team.authTokensTenantLabel")}
-              </span>
-              <span className="font-medium">
-                {formatQuota(
-                  tenant.quotas.authTokensPerTenant.limit,
-                  tenant.quotas.authTokensPerTenant.used,
-                )}
-              </span>
-            </div>
-            <div className="flex items-center justify-between rounded-md border p-3">
-              <span className="text-sm text-muted-foreground">
-                {t("team.authTokensCurrentUserLabel")}
-              </span>
-              <span className="font-medium">
-                {formatQuota(
-                  tenant.quotas.authTokensPerUser.limit,
-                  tenant.quotas.authTokensPerUser.used,
-                )}
-              </span>
-            </div>
+            {quotaTiles.map(({ quota, labelKey }) => (
+              <div key={quota} className="flex items-center justify-between rounded-md border p-3">
+                <span className="text-sm text-muted-foreground">{t(labelKey)}</span>
+                <span className="font-medium">
+                  {formatQuota(quotas[quota].limit, quotas[quota].used)}
+                </span>
+              </div>
+            ))}
           </CardContent>
         </Card>
       )}

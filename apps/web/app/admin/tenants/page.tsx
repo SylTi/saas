@@ -2,11 +2,12 @@
 
 import { useState } from "react"
 import { useRouter } from "next/navigation"
-import { adminTenantsApi, adminBillingApi, ApiError } from "@/lib/api"
+import { adminTenantsApi, adminBillingApi } from "@/lib/api"
 import { getErrorMessage, toastApiError } from "@/lib/api-error"
 import { formatDateTime, formatMoney } from "@/lib/format"
 import { useLeaveAdminWhenRefused } from "@/lib/use-leave-admin"
 import { useLoad } from "@/lib/use-load"
+import { EmptyTableRow } from "@/components/empty-table-row"
 import { LoadError } from "@/components/load-error"
 import { ConfirmDialog } from "@/components/confirm-dialog"
 import { PaginationControls } from "@/components/pagination-controls"
@@ -54,6 +55,33 @@ import type {
   SubscriptionTierDTO,
 } from "@saas/shared"
 import { Loader2, SlidersHorizontal } from "lucide-react"
+
+const quotaFields = [
+  {
+    field: "maxMembers",
+    limit: "members",
+    inputId: "quota-max-members",
+    labelKey: "adminTenants.maxMembers",
+  },
+  {
+    field: "maxPendingInvitations",
+    limit: "pendingInvitations",
+    inputId: "quota-max-invitations",
+    labelKey: "adminTenants.maxPendingInvitations",
+  },
+  {
+    field: "maxAuthTokensPerTenant",
+    limit: "authTokensPerTenant",
+    inputId: "quota-max-tenant-tokens",
+    labelKey: "adminTenants.maxTokensPerTenant",
+  },
+  {
+    field: "maxAuthTokensPerUser",
+    limit: "authTokensPerUser",
+    inputId: "quota-max-user-tokens",
+    labelKey: "adminTenants.maxTokensPerUser",
+  },
+] as const
 
 interface TenantsPageData {
   tenants: PaginatedResponse<AdminTenantDTO>
@@ -158,13 +186,7 @@ export default function AdminTenantsPage(): React.ReactElement {
       void reload()
       toast.success(t("adminTenants.quotasUpdateSuccess"))
     } catch (error) {
-      if (error instanceof ApiError) {
-        toast.error(error.message)
-      } else if (error instanceof Error) {
-        toast.error(error.message)
-      } else {
-        toast.error(t("adminTenants.quotasUpdateError"))
-      }
+      toast.error(error instanceof Error ? error.message : t("adminTenants.quotasUpdateError"))
     } finally {
       setQuotaSaving(false)
     }
@@ -261,14 +283,7 @@ export default function AdminTenantsPage(): React.ReactElement {
             </TableHeader>
             <TableBody>
               {tenants.length === 0 ? (
-                <TableRow>
-                  <TableCell
-                    colSpan={12}
-                    className="text-center text-muted-foreground py-8"
-                  >
-                    {t("adminTenants.noTenants")}
-                  </TableCell>
-                </TableRow>
+                <EmptyTableRow colSpan={12}>{t("adminTenants.noTenants")}</EmptyTableRow>
               ) : (
                 tenants.map((tenant) => (
                   <TableRow key={tenant.id}>
@@ -430,91 +445,24 @@ export default function AdminTenantsPage(): React.ReactElement {
             </div>
           ) : (
             <div className="grid gap-4">
-              <div className="grid gap-2">
-                <Label htmlFor="quota-max-members">{t("adminTenants.maxMembers")}</Label>
-                <Input
-                  id="quota-max-members"
-                  inputMode="numeric"
-                  placeholder={t("adminTenants.tierDefaultPlaceholder")}
-                  value={quotaForm.maxMembers}
-                  onChange={(event) =>
-                    setQuotaForm((prev) => ({
-                      ...prev,
-                      maxMembers: event.target.value,
-                    }))
-                  }
-                />
-                <p className="text-xs text-muted-foreground">
-                  {t("adminTenants.effective")}{" "}
-                  {formatLimit(selectedTenantQuotas?.effectiveLimits.members)}
-                </p>
-              </div>
-
-              <div className="grid gap-2">
-                <Label htmlFor="quota-max-invitations">{t("adminTenants.maxPendingInvitations")}</Label>
-                <Input
-                  id="quota-max-invitations"
-                  inputMode="numeric"
-                  placeholder={t("adminTenants.tierDefaultPlaceholder")}
-                  value={quotaForm.maxPendingInvitations}
-                  onChange={(event) =>
-                    setQuotaForm((prev) => ({
-                      ...prev,
-                      maxPendingInvitations: event.target.value,
-                    }))
-                  }
-                />
-                <p className="text-xs text-muted-foreground">
-                  {t("adminTenants.effective")}{" "}
-                  {formatLimit(
-                    selectedTenantQuotas?.effectiveLimits.pendingInvitations,
-                  )}
-                </p>
-              </div>
-
-              <div className="grid gap-2">
-                <Label htmlFor="quota-max-tenant-tokens">{t("adminTenants.maxTokensPerTenant")}</Label>
-                <Input
-                  id="quota-max-tenant-tokens"
-                  inputMode="numeric"
-                  placeholder={t("adminTenants.tierDefaultPlaceholder")}
-                  value={quotaForm.maxAuthTokensPerTenant}
-                  onChange={(event) =>
-                    setQuotaForm((prev) => ({
-                      ...prev,
-                      maxAuthTokensPerTenant: event.target.value,
-                    }))
-                  }
-                />
-                <p className="text-xs text-muted-foreground">
-                  {t("adminTenants.effective")}{" "}
-                  {formatLimit(
-                    selectedTenantQuotas?.effectiveLimits.authTokensPerTenant,
-                  )}
-                </p>
-              </div>
-
-              <div className="grid gap-2">
-                <Label htmlFor="quota-max-user-tokens">{t("adminTenants.maxTokensPerUser")}</Label>
-                <Input
-                  id="quota-max-user-tokens"
-                  inputMode="numeric"
-                  placeholder={t("adminTenants.tierDefaultPlaceholder")}
-                  value={quotaForm.maxAuthTokensPerUser}
-                  onChange={(event) =>
-                    setQuotaForm((prev) => ({
-                      ...prev,
-                      maxAuthTokensPerUser: event.target.value,
-                    }))
-                  }
-                />
-                <p className="text-xs text-muted-foreground">
-                  {t("adminTenants.effective")}{" "}
-                  {formatLimit(
-                    selectedTenantQuotas?.effectiveLimits.authTokensPerUser,
-                  )}
-                </p>
-              </div>
+              {quotaFields.map(({ field, limit, inputId, labelKey }) => (
+                <div key={field} className="grid gap-2">
+                  <Label htmlFor={inputId}>{t(labelKey)}</Label>
+                  <Input
+                    id={inputId}
+                    inputMode="numeric"
+                    placeholder={t("adminTenants.tierDefaultPlaceholder")}
+                    value={quotaForm[field]}
+                    onChange={(event) =>
+                      setQuotaForm((prev) => ({ ...prev, [field]: event.target.value }))
+                    }
+                  />
+                  <p className="text-xs text-muted-foreground">
+                    {t("adminTenants.effective")}{" "}
+                    {formatLimit(selectedTenantQuotas?.effectiveLimits[limit])}
+                  </p>
+                </div>
+              ))}
             </div>
           )}
 
