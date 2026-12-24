@@ -400,4 +400,36 @@ test.group('OAuthController callback', (group) => {
     assert.isFalse(complete.called)
     assert.equal(redirectedTo(ctx).searchParams.get('error'), 'session_expired')
   })
+
+  test('the link callback refuses a state that link() did not start', async ({ assert }) => {
+    const create = sandbox.stub(OAuthAccount, 'create')
+    const user = createUser(false)
+    // A sign-in flow has a valid state too
+    const ctx = createCallbackContext({ session: { oauth_callbacks: { 'test-state': '/apps' } } })
+
+    await controller.linkCallback({ ...ctx, auth: { user } } as never)
+
+    assert.isFalse(create.called)
+    const url = redirectedTo(ctx)
+    assert.equal(url.pathname, '/auth/callback')
+    assert.equal(url.searchParams.get('error'), 'Failed to link account')
+  })
+
+  test('the link callback accepts a state only once', async ({ assert }) => {
+    sandbox.stub(OAuthAccount, 'query').returns({
+      where: () => ({ where: () => ({ first: async () => null }) }),
+    } as never)
+    const create = sandbox.stub(OAuthAccount, 'create').resolves(new OAuthAccount())
+    sandbox.stub(auditEventEmitter, 'emit')
+    const user = createUser(false)
+    const ctx = createCallbackContext({ session: { oauth_links: { 'test-state': 7 } } })
+
+    await controller.linkCallback({ ...ctx, auth: { user } } as never)
+    await controller.linkCallback({ ...ctx, auth: { user } } as never)
+
+    assert.isTrue(create.calledOnce)
+    const [first, second] = ctx.response.redirect.args.map(([url]) => new URL(url as string))
+    assert.equal(first.pathname, '/profile/settings')
+    assert.equal(second.searchParams.get('error'), 'Failed to link account')
+  })
 })

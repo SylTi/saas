@@ -392,12 +392,18 @@ export default class OAuthController {
    * GET /api/v1/auth/oauth/:provider/link/callback
    */
   async linkCallback(ctx: HttpContext): Promise<void> {
-    const { ally, params, auth, response } = ctx
+    const { ally, params, auth, request, response, session } = ctx
     const provider = params.provider
     const user = auth.user!
 
     if (!this.isValidProvider(provider)) {
       return this.redirectWithError(response, 'Invalid OAuth provider')
+    }
+
+    const state = request.input('state') as string | null
+    // Only the user who started this flow with link() can finish it, and only once
+    if (this.consumeLinkFlow(state, session) !== user.id) {
+      return this.redirectWithError(response, 'Failed to link account')
     }
 
     return this.linkProviderAccount(ctx, provider, ally.use(provider), user)

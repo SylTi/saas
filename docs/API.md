@@ -432,7 +432,7 @@ GET /api/v1/auth/oauth/:provider/link/callback
 
 **Authentication:** Required
 
-**Response:** a redirect to `/profile/settings?success=true&provider=...` on the frontend, or to `/auth/callback?error=<message>`.
+**Response:** a redirect to `/profile/settings?success=true&provider=...` on the frontend, or to `/auth/callback?error=<message>`. Nothing is linked unless the signed-in user is the one who [started the link](#link-an-oauth-account) in this browser; each start can be completed once.
 
 ### Unlink an OAuth Account
 
