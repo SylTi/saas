@@ -70,8 +70,7 @@ saas-monorepo/
 │   │   │   │   ├── container_bindings_middleware.ts
 │   │   │   │   ├── force_json_response_middleware.ts
 │   │   │   │   ├── guest_middleware.ts
-│   │   │   │   ├── initialize_bouncer_middleware.ts
-│   │   │   │   └── silent_auth_middleware.ts
+│   │   │   │   └── initialize_bouncer_middleware.ts
 │   │   │   ├── models
 │   │   │   │   ├── email_verification_token.ts
 │   │   │   │   ├── login_history.ts
@@ -215,12 +214,6 @@ saas-monorepo/
 │       ├── next.config.ts
 │       ├── package.json
 │       ├── postcss.config.mjs
-│       ├── public
-│       │   ├── file.svg
-│       │   ├── globe.svg
-│       │   ├── next.svg
-│       │   ├── vercel.svg
-│       │   └── window.svg
 │       ├── tests
 │       │   ├── README.md
 │       │   ├── components
