@@ -67,14 +67,17 @@ export function currentTenantTransaction(tenantId: number): TransactionClientCon
 /**
  * Run a callback on an open transaction that is already bound to the tenant, so that the core
  * services and hooks it calls use this connection.
+ *
+ * @param outer - The transaction `trx` is nested in, for when the running code does not know it
  */
 export function runOnTenantTransaction<T>(
   trx: TransactionClientContract,
   tenantId: number,
-  callback: () => T
+  callback: () => T,
+  outer: TransactionClientContract = trx
 ): T {
   const scope = rlsScope.getStore()
-  const root = ifOpen(scope?.root) ?? trx
+  const root = outermostTransaction() ?? outer
   return rlsScope.run({ trx, root, detached: scope?.detached ?? false, tenantId }, callback)
 }
 
@@ -92,12 +95,50 @@ export function followNestedTransactions(trx: TransactionClientContract, tenantI
     if (typeof callback !== 'function') {
       return open(callback, options)
     }
-    return open((nested: TransactionClientContract) => {
-      followNestedTransactions(nested, tenantId)
-      return runOnTenantTransaction(nested, tenantId, () => callback(nested))
-    }, options)
+    return open(
+      (nested: TransactionClientContract) =>
+        runInNestedTransaction(nested, trx, tenantId, async () => callback(nested)),
+      options
+    )
   }
   trx.transaction = follow as TransactionClientContract['transaction']
+}
+
+/**
+ * Run a callback on a transaction nested in `outer`, and wait for the dispatches it did not
+ * await: they would otherwise lose their savepoint when this one is released.
+ */
+async function runInNestedTransaction<T>(
+  nested: TransactionClientContract,
+  outer: TransactionClientContract,
+  tenantId: number,
+  callback: () => Promise<T>
+): Promise<T> {
+  followNestedTransactions(nested, tenantId)
+  const result = await runOnTenantTransaction(nested, tenantId, callback, outer)
+  await settleDispatches(nested)
+  return result
+}
+
+/** Hook dispatches of plugins in progress on a transaction */
+const pendingDispatches = new WeakMap<object, Set<Promise<unknown>>>()
+
+export function trackDispatch(trx: TransactionClientContract, running: Promise<unknown>): void {
+  const pending = pendingDispatches.get(trx) ?? new Set()
+  pendingDispatches.set(trx, pending.add(running))
+}
+
+/**
+ * Wait for the dispatches a plugin did not await. Call it before the transaction commits: it
+ * would otherwise commit half of the work of a listener.
+ */
+export async function settleDispatches(trx: object | undefined): Promise<void> {
+  const pending = trx && pendingDispatches.get(trx)
+  while (pending && pending.size > 0) {
+    const running = [...pending]
+    pending.clear()
+    await Promise.allSettled(running)
+  }
 }
 
 /**
@@ -109,10 +150,9 @@ export async function runInTenantSavepoint<T>(
   tenantId: number,
   callback: (trx: TransactionClientContract) => Promise<T>
 ): Promise<T> {
-  return runInSavepoint(parent, (trx) => {
-    followNestedTransactions(trx, tenantId)
-    return runOnTenantTransaction(trx, tenantId, () => callback(trx))
-  })
+  return runInSavepoint(parent, (trx) =>
+    runInNestedTransaction(trx, parent, tenantId, () => callback(trx))
+  )
 }
 
 /**

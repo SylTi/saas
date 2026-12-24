@@ -402,6 +402,26 @@ test.group('Database client of plugin listeners', (group) => {
       assert.deepEqual(await written(), [...LISTENERS])
     })
 
+  test('a nested transaction of a {$self} waits for a dispatch it did not await')
+    .with([...ENTRY_POINTS])
+    .run(async ({ assert }, entryPoint) => {
+      listeners[LISTENERS[0]] = async (tenantDb) => {
+        await write(tenantDb, 'first')
+        await new Promise((resolve) => setTimeout(resolve, 50))
+        await write(tenantDb, 'second')
+      }
+      call = async (tenantDb, hooks) => {
+        await tenantDb.transaction(async () => {
+          void hooks.dispatchAction(ESCALATED, {})
+        })
+        await write(tenantDb, 'after')
+      }
+
+      await enter[entryPoint]()
+
+      assert.deepEqual(await written(), ['first', 'second', 'after'])
+    })
+
   test('a dispatch inside a nested transaction belongs to it', async ({ assert }) => {
     listeners[LISTENERS[0]] = (tenantDb) =>
       tenantDb.transaction((nested) => write(nested, 'listener'))

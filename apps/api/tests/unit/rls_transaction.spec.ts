@@ -5,9 +5,11 @@ import db from '@adonisjs/lucid/services/db'
 import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
 import {
   currentRlsTransaction,
+  followNestedTransactions,
   runAfterTransaction,
   runDetachedFromRequest,
   runInRlsTransaction,
+  runInTenantSavepoint,
 } from '#utils/rls_transaction'
 
 interface FakeTransaction {
@@ -184,5 +186,35 @@ test.group('RLS transaction', (group) => {
       pooled.after.getCalls().map((call) => call.args[0]),
       ['commit', 'rollback']
     )
+  })
+
+  test('work after a nested transaction of a plugin route waits for the request', async ({
+    assert,
+  }) => {
+    const nested = createTransaction()
+    const requestTrx = createTransaction(nested)
+    stubRequest({ tenantDb: requestTrx })
+    followNestedTransactions(asClient(requestTrx), 7)
+
+    await asClient(requestTrx).transaction(async () => {
+      runAfterTransaction(() => {})
+    })
+
+    assert.isTrue(nested.after.notCalled)
+    assert.isTrue(requestTrx.after.calledOnce)
+  })
+
+  test('work after a savepoint of detached work waits for its transaction', async ({ assert }) => {
+    const savepoint = createTransaction()
+    const own = createTransaction(savepoint)
+
+    await runDetachedFromRequest(() =>
+      runInTenantSavepoint(asClient(own), 7, async () => {
+        runAfterTransaction(() => {})
+      })
+    )
+
+    assert.isTrue(savepoint.after.notCalled)
+    assert.isTrue(own.after.calledOnce)
   })
 })

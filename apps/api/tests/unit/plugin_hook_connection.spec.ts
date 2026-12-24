@@ -4,11 +4,8 @@ import { HttpContext } from '@adonisjs/core/http'
 import db from '@adonisjs/lucid/services/db'
 import type { HookListenerContext } from '@saas/plugins-core'
 import { pluginCapabilityService } from '#services/plugins/plugin_capability_service'
-import {
-  connectListeners,
-  dispatchForTenant,
-  settleDispatches,
-} from '#services/plugins/plugin_hook_connection'
+import { connectListeners, dispatchForTenant } from '#services/plugins/plugin_hook_connection'
+import { settleDispatches } from '#utils/rls_transaction'
 
 const TENANT_ID = 7
 

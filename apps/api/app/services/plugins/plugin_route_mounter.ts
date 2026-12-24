@@ -29,7 +29,6 @@ import {
 } from './routes_registrar.js'
 import { pluginCapabilityService } from './plugin_capability_service.js'
 import { assertHookAllowed } from './plugin_hook_capabilities.js'
-import { settleDispatches } from './plugin_hook_connection.js'
 import { isServerTier } from './plugin_module_registration.js'
 import { createCoreFacadeFactory } from './core_facade_factory.js'
 import { createPluginFeaturePolicyService } from './plugin_feature_policy_service.js'
@@ -39,6 +38,7 @@ import { createPluginStateService } from './plugin_state_service.js'
 import { pluginJobRegistry, type PluginJobHandler } from './plugin_job_registry.js'
 import { authzService } from '#services/authz/authz_service'
 import { auditEventEmitter } from '#services/audit_event_emitter'
+import { settleDispatches } from '#utils/rls_transaction'
 import { TENANT_ROLES } from '#constants/roles'
 import {
   authTokenService,

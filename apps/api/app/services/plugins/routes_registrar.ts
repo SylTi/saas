@@ -13,9 +13,8 @@ import type router from '@adonisjs/core/services/router'
 import type { MiddlewareFn } from '@adonisjs/core/types/http'
 import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
 import type { PluginManifest } from '@saas/plugins-core'
-import { followNestedTransactions } from '#utils/rls_transaction'
+import { followNestedTransactions, settleDispatches } from '#utils/rls_transaction'
 import { pluginCapabilityService } from './plugin_capability_service.js'
-import { settleDispatches } from './plugin_hook_connection.js'
 
 // Middleware collection type
 type MiddlewareCollection = Awaited<typeof import('#start/kernel')>['middleware']

@@ -17,6 +17,7 @@ import {
   runDetachedFromRequest,
   runInTenantSavepoint,
   runOnTenantTransaction,
+  trackDispatch,
 } from '#utils/rls_transaction'
 import type { TenantContext } from './facades/context.js'
 import { pluginCapabilityService } from './plugin_capability_service.js'
@@ -28,9 +29,6 @@ import { detachActionHandler, isDetachedAction } from './plugin_hook_capabilitie
  */
 const MAX_OWN_TRANSACTIONS = 3
 const limitOwnTransactions = createConcurrencyLimit(MAX_OWN_TRANSACTIONS)
-
-/** Dispatches in progress on the transaction of a plugin route or job */
-const pendingDispatches = new WeakMap<object, Set<Promise<unknown>>>()
 
 type Listener = Parameters<HookListenerRunner>[0]
 
@@ -96,20 +94,6 @@ export async function dispatchForTenant<T>(
   }
 
   const running = runOnTenantTransaction(caller, tenantId, dispatch)
-  const pending = pendingDispatches.get(caller) ?? new Set()
-  pendingDispatches.set(caller, pending.add(running))
+  trackDispatch(caller, running)
   return running
-}
-
-/**
- * Wait for the dispatches a plugin did not await. Call it before the transaction commits: it
- * would otherwise commit half of the work of a listener.
- */
-export async function settleDispatches(tenantDb: object | undefined): Promise<void> {
-  const pending = tenantDb && pendingDispatches.get(tenantDb)
-  while (pending && pending.size > 0) {
-    const running = [...pending]
-    pending.clear()
-    await Promise.allSettled(running)
-  }
 }
