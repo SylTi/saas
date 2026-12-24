@@ -45,17 +45,25 @@ export function mfaChallengeKey(ctx: HttpContext): string {
 }
 
 /**
- * Rate limit key for the account a login request targets.
+ * Rate limit key for the account an email belongs to.
  *
  * Uses the canonical email, so every spelling that reaches the same account shares
- * one key. The email is hashed: keys end up in the limiter store. A body the login
- * route rejects never reaches a password check and is counted per address.
+ * one key. The email is hashed: keys end up in the limiter store.
+ */
+export async function emailAccountKey(email: string): Promise<string> {
+  return createHash('sha256')
+    .update(await canonicalizeEmail(email))
+    .digest('hex')
+}
+
+/**
+ * Rate limit key for the account a login request targets. A body the login route
+ * rejects never reaches a password check and is counted per address.
  */
 export async function loginAccountKey(body: unknown, ip: string | undefined): Promise<string> {
   const [error, credentials] = await loginValidator.tryValidate(body)
   if (error) {
     return `invalid_${clientIpKey(ip)}`
   }
-  const account = await canonicalizeEmail(credentials.email)
-  return createHash('sha256').update(account).digest('hex')
+  return emailAccountKey(credentials.email)
 }

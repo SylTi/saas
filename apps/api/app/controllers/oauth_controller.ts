@@ -6,6 +6,7 @@ import env from '#start/env'
 import User from '#models/user'
 import OAuthAccount from '#models/oauth_account'
 import AuthService from '#services/auth_service'
+import { hasRecentSignIn } from '#services/session_user_provider'
 import SignInService from '#services/sign_in_service'
 import { createPersonalTenant } from '#services/personal_tenant'
 import { signInPolicy, SignInPolicyUnavailableError } from '#services/sign_in_policy'
@@ -381,6 +382,11 @@ export default class OAuthController {
       return
     }
 
+    // A linked provider outlives a password change, so a stolen session must not add one
+    if (!hasRecentSignIn(ctx)) {
+      return this.redirectWithError(response, 'recent_sign_in_required')
+    }
+
     const state = await this.redirectToProvider(ctx, provider)
     if (state) {
       this.storeLinkFlow(state, user.id, session)
@@ -714,7 +720,8 @@ export default class OAuthController {
   }
 
   /**
-   * Report a failed link to a signed-in user
+   * Report a failed link to a signed-in user. The page only recognises the code
+   * 'recent_sign_in_required', and shows one generic message for anything else.
    */
   private redirectWithError(response: HttpContext['response'], message: string): void {
     this.redirectToFrontend(response, '/auth/callback', { error: message })

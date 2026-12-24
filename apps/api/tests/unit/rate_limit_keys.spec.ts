@@ -2,6 +2,7 @@ import { test } from '@japa/runner'
 import type { HttpContext } from '@adonisjs/core/http'
 import {
   clientIpKey,
+  emailAccountKey,
   forgotPasswordKey,
   loginAccountKey,
   mfaChallengeKey,
@@ -98,6 +99,13 @@ test.group('loginAccountKey', () => {
 
     assert.equal(await loginAccountKey(login('VICTIM@Gmail.com'), '203.0.113.7'), key)
     assert.equal(await loginAccountKey(login('v.ictim+1@gmail.com'), '203.0.113.7'), key)
+  })
+
+  test('is the key of the email itself', async ({ assert }) => {
+    assert.equal(
+      await loginAccountKey(login('victim@example.com'), '203.0.113.7'),
+      await emailAccountKey('victim@example.com')
+    )
   })
 
   test('accepts an address without a canonical form', async ({ assert }) => {

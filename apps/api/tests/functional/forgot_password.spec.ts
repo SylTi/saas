@@ -1,6 +1,7 @@
 import { test } from '@japa/runner'
 import request from 'supertest'
 import sinon from 'sinon'
+import env from '#start/env'
 import PasswordResetToken from '#models/password_reset_token'
 import MailService from '#services/mail_service'
 import { truncateAllTables } from '../bootstrap.js'
@@ -77,6 +78,45 @@ test.group('Password reset request', (group) => {
     assert.equal(mail.callCount, 1)
     assert.lengthOf(await PasswordResetToken.all(), 1)
   })
+
+  /** Only the limit per account reads the environment on each request */
+  function enforceAccountLimit(): void {
+    const get = env.get.bind(env)
+    const stub: sinon.SinonStub = sinon.stub(env, 'get')
+    stub.callsFake((key: never) => (key === 'NODE_ENV' ? 'production' : get(key)))
+  }
+
+  test('an account gets five mails per hour and the last link keeps working', async ({
+    assert,
+  }) => {
+    const user = await createUser()
+    const other = await createUser()
+    enforceAccountLimit()
+
+    const answers = []
+    for (let count = 0; count < 7; count++) {
+      const startedAt = performance.now()
+      // Every spelling of the address counts for the same account
+      const email = count % 2 ? user.email.toUpperCase() : user.email
+      const { status, body, headers } = await requestReset({ email })
+      assert.isAtLeast(performance.now() - startedAt, 590)
+      answers.push({ status, body, headers: Object.keys(headers).sort() })
+    }
+
+    assert.equal(mail.callCount, 5)
+    assert.equal(answers[0].status, 200)
+    for (const answer of answers) {
+      assert.deepEqual(answer, answers[0])
+    }
+    const token = mail.lastCall.args[1] as string
+    await request(BASE_URL)
+      .post('/api/v1/auth/reset-password')
+      .send({ token, password: 'newpassword123', passwordConfirmation: 'newpassword123' })
+      .expect(200)
+
+    await requestReset({ email: other.email }).expect(200)
+    assert.equal(mail.callCount, 6)
+  }).timeout(20_000)
 
   test('a mail that cannot be sent does not change the answer', async ({ assert }) => {
     const user = await createUser()

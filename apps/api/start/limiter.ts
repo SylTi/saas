@@ -17,6 +17,7 @@ import env from '#start/env'
 import { isPlaceholderEmail } from '#utils/email'
 import {
   clientIpKey,
+  emailAccountKey,
   forgotPasswordKey,
   loginAccountKey,
   mfaChallengeKey,
@@ -80,6 +81,29 @@ export const forgotPasswordThrottle = defineThrottle(
   '1 hour',
   forgotPasswordKey
 )
+
+/**
+ * Count a password reset mail for the account of an email: 5 per hour, from any IP.
+ * Runs after forgotPasswordThrottle, so that one address can only use 3 of the 5.
+ *
+ * Not a throttle: a 429 would tell that others asked for this email, so the caller answers
+ * as usual and sends nothing. The hour is also the lifetime of a link: whoever uses up the
+ * allowance leaves a working link in the mailbox of the owner.
+ *
+ * @returns false when no mail may be sent
+ */
+export async function countPasswordResetMail(email: string): Promise<boolean> {
+  // Read on each call, so that a functional test can enforce this limit
+  if (env.get('NODE_ENV') === 'test') {
+    return true
+  }
+  const allowance = limiter.use({ requests: 5, duration: '1 hour' })
+  const isAllowed = await allowance.attempt(
+    `passwordResetMail_${await emailAccountKey(email)}`,
+    () => true
+  )
+  return isAllowed ?? false
+}
 
 /**
  * A password change by an account without a password sends a reset mail instead, so it

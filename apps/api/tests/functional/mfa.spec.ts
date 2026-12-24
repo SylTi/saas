@@ -5,6 +5,7 @@ import { authenticator } from 'otplib'
 import User from '#models/user'
 import { AUDIT_EVENT_TYPES } from '#constants/audit_events'
 import { AuditContext } from '#services/audit_context'
+import { RECENT_SIGN_IN_SECONDS } from '#services/session_user_provider'
 import MfaService from '#services/mfa_service'
 import { truncateAllTables } from '../bootstrap.js'
 import {
@@ -39,7 +40,7 @@ async function signIn(user: User, mfaCode: string): Promise<string[]> {
 }
 
 function post(
-  action: 'disable' | 'regenerate-backup-codes',
+  action: 'setup' | 'enable' | 'disable' | 'regenerate-backup-codes',
   cookies: string[],
   body: Record<string, unknown>
 ): request.Test {
@@ -64,10 +65,12 @@ async function storedMfa(user: User): Promise<Record<string, unknown>> {
 }
 
 test.group('Two-factor management', (group) => {
+  let clock: sinon.SinonFakeTimers
+
   group.each.setup(async () => {
     await truncateAllTables()
     // An authenticator code must not expire between its creation and its check
-    sinon.useFakeTimers({ now: Date.now(), toFake: ['Date'] })
+    clock = sinon.useFakeTimers({ now: Date.now(), toFake: ['Date'] })
   })
   group.each.teardown(() => sinon.restore())
 
@@ -95,6 +98,39 @@ test.group('Two-factor management', (group) => {
     await assertSession(response.headers['set-cookie'] as unknown as string[], 200)
     const signedIn = await login(user).expect(200)
     assert.equal(signedIn.body.data.id, user.id)
+  })
+
+  async function signInWithoutPassword(): Promise<{ user: User; cookies: string[] }> {
+    const user = await createUser()
+    const cookies = await loginAndGetCookie(user.email)
+    // Not through the model, which would end the session
+    await adminDb().from('users').where('id', user.id).update({ password: null })
+    return { user, cookies }
+  }
+
+  test('an account without a password cannot enable it with an old session', async ({ assert }) => {
+    const { user, cookies } = await signInWithoutPassword()
+    clock.tick(RECENT_SIGN_IN_SECONDS * 1000)
+
+    const setup = await post('setup', cookies, {}).expect(403)
+    const enable = await post('enable', cookies, { code: '123456' }).expect(400)
+
+    assert.equal(setup.body.error, 'RecentSignInRequired')
+    assert.equal(enable.body.error, 'MfaSetupExpired')
+    const stored = await storedMfa(user)
+    assert.isFalse(stored.mfa_enabled)
+    await assertSession(cookies, 200)
+  })
+
+  test('an account without a password enables it after a recent sign-in', async ({ assert }) => {
+    const { user, cookies } = await signInWithoutPassword()
+
+    const setup = await post('setup', cookies, {}).expect(200)
+    const code = authenticator.generate(setup.body.data.secret)
+    await post('enable', setup.headers['set-cookie'] as unknown as string[], { code }).expect(200)
+
+    const stored = await storedMfa(user)
+    assert.isTrue(stored.mfa_enabled)
   })
 
   test('disabling accepts an unused backup code', async ({ assert }) => {

@@ -6,7 +6,9 @@ import User from '#models/user'
 import OAuthAccount from '#models/oauth_account'
 import { auditEventEmitter } from '#services/audit_event_emitter'
 import { signInPolicy, SignInPolicyUnavailableError } from '#services/sign_in_policy'
+import { RECENT_SIGN_IN_SECONDS } from '#services/session_user_provider'
 import { systemOps } from '#services/system_operation_service'
+import { sessionIdentifier } from './helpers/session.js'
 
 function createRedirectContext(options?: { provider?: string; callbackUrl?: string }) {
   const providerUrl = 'https://accounts.google.com/o/oauth2/auth?state=test-state'
@@ -99,6 +101,16 @@ function createCallbackContext(options?: {
   }
 }
 
+/** A link request of user 7, signed in the given number of seconds ago */
+function createLinkContext(sessionAge: number) {
+  const ctx = createRedirectContext()
+  ctx.session.get.withArgs('auth_web').returns(sessionIdentifier(sessionAge))
+  return {
+    ...ctx,
+    auth: { user: createUser(false), use: () => ({ sessionKeyName: 'auth_web' }) },
+  }
+}
+
 function createUser(mfaEnabled: boolean): User {
   const user = new User()
   user.id = 7
@@ -135,8 +147,17 @@ test.group('OAuthController', () => {
     assert.isFalse(ctx.session.put.called)
   })
 
-  for (const callbackUrl of ['/\t/evil.com', '/\n/evil.com', '/\r/evil.com', '/\u007f/evil.com']) {
-    test(`does not store callbackUrl with a control character: ${JSON.stringify(callbackUrl)}`, async ({
+  for (const callbackUrl of [
+    '/\t/evil.com',
+    '/\n/evil.com',
+    '/\r/evil.com',
+    '/\u007f/evil.com',
+    '//evil.com',
+    '/\\evil.com',
+    'https://evil.com',
+    'evil',
+  ]) {
+    test(`does not store callbackUrl that can leave the application: ${JSON.stringify(callbackUrl)}`, async ({
       assert,
     }) => {
       const controller = new OAuthController()
@@ -343,11 +364,26 @@ test.group('OAuthController callback', (group) => {
     sandbox.stub(OAuthAccount, 'query').returns({
       where: () => ({ where: () => ({ first: async () => null }) }),
     } as never)
-    const ctx = { ...createRedirectContext(), auth: { user: createUser(false) } }
+    const ctx = createLinkContext(RECENT_SIGN_IN_SECONDS - 5)
 
     await controller.link(ctx as never)
 
     assert.isTrue(ctx.session.put.calledOnceWithExactly('oauth_links', { 'test-state': 7 }))
+  })
+
+  test('link refuses a session that is not recent', async ({ assert }) => {
+    sandbox.stub(OAuthAccount, 'query').returns({
+      where: () => ({ where: () => ({ first: async () => null }) }),
+    } as never)
+    const ctx = createLinkContext(RECENT_SIGN_IN_SECONDS)
+
+    await controller.link(ctx as never)
+
+    assert.isFalse(ctx.session.put.called)
+    assert.isTrue(ctx.response.redirect.calledOnce)
+    const url = new URL(ctx.response.redirect.firstCall.args[0] as string)
+    assert.equal(url.pathname, '/auth/callback')
+    assert.equal(url.searchParams.get('error'), 'recent_sign_in_required')
   })
 
   test('links the provider account to the current user instead of signing in', async ({

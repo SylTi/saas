@@ -13,6 +13,7 @@ import {
 import AuthService from '#services/auth_service'
 import MailService from '#services/mail_service'
 import MfaService from '#services/mfa_service'
+import { hasRecentSignIn } from '#services/session_user_provider'
 import SignInService from '#services/sign_in_service'
 import { signInPolicy } from '#services/sign_in_policy'
 import { clearUserInfoCookie } from '#services/cookie_signing_service'
@@ -23,6 +24,7 @@ import SubscriptionTier from '#models/subscription_tier'
 import type User from '#models/user'
 import type { LoginMethod } from '#models/login_history'
 import { AuditContext } from '#services/audit_context'
+import { countPasswordResetMail } from '#start/limiter'
 import { AUDIT_EVENT_TYPES } from '#constants/audit_events'
 import { serializeTier } from '#services/subscription_tier_serializer'
 import { systemOps } from '#services/system_operation_service'
@@ -510,7 +512,9 @@ export default class AuthController {
     const startedAt = Date.now()
     const { email } = await request.validateUsing(forgotPasswordValidator)
 
-    const user = await this.authService.findByEmail(email)
+    // Over the limit of the account, the request ends like one for an unknown email
+    const isMailAllowed = await countPasswordResetMail(email)
+    const user = isMailAllowed ? await this.authService.findByEmail(email) : null
 
     // Always return success to prevent email enumeration
     if (user) {
@@ -732,17 +736,25 @@ export default class AuthController {
   }
 
   /**
-   * Set the first password of an account that no email can reach. Its session is the only proof
-   * there is, together with the second factor when one is enabled.
+   * Set the first password of an account that no email can reach. The proof is the second
+   * factor when one is enabled, and a recent sign-in otherwise.
    *
-   * @returns false when the second factor is missing or wrong, after sending the refusal
+   * @returns false when the proof is missing or wrong, after sending the refusal
    */
   private async setFirstPassword(
-    { response }: HttpContext,
+    ctx: HttpContext,
     user: User,
     newPassword: string,
     mfaCode: string | undefined
   ): Promise<boolean> {
+    const { response } = ctx
+    if (!user.mfaEnabled && !hasRecentSignIn(ctx)) {
+      response.forbidden({
+        error: 'RecentSignInRequired',
+        message: 'Sign out, then sign in again to set a password',
+      })
+      return false
+    }
     if (user.mfaEnabled && !(mfaCode && (await this.mfaService.verifyUserMfa(user, mfaCode)))) {
       response.badRequest({
         error: 'InvalidCode',

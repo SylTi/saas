@@ -2,16 +2,20 @@ import { test } from '@japa/runner'
 import sinon from 'sinon'
 import MfaController from '#controllers/mfa_controller'
 import User from '#models/user'
+import { RECENT_SIGN_IN_SECONDS } from '#services/session_user_provider'
 import { enableMfaValidator } from '#validators/auth'
+import { sessionIdentifier } from './helpers/session.js'
 
-function createContext(setup: Record<string, unknown> | undefined) {
+function createContext(setup: Record<string, unknown> | undefined, sessionAge = 0) {
   const user = new User()
   user.id = 7
   user.mfaEnabled = false
   const login = sinon.stub().resolves()
+  const get = sinon.stub().returns(setup)
+  get.withArgs('auth_web').returns(sessionIdentifier(sessionAge, 0))
 
   return {
-    auth: { user, use: () => ({ login }) },
+    auth: { user, use: () => ({ login, sessionKeyName: 'auth_web' }) },
     login,
     request: {
       // The validator keeps only the code, whatever else the client posts
@@ -19,8 +23,8 @@ function createContext(setup: Record<string, unknown> | undefined) {
       ip: () => '127.0.0.1',
       header: () => undefined,
     },
-    session: { get: sinon.stub().returns(setup), put: sinon.stub(), forget: sinon.stub() },
-    response: { ok: sinon.stub(), badRequest: sinon.stub() },
+    session: { get, put: sinon.stub(), forget: sinon.stub() },
+    response: { ok: sinon.stub(), badRequest: sinon.stub(), forbidden: sinon.stub() },
   }
 }
 
@@ -44,6 +48,32 @@ test.group('MfaController', (group) => {
     assert.equal(setup.secret, 'SERVER-SECRET')
     assert.equal(setup.userId, 7)
     assert.notInclude(JSON.stringify(setup), 'ACDEF')
+  })
+
+  test('setup needs a recent sign-in when the account has no password', async ({ assert }) => {
+    const controller = new MfaController()
+    const ctx = createContext(undefined, RECENT_SIGN_IN_SECONDS)
+    const generateSetup = sandbox.stub(controller['mfaService'], 'generateSetup')
+
+    await controller.setup(ctx as never)
+
+    assert.equal(ctx.response.forbidden.firstCall.args[0].error, 'RecentSignInRequired')
+    assert.isFalse(generateSetup.called)
+    assert.isFalse(ctx.session.put.called)
+  })
+
+  test('setup does not need one when enabling will ask for the password', async ({ assert }) => {
+    const controller = new MfaController()
+    const ctx = createContext(undefined, RECENT_SIGN_IN_SECONDS)
+    ctx.auth.user.password = 'stored-hash'
+    sandbox
+      .stub(controller['mfaService'], 'generateSetup')
+      .resolves({ secret: 'S', qrCodeDataUrl: 'data:', backupCodes: [] })
+
+    await controller.setup(ctx as never)
+
+    assert.isFalse(ctx.response.forbidden.called)
+    assert.isTrue(ctx.response.ok.calledOnce)
   })
 
   test('enable uses the secret issued at setup and renews the session', async ({ assert }) => {

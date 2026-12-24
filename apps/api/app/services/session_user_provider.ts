@@ -1,5 +1,6 @@
 import { SessionLucidUserProvider } from '@adonisjs/auth/session'
 import type { SessionGuardUser } from '@adonisjs/auth/types/session'
+import type { HttpContext } from '@adonisjs/core/http'
 import type User from '#models/user'
 
 /**
@@ -8,10 +9,26 @@ import type User from '#models/user'
  */
 export const MAX_SESSION_LIFETIME_SECONDS = 24 * 60 * 60
 
+/** How long a sign-in proves that the owner of the account is present */
+export const RECENT_SIGN_IN_SECONDS = 10 * 60
+
 const SESSION_USER_ID = /^(\d+)\.(\d+)\.(\d+)$/
 
 function nowInSeconds(): number {
   return Math.floor(Date.now() / 1000)
+}
+
+/**
+ * Tell whether the current session was opened a few minutes ago.
+ *
+ * A session alone must not create a lasting way into the account, such as a second factor
+ * or a linked provider: it may be stolen. Such an action needs a credential of the account
+ * or a recent sign-in. Every session is opened by a sign-in, or by a request that checked a
+ * credential.
+ */
+export function hasRecentSignIn({ auth, session }: HttpContext): boolean {
+  const match = SESSION_USER_ID.exec(String(session.get(auth.use('web').sessionKeyName)))
+  return match !== null && nowInSeconds() - Number(match[3]) < RECENT_SIGN_IN_SECONDS
 }
 
 /**

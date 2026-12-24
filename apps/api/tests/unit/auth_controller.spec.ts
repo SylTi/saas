@@ -4,7 +4,9 @@ import AuthController from '#controllers/auth_controller'
 import User from '#models/user'
 import { AuditContext } from '#services/audit_context'
 import { AUDIT_EVENT_TYPES } from '#constants/audit_events'
+import { RECENT_SIGN_IN_SECONDS } from '#services/session_user_provider'
 import { signInPolicy, SignInPolicyUnavailableError } from '#services/sign_in_policy'
+import { sessionIdentifier } from './helpers/session.js'
 
 function createUser(): User {
   const user = new User()
@@ -303,8 +305,28 @@ test.group('AuthController changePassword', (group) => {
     })
   }
 
+  test('first password of an account that no email reaches: needs a recent sign-in', async ({
+    assert,
+  }) => {
+    const user = Object.assign(createUser(), { email: 'github_42@oauth.local', password: null })
+    const save = sandbox.stub(user, 'save')
+    const ctx = createContext(
+      { currentPassword: 'any', newPassword: 'newpassword123' },
+      { auth_web: sessionIdentifier(RECENT_SIGN_IN_SECONDS) }
+    )
+    const login = sinon.stub().resolves()
+    ctx.auth.use.returns({ login, sessionKeyName: 'auth_web' })
+
+    await new AuthController().changePassword({ ...ctx, auth: { ...ctx.auth, user } } as never)
+
+    assert.equal(ctx.response.forbidden.firstCall.args[0].error, 'RecentSignInRequired')
+    assert.isFalse(save.called)
+    assert.isFalse(login.called)
+  })
+
+  // The sign-in is only recent in the first case: a second factor replaces it
   for (const [name, mfaEnabled, mfaCode, isValid, refusal] of [
-    ['sets it without a second factor', false, undefined, false, null],
+    ['sets it after a recent sign-in', false, undefined, false, null],
     ['sets it with a valid code', true, '123456', true, null],
     [
       'asks for a missing code',
@@ -327,9 +349,12 @@ test.group('AuthController changePassword', (group) => {
         User.revokeSessionsOnCredentialChange(user)
         return user
       })
-      const ctx = createContext({ currentPassword: 'any', newPassword: 'newpassword123', mfaCode })
+      const ctx = createContext(
+        { currentPassword: 'any', newPassword: 'newpassword123', mfaCode },
+        { auth_web: sessionIdentifier(mfaEnabled ? RECENT_SIGN_IN_SECONDS : 0) }
+      )
       const login = sinon.stub().resolves()
-      ctx.auth.use.returns({ login })
+      ctx.auth.use.returns({ login, sessionKeyName: 'auth_web' })
       const badRequest = sinon.stub()
       const controller = new AuthController()
       const verify = sandbox.stub(controller['mfaService'], 'verifyUserMfa').resolves(isValid)

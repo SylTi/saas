@@ -1,8 +1,11 @@
 import { test } from '@japa/runner'
 import sinon from 'sinon'
 import User from '#models/user'
+import type { HttpContext } from '@adonisjs/core/http'
 import {
+  hasRecentSignIn,
   MAX_SESSION_LIFETIME_SECONDS,
+  RECENT_SIGN_IN_SECONDS,
   RevocableSessionUserProvider,
 } from '#services/session_user_provider'
 
@@ -55,6 +58,29 @@ test.group('RevocableSessionUserProvider', (group) => {
     clock.tick(MAX_SESSION_LIFETIME_SECONDS * 1000)
 
     assert.isNull(await provider.findById(sessionId))
+  })
+
+  function contextOf(identifier: string | undefined): HttpContext {
+    return {
+      auth: { use: () => ({ sessionKeyName: 'auth_web' }) },
+      session: { get: (key: string) => (key === 'auth_web' ? identifier : undefined) },
+    } as unknown as HttpContext
+  }
+
+  test('a sign-in is recent for ten minutes', async ({ assert }) => {
+    const clock = sandbox.useFakeTimers({ now: Date.now(), toFake: ['Date'] })
+    const ctx = contextOf(await issueSession(persistedUser()))
+
+    assert.isTrue(hasRecentSignIn(ctx))
+    clock.tick((RECENT_SIGN_IN_SECONDS - 1) * 1000)
+    assert.isTrue(hasRecentSignIn(ctx))
+    clock.tick(1000)
+    assert.isFalse(hasRecentSignIn(ctx))
+  })
+
+  test('no sign-in is recent without a valid session identifier', ({ assert }) => {
+    assert.isFalse(hasRecentSignIn(contextOf(undefined)))
+    assert.isFalse(hasRecentSignIn(contextOf('7')))
   })
 
   test('refuses a session that carries no version', async ({ assert }) => {

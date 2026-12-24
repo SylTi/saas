@@ -1,6 +1,7 @@
 import type { HttpContext } from '@adonisjs/core/http'
 import { verifyMfaValidator, enableMfaValidator } from '#validators/auth'
 import MfaService from '#services/mfa_service'
+import { hasRecentSignIn } from '#services/session_user_provider'
 import { AuditContext } from '#services/audit_context'
 import { AUDIT_EVENT_TYPES } from '#constants/audit_events'
 
@@ -25,13 +26,23 @@ export default class MfaController {
    * Get MFA setup data (secret, QR code, backup codes)
    * POST /api/v1/auth/mfa/setup
    */
-  async setup({ response, auth, session }: HttpContext): Promise<void> {
+  async setup(ctx: HttpContext): Promise<void> {
+    const { response, auth, session } = ctx
     const user = auth.user!
 
     if (user.mfaEnabled) {
       response.badRequest({
         error: 'MfaAlreadyEnabled',
         message: 'MFA is already enabled for this account',
+      })
+      return
+    }
+
+    // enable() asks for the password. Without one, the sign-in itself is the proof
+    if (!user.password && !hasRecentSignIn(ctx)) {
+      response.forbidden({
+        error: 'RecentSignInRequired',
+        message: 'Sign out, then sign in again to set up two-factor authentication',
       })
       return
     }
@@ -81,7 +92,8 @@ export default class MfaController {
       return
     }
 
-    // A stolen session alone must not be able to lock the owner out with a second factor
+    // A stolen session alone must not be able to lock the owner out with a second factor.
+    // For an account without a password, setup() required a recent sign-in
     if (user.password && !(currentPassword && (await user.verifyPassword(currentPassword)))) {
       response.badRequest({
         error: 'InvalidPassword',
