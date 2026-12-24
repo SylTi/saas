@@ -200,6 +200,7 @@ GET /api/v1/auth/me
       "isActive": true
     },
     "emailVerified": true,
+    "hasPlaceholderEmail": false,
     "mfaEnabled": false,
     "avatarUrl": null,
     "createdAt": "2024-01-01T00:00:00.000Z",
@@ -208,7 +209,7 @@ GET /api/v1/auth/me
 }
 ```
 
-`currentTenant` is `null` when the user has no current tenant.
+`currentTenant` is `null` when the user has no current tenant. `hasPlaceholderEmail` is `true` when the sign-in provider gave no verified email, so that no email reaches the account.
 
 ### Update Profile
 
@@ -245,6 +246,7 @@ When the provider gave no verified email, the account has a placeholder address 
 - `400` `InvalidCode` - Setting the first password needs `mfaCode`, which is missing or wrong
 - `409` `PasswordNotSet` - The account has no password yet; a link to set one has been emailed
 
+- `503` `MailNotSent` - The account has no password yet, and the link to set one could not be emailed; try again later. A link sent before stays valid
 ### Request a Password Reset
 
 Emails a reset link that is valid for 1 hour.
@@ -299,7 +301,7 @@ POST /api/v1/auth/resend-verification
 
 **Response:** `200` with a `message`.
 
-**Errors:** `400` `AlreadyVerified`
+**Errors:** `400` `AlreadyVerified`, `400` `NoEmailAddress` (the account only has a placeholder address), `429` after 3 requests in an hour, `503` `MailNotSent` (the email could not be sent; try again later, a link sent before stays valid)
 
 ### Get Login History
 

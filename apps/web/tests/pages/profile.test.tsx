@@ -7,7 +7,7 @@ import { ApiError } from '@/lib/api'
 
 const { auth, authApi, oauthApi, router, toast, i18n } = vi.hoisted(() => ({
   auth: { user: null as Record<string, unknown> | null, isLoading: false, refreshUser: vi.fn() },
-  authApi: { updateProfile: vi.fn(), getLoginHistory: vi.fn() },
+  authApi: { updateProfile: vi.fn(), resendVerification: vi.fn(), getLoginHistory: vi.fn() },
   oauthApi: { getAccounts: vi.fn(), unlink: vi.fn(), getLinkUrl: vi.fn() },
   router: { push: vi.fn(), refresh: vi.fn() },
   toast: { error: vi.fn(), success: vi.fn() },
@@ -56,6 +56,59 @@ describe('profile page', () => {
     authApi.updateProfile.mockResolvedValue(account())
     await clearName()
     expect(await screen.findByText('profile.nameNotCleared')).toBeInTheDocument()
+    expect(toast.success).not.toHaveBeenCalled()
+  })
+})
+
+describe('verification email', () => {
+  const name = 'profile.resendVerification'
+
+  async function resend(): Promise<void> {
+    auth.user = { ...account(), emailVerified: false }
+    render(<ProfilePage />)
+    fireEvent.click(screen.getByRole('button', { name }))
+    await waitFor(() => expect(screen.getByRole('button', { name })).toBeEnabled())
+  }
+
+  it('is not offered to a verified user', () => {
+    auth.user = { ...account(), emailVerified: true }
+    render(<ProfilePage />)
+    expect(screen.queryByRole('button', { name })).not.toBeInTheDocument()
+  })
+
+  it('is not offered to an account that no email reaches', () => {
+    auth.user = { ...account(), emailVerified: false, hasPlaceholderEmail: true }
+    render(<ProfilePage />)
+    expect(screen.getByText('profile.emailNotVerified')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name })).not.toBeInTheDocument()
+  })
+
+  it('is sent once per click, without saving the profile', async () => {
+    let finish = (): void => {}
+    authApi.resendVerification.mockReturnValue(new Promise<void>((resolve) => (finish = resolve)))
+    auth.user = { ...account(), emailVerified: false }
+    render(<ProfilePage />)
+    fireEvent.click(screen.getByRole('button', { name }))
+    expect(screen.getByRole('button', { name })).toBeDisabled()
+    expect(toast.success).not.toHaveBeenCalled()
+
+    finish()
+    await waitFor(() =>
+      expect(toast.success).toHaveBeenCalledExactlyOnceWith('profile.verificationSent')
+    )
+    expect(screen.getByRole('button', { name })).toBeEnabled()
+    expect(authApi.resendVerification).toHaveBeenCalledTimes(1)
+    expect(authApi.updateProfile).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['the limit', new ApiError(429, 'UnknownError', 'An error occurred'), 'profile.verificationLimit'],
+    ['a mail that was not sent', new ApiError(503, 'MailNotSent', 'Try again'), 'Try again'],
+    ['a lost connection', new TypeError('Failed to fetch'), 'profile.verificationError'],
+  ])('reports %s', async (_, failure, message) => {
+    authApi.resendVerification.mockRejectedValue(failure)
+    await resend()
+    expect(toast.error).toHaveBeenCalledExactlyOnceWith(message)
     expect(toast.success).not.toHaveBeenCalled()
   })
 })

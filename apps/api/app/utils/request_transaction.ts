@@ -11,7 +11,7 @@ import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
  * The router turns an exception into a response before `next()` settles, so `next()` resolves
  * even when the handler threw. The exception handler records the failure in
  * `ctx.requestFailed`, and the transaction is rolled back here. A handler that returns an
- * error response itself still commits.
+ * error response itself still commits, unless it sets `ctx.requestFailed` too.
  */
 export async function runRequestTransaction(
   ctx: HttpContext,
@@ -32,7 +32,7 @@ export async function runRequestTransaction(
 
 declare module '@adonisjs/core/http' {
   interface HttpContext {
-    /** Set by the exception handler when the request ended with an exception */
+    /** Rolls back the request transaction. Set by the exception handler, or by a handler */
     requestFailed?: boolean
   }
 }

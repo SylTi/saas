@@ -12,6 +12,7 @@ import Tenant from '#models/tenant'
 import TenantMembership from '#models/tenant_membership'
 import OAuthController from '#controllers/oauth_controller'
 import AuthService from '#services/auth_service'
+import MailService from '#services/mail_service'
 import { signInPolicy, SignInPolicyUnavailableError } from '#services/sign_in_policy'
 import { authTokenService } from '#services/auth_tokens/auth_token_service'
 import { systemOps } from '#services/system_operation_service'
@@ -151,6 +152,7 @@ test.group('Auth API', (group) => {
 
     assert.equal(response.body.data.id, user.id)
     assert.equal(response.body.data.email, email)
+    assert.isFalse(response.body.data.hasPlaceholderEmail)
   })
 
   test('profile update requires authentication', async () => {
@@ -225,10 +227,15 @@ test.group('Session revocation', (group) => {
     await assertSession(response.headers['set-cookie'] as unknown as string[], 200)
   })
 
-  test('a session cannot set the first password of an account', async ({ assert }) => {
+  test('a session cannot set the first password of an account', async ({ assert, cleanup }) => {
     const { user, cookies } = await createUserAndLogin(`${uniqueId()}@example.com`, 'password123')
     // Not through the model, which would end the session
     await db.from('users').where('id', user.id).update({ password: null })
+
+    const mail = sinon
+      .stub(MailService.prototype, 'sendPasswordResetEmail')
+      .resolves({ success: true })
+    cleanup(() => mail.restore())
 
     const response = await request(BASE_URL)
       .put('/api/v1/auth/password')
@@ -241,8 +248,36 @@ test.group('Session revocation', (group) => {
       .expect(409)
 
     assert.equal(response.body.error, 'PasswordNotSet')
+    assert.isTrue(mail.calledOnceWith(user.email))
     await user.refresh()
     assert.isNull(user.password)
+  })
+
+  test('a first-password link that was not sent leaves the earlier one usable', async ({
+    cleanup,
+  }) => {
+    const { user, cookies } = await createUserAndLogin(`${uniqueId()}@example.com`, 'password123')
+    await db.from('users').where('id', user.id).update({ password: null })
+    const token = await new AuthService().createPasswordResetToken(user)
+    const mail = sinon
+      .stub(MailService.prototype, 'sendPasswordResetEmail')
+      .resolves({ success: false })
+    cleanup(() => mail.restore())
+
+    await request(BASE_URL)
+      .put('/api/v1/auth/password')
+      .set('Cookie', cookies)
+      .send({
+        currentPassword: 'anything',
+        newPassword: 'newpassword123',
+        newPasswordConfirmation: 'newpassword123',
+      })
+      .expect(503)
+
+    await request(BASE_URL)
+      .post('/api/v1/auth/reset-password')
+      .send({ token, password: 'newpassword123', passwordConfirmation: 'newpassword123' })
+      .expect(200)
   })
 
   test('password reset ends every session', async () => {
@@ -391,6 +426,21 @@ test.group('Email verification', (group) => {
     assert.exists(user.emailVerifiedAt)
     const again = await openLink(token, cookies).expect(400)
     assert.equal(again.body.error, 'InvalidToken')
+  })
+
+  test('a new link that was not sent leaves the earlier one usable', async ({ cleanup }) => {
+    const { cookies, token } = await createUnverifiedUser()
+    const mail = sinon
+      .stub(MailService.prototype, 'sendVerificationEmail')
+      .resolves({ success: false })
+    cleanup(() => mail.restore())
+
+    await request(BASE_URL)
+      .post('/api/v1/auth/resend-verification')
+      .set('Cookie', cookies)
+      .expect(503)
+
+    await openLink(token, cookies).expect(200)
   })
 
   test('refuses an expired token', async ({ assert }) => {

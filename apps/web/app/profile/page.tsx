@@ -14,13 +14,15 @@ import { UserAvatar } from '@/components/user-avatar'
 import { useAuth } from '@/contexts/auth-context'
 import { useI18n } from '@/contexts/i18n-context'
 import { authApi } from '@/lib/auth'
-import { getErrorMessage } from '@/lib/api-error'
+import { ApiError } from '@/lib/api'
+import { getErrorMessage, toastApiError } from '@/lib/api-error'
 import { profileSchema, type ProfileFormData } from '@/lib/validations'
 
 export default function ProfilePage(): React.ReactElement {
   const { t } = useI18n('skeleton')
   const { user, refreshUser } = useAuth()
   const [error, setError] = useState<string | null>(null)
+  const [isResending, setIsResending] = useState(false)
 
   const {
     register,
@@ -53,6 +55,22 @@ export default function ProfilePage(): React.ReactElement {
     }
   }
 
+  const handleResend = async (): Promise<void> => {
+    setIsResending(true)
+    try {
+      await authApi.resendVerification()
+      toast.success(t('profile.verificationSent'))
+    } catch (err) {
+      if (err instanceof ApiError && err.statusCode === 429) {
+        toast.error(t('profile.verificationLimit'))
+        return
+      }
+      toastApiError(err, t('profile.verificationError'))
+    } finally {
+      setIsResending(false)
+    }
+  }
+
   if (!user) {
     return <></>
   }
@@ -78,7 +96,21 @@ export default function ProfilePage(): React.ReactElement {
             <p className="font-medium">{user.fullName || t('profile.noNameSet')}</p>
             <p className="text-sm text-muted-foreground">{user.email}</p>
             {!user.emailVerified && (
-              <p className="text-sm text-amber-600">{t('profile.emailNotVerified')}</p>
+              <>
+                <p className="text-sm text-amber-600">{t('profile.emailNotVerified')}</p>
+                {!user.hasPlaceholderEmail && (
+                  <Button
+                    type="button"
+                    variant="link"
+                    size="sm"
+                    className="h-auto p-0"
+                    onClick={handleResend}
+                    disabled={isResending}
+                  >
+                    {t('profile.resendVerification')}
+                  </Button>
+                )}
+              </>
             )}
           </div>
         </div>

@@ -444,6 +444,7 @@ export default class AuthController {
         : null,
       effectiveSubscriptionTier: serializeTier(effectiveTier),
       emailVerified: user.emailVerified,
+      hasPlaceholderEmail: isPlaceholderEmail(user.email),
       mfaEnabled: user.mfaEnabled,
       avatarUrl: user.avatarUrl,
       createdAt: user.createdAt.toISO(),
@@ -596,7 +597,8 @@ export default class AuthController {
    * Resend email verification
    * POST /api/v1/auth/resend-verification
    */
-  async resendVerification({ response, auth }: HttpContext): Promise<void> {
+  async resendVerification(ctx: HttpContext): Promise<void> {
+    const { response, auth } = ctx
     const user = auth.user!
 
     if (user.emailVerified) {
@@ -607,11 +609,24 @@ export default class AuthController {
       return
     }
 
+    if (isPlaceholderEmail(user.email)) {
+      response.badRequest({
+        error: 'NoEmailAddress',
+        message: 'Your account has no email address to verify',
+      })
+      return
+    }
+
     const token = await this.authService.createEmailVerificationToken(user)
-    // Send verification email (non-blocking)
-    this.mailService
-      .sendVerificationEmail(user.email, token, user.fullName ?? undefined)
-      .catch((err) => logger.error({ err }, 'Failed to send verification email'))
+    const { success } = await this.mailService.sendVerificationEmail(
+      user.email,
+      token,
+      user.fullName ?? undefined
+    )
+    if (!success) {
+      this.reportUnsentMail(ctx)
+      return
+    }
 
     response.ok({
       message: 'Verification email has been sent',
@@ -663,10 +678,16 @@ export default class AuthController {
     // A session alone does not prove who asks: the first password is set from a link sent by email
     if (!user.password && !isPlaceholderEmail(user.email)) {
       const token = await this.authService.createPasswordResetToken(user)
-      this.mailService
-        .sendPasswordResetEmail(user.email, token, user.fullName ?? undefined)
-        .catch((err) => logger.error({ err }, 'Failed to send password reset email'))
+      const { success } = await this.mailService.sendPasswordResetEmail(
+        user.email,
+        token,
+        user.fullName ?? undefined
+      )
       audit.emit(AUDIT_EVENT_TYPES.AUTH_PASSWORD_RESET_REQUEST, { type: 'user', id: user.id })
+      if (!success) {
+        this.reportUnsentMail(ctx)
+        return
+      }
       response.conflict({
         error: 'PasswordNotSet',
         message: 'Your account has no password yet. We have emailed you a link to set one.',
@@ -692,6 +713,21 @@ export default class AuthController {
 
     response.ok({
       message: 'Password changed successfully',
+    })
+  }
+
+  /**
+   * Tell a signed-in user that the link they asked for was not sent. Never use it for a request
+   * without a session: the answer would tell whether the address has an account.
+   *
+   * The request is rolled back: creating the new token deleted the one of the link sent before,
+   * which must keep working.
+   */
+  private reportUnsentMail(ctx: HttpContext): void {
+    ctx.requestFailed = true
+    ctx.response.serviceUnavailable({
+      error: 'MailNotSent',
+      message: 'We could not send you the email. Please try again later.',
     })
   }
 

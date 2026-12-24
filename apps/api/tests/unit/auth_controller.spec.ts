@@ -175,44 +175,133 @@ test.group('AuthController sign-in', (group) => {
   })
 })
 
+const MAIL_NOT_SENT = {
+  error: 'MailNotSent',
+  message: 'We could not send you the email. Please try again later.',
+}
+
+test.group('AuthController link requests', (group) => {
+  const sandbox = sinon.createSandbox()
+  group.each.teardown(() => sandbox.restore())
+
+  for (const [name, email, isSent, status, answer] of [
+    [
+      'reports a sent mail',
+      'user@example.com',
+      true,
+      'ok',
+      { message: 'Verification email has been sent' },
+    ],
+    [
+      'reports a mail that was not sent',
+      'user@example.com',
+      false,
+      'serviceUnavailable',
+      MAIL_NOT_SENT,
+    ],
+    [
+      'sends nothing to a placeholder address',
+      'github_42@oauth.local',
+      false,
+      'badRequest',
+      { error: 'NoEmailAddress', message: 'Your account has no email address to verify' },
+    ],
+  ] as const) {
+    test(`resendVerification ${name}`, async ({ assert }) => {
+      const user = Object.assign(createUser(), { email, emailVerified: false })
+      const response = {
+        ok: sinon.stub(),
+        badRequest: sinon.stub(),
+        serviceUnavailable: sinon.stub(),
+      }
+      const controller = new AuthController()
+      sandbox.stub(controller['authService'], 'createEmailVerificationToken').resolves('token')
+      const mail = sandbox
+        .stub(controller['mailService'], 'sendVerificationEmail')
+        .resolves({ success: isSent })
+
+      const ctx = { auth: { user }, response, requestFailed: false }
+      await controller.resendVerification(ctx as never)
+
+      assert.deepEqual(response[status].args, [[answer]])
+      assert.equal(mail.callCount, status === 'badRequest' ? 0 : 1)
+      const answers = Object.values(response).reduce((total, stub) => total + stub.callCount, 0)
+      assert.equal(answers, 1)
+      assert.equal(ctx.requestFailed, status === 'serviceUnavailable')
+    })
+  }
+
+  test('forgotPassword gives the same answer when the mail was not sent', async ({ assert }) => {
+    const controller = new AuthController()
+    const find = sandbox.stub(controller['authService'], 'findByEmail').resolves(null)
+    sandbox.stub(controller['authService'], 'createPasswordResetToken').resolves('token')
+    const mail = sandbox
+      .stub(controller['mailService'], 'sendPasswordResetEmail')
+      .resolves({ success: false })
+    sandbox.stub(AuditContext.prototype, 'emitWithActor')
+    const unknown = createContext({ email: 'user@example.com' })
+    const known = createContext({ email: 'user@example.com' })
+
+    await controller.forgotPassword(unknown as never)
+    find.resolves(Object.assign(createUser(), { email: 'user@example.com' }))
+    await controller.forgotPassword(known as never)
+
+    assert.isTrue(mail.calledOnce)
+    assert.isTrue(known.response.ok.calledOnce)
+    assert.deepEqual(known.response.ok.args, unknown.response.ok.args)
+  })
+})
+
 test.group('AuthController changePassword', (group) => {
   const sandbox = sinon.createSandbox()
   group.each.teardown(() => sandbox.restore())
 
-  test('an account without a password gets a link by email instead', async ({ assert }) => {
-    const user = Object.assign(createUser(), { email: 'user@example.com', password: null })
-    const conflict = sinon.stub()
-    const ctx = createContext({ currentPassword: 'anything', newPassword: 'newpassword123' })
-    const controller = new AuthController()
-    const change = sandbox.stub(controller['authService'], 'changePassword')
-    sandbox.stub(controller['authService'], 'createPasswordResetToken').resolves('token')
-    const mail = sandbox.stub(controller['mailService'], 'sendPasswordResetEmail').rejects()
-    const emit = sandbox.stub(AuditContext.prototype, 'emit')
+  for (const [name, isSent, status, answer] of [
+    [
+      'gets a link by email instead',
+      true,
+      'conflict',
+      {
+        error: 'PasswordNotSet',
+        message: 'Your account has no password yet. We have emailed you a link to set one.',
+      },
+    ],
+    ['is told when the link was not sent', false, 'serviceUnavailable', MAIL_NOT_SENT],
+  ] as const) {
+    test(`an account without a password ${name}`, async ({ assert }) => {
+      const user = Object.assign(createUser(), { email: 'user@example.com', password: null })
+      const refusals = { conflict: sinon.stub(), serviceUnavailable: sinon.stub() }
+      const ctx = createContext({ currentPassword: 'anything', newPassword: 'newpassword123' })
+      const controller = new AuthController()
+      const change = sandbox.stub(controller['authService'], 'changePassword')
+      sandbox.stub(controller['authService'], 'createPasswordResetToken').resolves('token')
+      const mail = sandbox
+        .stub(controller['mailService'], 'sendPasswordResetEmail')
+        .resolves({ success: isSent })
+      const emit = sandbox.stub(AuditContext.prototype, 'emit')
 
-    await controller.changePassword({
-      ...ctx,
-      auth: { ...ctx.auth, user },
-      response: { ...ctx.response, conflict },
-    } as never)
+      const request = {
+        ...ctx,
+        auth: { ...ctx.auth, user },
+        response: { ...ctx.response, ...refusals },
+        requestFailed: false,
+      }
+      await controller.changePassword(request as never)
 
-    assert.isTrue(mail.calledOnceWithExactly('user@example.com', 'token', undefined))
-    assert.isTrue(
-      emit.calledOnceWithExactly(AUDIT_EVENT_TYPES.AUTH_PASSWORD_RESET_REQUEST, {
-        type: 'user',
-        id: 7,
-      })
-    )
-    assert.deepEqual(conflict.args, [
-      [
-        {
-          error: 'PasswordNotSet',
-          message: 'Your account has no password yet. We have emailed you a link to set one.',
-        },
-      ],
-    ])
-    assert.isFalse(change.called)
-    assert.isFalse(ctx.auth.use.called)
-  })
+      assert.isTrue(mail.calledOnceWithExactly('user@example.com', 'token', undefined))
+      assert.isTrue(
+        emit.calledOnceWithExactly(AUDIT_EVENT_TYPES.AUTH_PASSWORD_RESET_REQUEST, {
+          type: 'user',
+          id: 7,
+        })
+      )
+      assert.deepEqual(refusals[status].args, [[answer]])
+      assert.equal(refusals.conflict.callCount + refusals.serviceUnavailable.callCount, 1)
+      assert.equal(request.requestFailed, !isSent)
+      assert.isFalse(change.called)
+      assert.isFalse(ctx.auth.use.called)
+    })
+  }
 
   for (const [name, mfaEnabled, mfaCode, isValid, refusal] of [
     ['sets it without a second factor', false, undefined, false, null],
