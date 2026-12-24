@@ -1,5 +1,6 @@
 import type { HttpContext } from '@adonisjs/core/http'
 import { DateTime } from 'luxon'
+import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
 import User from '#models/user'
 import LoginHistory from '#models/login_history'
 import Tenant from '#models/tenant'
@@ -28,6 +29,63 @@ import {
   type DeletedTenant,
 } from '#services/user_deletion_service'
 import { hookRegistry } from '@saas/plugins-core'
+import { systemOps } from '#services/system_operation_service'
+import { isUniqueViolation } from '#utils/database_errors'
+
+const PRODUCT_CONFLICT = {
+  error: 'ConflictError',
+  message: 'A product already exists for this provider product ID, or for this tier and provider',
+}
+const PRICE_CONFLICT = {
+  error: 'ConflictError',
+  message: 'A price with this provider price ID already exists',
+}
+
+/**
+ * Write a row whose provider id must be unique. The database decides, so that two simultaneous
+ * requests cannot both pass, and only this write is rolled back when it refuses.
+ *
+ * @returns null when another row has the same unique values
+ */
+async function writeUnlessDuplicate<T>(
+  write: (trx: TransactionClientContract) => Promise<T>
+): Promise<T | null> {
+  try {
+    return await systemOps.withSystemContext(write)
+  } catch (error) {
+    if (isUniqueViolation(error)) return null
+    throw error
+  }
+}
+
+/** Describe a product whose tier is loaded */
+function serializeProduct(product: Product): Record<string, unknown> {
+  return {
+    id: product.id,
+    tierId: product.tierId,
+    tierSlug: product.tier.slug,
+    tierName: product.tier.name,
+    provider: product.provider,
+    providerProductId: product.providerProductId,
+  }
+}
+
+/** Describe a price whose product and tier are loaded */
+function serializePrice(price: Price): Record<string, unknown> {
+  return {
+    id: price.id,
+    productId: price.productId,
+    tierSlug: price.product.tier.slug,
+    tierName: price.product.tier.name,
+    provider: price.provider,
+    providerPriceId: price.providerPriceId,
+    interval: price.interval,
+    currency: price.currency,
+    unitAmount: price.unitAmount,
+    taxBehavior: price.taxBehavior,
+    isActive: price.isActive,
+  }
+}
 
 export default class AdminController {
   /**
@@ -248,9 +306,7 @@ export default class AdminController {
 
     // Emit plugin hook for the personal tenants removed with the user
     for (const tenant of deletedTenants) {
-      hookRegistry
-        .doAction('team:deleted', { tenantId: tenant.id, tenantName: tenant.name })
-        .catch(() => {})
+      void hookRegistry.doAction('team:deleted', { tenantId: tenant.id, tenantName: tenant.name })
     }
 
     response.json({
@@ -511,12 +567,7 @@ export default class AdminController {
 
     response.json({
       data: products.map((product) => ({
-        id: product.id,
-        tierId: product.tierId,
-        tierSlug: product.tier.slug,
-        tierName: product.tier.name,
-        provider: product.provider,
-        providerProductId: product.providerProductId,
+        ...serializeProduct(product),
         prices: product.prices.map((price) => ({
           id: price.id,
           interval: price.interval,
@@ -557,22 +608,17 @@ export default class AdminController {
       })
     }
 
-    const product = await Product.create({
-      tierId,
-      provider,
-      providerProductId,
+    const product = await writeUnlessDuplicate(async (trx) => {
+      const created = await Product.create({ tierId, provider, providerProductId }, { client: trx })
+      await created.load('tier')
+      return created
     })
-    await product.load('tier')
+    if (!product) {
+      return response.conflict(PRODUCT_CONFLICT)
+    }
 
     response.created({
-      data: {
-        id: product.id,
-        tierId: product.tierId,
-        tierSlug: product.tier.slug,
-        tierName: product.tier.name,
-        provider: product.provider,
-        providerProductId: product.providerProductId,
-      },
+      data: serializeProduct(product),
       message: 'Product created successfully',
     })
   }
@@ -588,18 +634,17 @@ export default class AdminController {
       product.providerProductId = providerProductId
     }
 
-    await product.save()
-    await product.load('tier')
+    const saved = await writeUnlessDuplicate(async (trx) => {
+      await product.useTransaction(trx).save()
+      await product.load('tier')
+      return product
+    })
+    if (!saved) {
+      return response.conflict(PRODUCT_CONFLICT)
+    }
 
     response.json({
-      data: {
-        id: product.id,
-        tierId: product.tierId,
-        tierSlug: product.tier.slug,
-        tierName: product.tier.name,
-        provider: product.provider,
-        providerProductId: product.providerProductId,
-      },
+      data: serializeProduct(product),
       message: 'Product updated successfully',
     })
   }
@@ -638,17 +683,7 @@ export default class AdminController {
 
     response.json({
       data: prices.map((price) => ({
-        id: price.id,
-        productId: price.productId,
-        tierSlug: price.product.tier.slug,
-        tierName: price.product.tier.name,
-        provider: price.provider,
-        providerPriceId: price.providerPriceId,
-        interval: price.interval,
-        currency: price.currency,
-        unitAmount: price.unitAmount,
-        taxBehavior: price.taxBehavior,
-        isActive: price.isActive,
+        ...serializePrice(price),
         createdAt: price.createdAt.toISO(),
         updatedAt: price.updatedAt?.toISO() ?? null,
       })),
@@ -670,42 +705,29 @@ export default class AdminController {
       })
     }
 
-    // Check if price already exists for this provider price ID
-    const existing = await Price.findByProviderPriceId(data.provider, data.providerPriceId)
-    if (existing) {
-      return response.conflict({
-        error: 'ConflictError',
-        message: 'A price with this provider price ID already exists',
-      })
+    const price = await writeUnlessDuplicate(async (trx) => {
+      const created = await Price.create(
+        {
+          productId: data.productId,
+          provider: data.provider,
+          providerPriceId: data.providerPriceId,
+          interval: data.interval,
+          currency: data.currency.toLowerCase(),
+          unitAmount: data.unitAmount,
+          taxBehavior: data.taxBehavior ?? 'exclusive',
+          isActive: data.isActive ?? true,
+        },
+        { client: trx }
+      )
+      await created.load('product', (q) => q.preload('tier'))
+      return created
+    })
+    if (!price) {
+      return response.conflict(PRICE_CONFLICT)
     }
 
-    const price = await Price.create({
-      productId: data.productId,
-      provider: data.provider,
-      providerPriceId: data.providerPriceId,
-      interval: data.interval,
-      currency: data.currency.toLowerCase(),
-      unitAmount: data.unitAmount,
-      taxBehavior: data.taxBehavior ?? 'exclusive',
-      isActive: data.isActive ?? true,
-    })
-
-    await price.load('product', (q) => q.preload('tier'))
-
     response.created({
-      data: {
-        id: price.id,
-        productId: price.productId,
-        tierSlug: price.product.tier.slug,
-        tierName: price.product.tier.name,
-        provider: price.provider,
-        providerPriceId: price.providerPriceId,
-        interval: price.interval,
-        currency: price.currency,
-        unitAmount: price.unitAmount,
-        taxBehavior: price.taxBehavior,
-        isActive: price.isActive,
-      },
+      data: serializePrice(price),
       message: 'Price created successfully',
     })
   }
@@ -723,23 +745,17 @@ export default class AdminController {
     if (data.taxBehavior !== undefined) price.taxBehavior = data.taxBehavior
     if (data.isActive !== undefined) price.isActive = data.isActive
 
-    await price.save()
-    await price.load('product', (q) => q.preload('tier'))
+    const saved = await writeUnlessDuplicate(async (trx) => {
+      await price.useTransaction(trx).save()
+      await price.load('product', (q) => q.preload('tier'))
+      return price
+    })
+    if (!saved) {
+      return response.conflict(PRICE_CONFLICT)
+    }
 
     response.json({
-      data: {
-        id: price.id,
-        productId: price.productId,
-        tierSlug: price.product.tier.slug,
-        tierName: price.product.tier.name,
-        provider: price.provider,
-        providerPriceId: price.providerPriceId,
-        interval: price.interval,
-        currency: price.currency,
-        unitAmount: price.unitAmount,
-        taxBehavior: price.taxBehavior,
-        isActive: price.isActive,
-      },
+      data: serializePrice(price),
       message: 'Price updated successfully',
     })
   }

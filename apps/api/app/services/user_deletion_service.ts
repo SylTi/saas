@@ -3,6 +3,7 @@ import Tenant from '#models/tenant'
 import TenantMembership from '#models/tenant_membership'
 import User from '#models/user'
 import { systemOps } from '#services/system_operation_service'
+import { isForeignKeyViolation } from '#utils/database_errors'
 
 export interface DeletedTenant {
   id: number
@@ -19,10 +20,6 @@ export class UserDeletionBlockedError extends Error {
     super(message)
     this.name = 'UserDeletionBlockedError'
   }
-}
-
-function isForeignKeyViolation(error: unknown): boolean {
-  return error instanceof Error && 'code' in error && error.code === '23503'
 }
 
 function describeTenants(tenants: Tenant[]): string {

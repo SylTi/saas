@@ -1,6 +1,54 @@
 import type { HttpContext } from '@adonisjs/core/http'
+import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
+import Product from '#models/product'
+import Subscription from '#models/subscription'
 import SubscriptionTier from '#models/subscription_tier'
+import { serializeTier } from '#services/subscription_tier_serializer'
+import { systemOps } from '#services/system_operation_service'
+import { isForeignKeyViolation } from '#utils/database_errors'
 import { createTierValidator, updateTierValidator } from '#validators/admin'
+
+/**
+ * Describe the rows that reference a tier, such as "2 subscriptions and 1 product".
+ * Past subscriptions count: they are the billing history of their tenant.
+ */
+async function describeTierUsage(
+  tierId: number,
+  trx: TransactionClientContract
+): Promise<string | null> {
+  const subscriptions = await Subscription.query({ client: trx })
+    .where('tierId', tierId)
+    .count('* as total')
+  const products = await Product.query({ client: trx }).where('tierId', tierId).count('* as total')
+
+  const usage = [
+    { name: 'subscription', total: Number(subscriptions[0].$extras.total) },
+    { name: 'product', total: Number(products[0].$extras.total) },
+  ]
+    .filter(({ total }) => total > 0)
+    .map(({ name, total }) => `${total} ${name}${total === 1 ? '' : 's'}`)
+  return usage.join(' and ') || null
+}
+
+/**
+ * Delete a tier unless something references it.
+ *
+ * @returns What still uses the tier, or null when it was deleted
+ */
+async function deleteUnusedTier(id: number): Promise<string | null> {
+  try {
+    return await systemOps.withSystemContext(async (trx) => {
+      const tier = await SubscriptionTier.findOrFail(id, { client: trx })
+      const usage = await describeTierUsage(tier.id, trx)
+      if (!usage) await tier.delete()
+      return usage
+    })
+  } catch (error) {
+    // Referenced by a row that was added after the check
+    if (isForeignKeyViolation(error)) return 'other records'
+    throw error
+  }
+}
 
 export default class AdminTiersController {
   /**
@@ -11,16 +59,7 @@ export default class AdminTiersController {
 
     response.json({
       data: tiers.map((tier) => ({
-        id: tier.id,
-        slug: tier.slug,
-        name: tier.name,
-        description: null,
-        level: tier.level,
-        maxTeamMembers: tier.maxTeamMembers,
-        priceMonthly: tier.priceMonthly,
-        yearlyDiscountPercent: tier.yearlyDiscountPercent,
-        features: tier.features,
-        isActive: tier.isActive,
+        ...serializeTier(tier),
         createdAt: tier.createdAt.toISO(),
         updatedAt: tier.updatedAt?.toISO() ?? null,
       })),
@@ -54,18 +93,7 @@ export default class AdminTiersController {
     })
 
     response.created({
-      data: {
-        id: tier.id,
-        slug: tier.slug,
-        name: tier.name,
-        description: null,
-        level: tier.level,
-        maxTeamMembers: tier.maxTeamMembers,
-        priceMonthly: tier.priceMonthly,
-        yearlyDiscountPercent: tier.yearlyDiscountPercent,
-        features: tier.features,
-        isActive: tier.isActive,
-      },
+      data: serializeTier(tier),
       message: 'Tier created successfully',
     })
   }
@@ -89,18 +117,7 @@ export default class AdminTiersController {
     await tier.save()
 
     response.json({
-      data: {
-        id: tier.id,
-        slug: tier.slug,
-        name: tier.name,
-        description: null,
-        level: tier.level,
-        maxTeamMembers: tier.maxTeamMembers,
-        priceMonthly: tier.priceMonthly,
-        yearlyDiscountPercent: tier.yearlyDiscountPercent,
-        features: tier.features,
-        isActive: tier.isActive,
-      },
+      data: serializeTier(tier),
       message: 'Tier updated successfully',
     })
   }
@@ -109,8 +126,13 @@ export default class AdminTiersController {
    * Delete a subscription tier
    */
   async destroy({ params, response }: HttpContext): Promise<void> {
-    const tier = await SubscriptionTier.findOrFail(params.id)
-    await tier.delete()
+    const usage = await deleteUnusedTier(params.id)
+    if (usage) {
+      return response.conflict({
+        error: 'ConflictError',
+        message: `This tier is still used by ${usage}`,
+      })
+    }
 
     response.json({
       message: 'Tier deleted successfully',
