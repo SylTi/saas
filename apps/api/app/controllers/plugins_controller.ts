@@ -202,8 +202,11 @@ export default class PluginsController {
 
     const pluginId = params.pluginId
 
-    // Validate config is a valid object
-    const payload = await request.validateUsing(updatePluginConfigValidator)
+    // Only the body is config: by default the query string, route params, headers and cookies are
+    // merged in, and this validator keeps unknown properties
+    const payload = await request.validateUsing(updatePluginConfigValidator, {
+      data: request.body(),
+    })
 
     // Check if plugin exists and is enabled
     const state = await PluginState.query({ client: tenantDb })

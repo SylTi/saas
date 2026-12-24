@@ -47,7 +47,10 @@ test.group('PluginsController', (group) => {
       request: {
         header: () => undefined,
         ip: () => '127.0.0.1',
-        validateUsing: async () => payload,
+        body: () => payload,
+        // Without explicit data, the framework validates more than the body
+        validateUsing: async (_validator: unknown, options?: { data?: unknown }) =>
+          options?.data ?? { ...payload, params: {}, headers: {}, cookies: {} },
       },
       response: {
         json: reply(200),
