@@ -4,10 +4,12 @@ import {
   adminUsersApi,
   api,
   ApiError,
+  authTokensApi,
   billingApi,
   invitationsApi,
   logoutEverywhere,
   setTenantId,
+  tenantsApi,
 } from '@/lib/api'
 
 const mockFetch = vi.fn()
@@ -100,6 +102,52 @@ describe('api client essentials', () => {
         body: JSON.stringify({ email: 'a@b.com', password: 'password123' }),
       })
     )
+  })
+
+  it('PUT includes XSRF header and body', async () => {
+    mockFetch.mockResolvedValue({ ok: true, json: async () => ({ data: { id: 1 } }) })
+
+    await expect(api.put('/api/v1/tenants/1', { name: 'New' })).resolves.toEqual({ data: { id: 1 } })
+
+    expect(mockFetch).toHaveBeenCalledWith('http://localhost:3333/api/v1/tenants/1', {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        'X-XSRF-TOKEN': 'test-xsrf',
+      },
+      credentials: 'include',
+      body: JSON.stringify({ name: 'New' }),
+    })
+  })
+
+  it('GET sends no XSRF token', async () => {
+    mockFetch.mockResolvedValue({ ok: true, json: async () => ({ data: [] }) })
+
+    await api.get('/api/v1/tenants')
+
+    expect(mockFetch).toHaveBeenCalledTimes(1)
+    expect(mockFetch.mock.calls[0][1].headers).not.toHaveProperty('X-XSRF-TOKEN')
+  })
+
+  it('reads a missing list as empty and refuses a missing object', async () => {
+    mockFetch.mockResolvedValue({ ok: true, json: async () => ({}) })
+
+    await expect(tenantsApi.list()).resolves.toEqual([])
+    await expect(tenantsApi.get(1)).rejects.toThrow('Failed to get tenant')
+  })
+
+  it.each([
+    [{ pluginId: 'a&b' }, 'pluginId=a%26b'],
+    [{ pluginId: 'notes', kind: 'mcp' }, 'pluginId=notes&kind=mcp'],
+  ])('names the plugin and kind of auth tokens in the query', async (params, query) => {
+    mockFetch.mockResolvedValue({ ok: true, json: async () => ({ data: [] }) })
+
+    await authTokensApi.list(params)
+    await authTokensApi.revoke('t1', params)
+
+    const base = 'http://localhost:3333/api/v1/auth-tokens'
+    expect(mockFetch.mock.calls.map(([url]) => url)).toEqual([`${base}?${query}`, `${base}/t1?${query}`])
   })
 
   it('throws ApiError and preserves validation payload on non-2xx', async () => {
