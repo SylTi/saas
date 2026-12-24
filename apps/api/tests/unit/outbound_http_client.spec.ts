@@ -2,11 +2,20 @@ import type { LookupAddress } from 'node:dns'
 import dns from 'node:dns/promises'
 import { once } from 'node:events'
 import { createServer, type RequestListener, type Server } from 'node:http'
-import { Socket, type AddressInfo, type LookupFunction } from 'node:net'
+import {
+  createServer as createTcpServer,
+  Socket,
+  type AddressInfo,
+  type LookupFunction,
+} from 'node:net'
 import { test } from '@japa/runner'
 import sinon from 'sinon'
 import app from '@adonisjs/core/services/app'
-import { OutboundRequestError, type OutboundRequestErrorCode } from '@saas/plugins-core'
+import {
+  OutboundRequestError,
+  type OutboundRequestErrorCode,
+  type PluginHttpRequestOptions,
+} from '@saas/plugins-core'
 import { assertOutboundUrlAllowed, sendOutboundRequest } from '#services/outbound_http_client'
 
 const PUBLIC_IPV4 = '8.8.8.8'
@@ -200,6 +209,59 @@ test.group('outbound HTTP client', (group) => {
     assert.equal(received.headers['content-length'], '6')
     assert.notProperty(received.headers, 'transfer-encoding')
   })
+
+  /** Send a request and return the exact bytes a server receives. */
+  async function rawRequest(options: PluginHttpRequestOptions): Promise<string> {
+    const received: Buffer[] = []
+    const tcpServer = createTcpServer((socket) => {
+      socket.on('error', () => {})
+      socket.on('data', (chunk) => {
+        received.push(chunk)
+        // Leave time for bytes sent after the headers
+        setTimeout(() => socket.end('HTTP/1.1 204 No Content\r\n\r\n'), 50)
+      })
+    }).listen(0, '127.0.0.1')
+    try {
+      await once(tcpServer, 'listening')
+      await sendOutboundRequest(
+        `http://127.0.0.1:${(tcpServer.address() as AddressInfo).port}/`,
+        options
+      )
+    } finally {
+      tcpServer.close()
+    }
+    return Buffer.concat(received).toString()
+  }
+
+  function framing(raw: string): string[] {
+    const [head] = raw.split('\r\n\r\n')
+    return head
+      .toLowerCase()
+      .split('\r\n')
+      .filter((line) => /^(content-length|transfer-encoding)/.test(line))
+  }
+
+  test('frames the body of a {$self} by its length in bytes')
+    .with(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'] as const)
+    .run(async ({ assert }, method) => {
+      const headers = { 'Content-Length': '1', 'Transfer-Encoding': 'chunked' }
+      for (const body of ['héllo €', new TextEncoder().encode('héllo €')]) {
+        const raw = await rawRequest({ method, headers, body })
+
+        assert.isTrue(raw.startsWith(`${method} / HTTP/1.1\r\n`))
+        assert.isTrue(raw.endsWith('\r\n\r\nhéllo €'))
+        assert.deepEqual(framing(raw), ['content-length: 10'])
+      }
+    })
+
+  test('announces no body when a {$self} has none')
+    .with(['GET', 'DELETE', 'POST'] as const)
+    .run(async ({ assert }, method) => {
+      const raw = await rawRequest({ method, headers: { 'Content-Length': '5' } })
+
+      assert.isTrue(raw.endsWith('\r\n\r\n'))
+      assert.includeMembers(['content-length: 0'], framing(raw))
+    })
 
   test('refuses an invalid header', async () => {
     await rejectsWith(

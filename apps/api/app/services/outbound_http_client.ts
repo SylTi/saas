@@ -199,6 +199,11 @@ function connect(
       // would resolve the name itself.
       agent: false,
     })
+    if (body !== undefined) {
+      // Node only frames the body of some methods. The receiver of an unframed body could
+      // read it as a second request.
+      request.setHeader('content-length', Buffer.byteLength(body))
+    }
     request.on('response', resolve)
     request.on('error', reject)
     request.on('close', () => reject(new Error('the connection was closed')))
