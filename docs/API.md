@@ -535,7 +535,7 @@ Base prefix: `/api/v1/apps/collab`
 | POST | `/mentions/:id/read` | Mark mention as read, which resolves it |
 
 Request bodies:
-- `POST /comments`: `{ "resource_type", "resource_id", "body", "parent_id"? }`. `@<userId>` in `body` mentions a user.
+- `POST /comments`: `{ "resource_type", "resource_id", "body", "parent_id"? }`. `@<userId>` in `body` mentions a user. `body` has at most 10,000 characters.
 - `POST /shares`: `{ "resource_type", "resource_id", "shared_with_user_id", "permission"? }`. `permission` is `read` (default), `comment` or `manage`.
 
 `limit` goes from 1 to 200 (default 50). Creating returns `201`, deleting returns `200` with `{ "data": { "id": 1, "deleted": true } }`.
@@ -561,6 +561,23 @@ Errors:
 - `400` `ValidationError`
 - `404` `ResourceNotFound` (creating or listing the comments or shares of a resource that does not exist), `CommentNotFound`, `ShareNotFound`, `MentionNotFound`, `UserNotFound`
 - `503` `ServiceUnavailable` or `CoreFacadeUnavailable`: a core service the plugin needs is not available to it
+
+Mentions:
+- Only members of the tenant are recorded. Mentioning oneself does nothing.
+- A mentioned member gets a `collab.mention.created` notification.
+- For a comment made with `POST /comments`, the notification is sent at once.
+- For a comment made on a wiki page with the wiki plugin's route, the job `collab:notify-mentions` sends it, 100 mentions per tenant and run. Schedule it every minute (see "Tâches planifiées des plugins" in the README): without it these mentions are recorded but never notified. The job drops mentions that are already read, older than a day or in a deleted comment, and those of a tenant whose `mentions` feature is off.
+
+Comments from the wiki plugin follow the rules of `POST /comments`: the `comments` and `mentions` features, the rights of the author and the length limit. The plugin listens to the filter `wiki:page.comment.allowed` and the hook `wiki:page.comment.requested` (see [Wiki Plugin](#wiki-plugin)).
+
+Hooks:
+- `collab:comment.created`, `collab:comment.deleted`
+- `collab:mention.created`
+- `collab:share.created`
+
+Database:
+- `plugin_collab_comments`, `plugin_collab_shares`, `plugin_collab_mentions` (tenant-scoped, RLS)
+- Schema version 2 adds `plugin_collab_mentions.notification_pending`. Run the migrations before starting the API with this version of the plugin.
 
 ---
 
@@ -619,7 +636,9 @@ Tenant settings, in the plugin config:
 - `400`: missing file, file too large, MIME type not allowed, or `resource_type` without a valid `resource_id`.
 - `400` also when the file name has more than 255 characters, contains `/`, `\` or control characters, or is `.` or `..`.
 - `404` `ResourceNotFound`: the resource does not exist.
-- `503` `FilesConfigInvalid` (storage not configured, or invalid tenant settings) or `StorageUnavailable` (the storage failed).
+- `503` `FilesConfigInvalid` (storage not configured, or invalid tenant settings), `StorageUnavailable` (the storage failed) or `ServiceUnavailable` (a core service the plugin needs is not available to it).
+
+The API first writes the files of the request to the system's temporary folder. The route removes them when it ends, whether the upload succeeded or not. If the metadata cannot be saved, the stored object is deleted again.
 
 #### GET `/objects/:id/content`
 
@@ -666,12 +685,12 @@ Base prefix: `/api/v1/apps/webhooks`
 | GET | `/admin/deliveries` | List webhook deliveries (`?status=&limit=`, `limit` default 10, max 50) |
 | GET | `/admin/deliveries/:id` | Get one webhook delivery |
 | POST | `/admin/deliveries/:id/replay` | Queue a new delivery of the same event |
-| POST | `/admin/deliveries/dispatch` | Send the due deliveries (`{ "limit"? }`) |
+| POST | `/admin/deliveries/dispatch` | Make waiting retries due now (`{ "limit"? }`, default 10, max 50). Sends nothing |
 
 Only owners and admins can use these routes. Other roles, custom ones included, get `403` `Forbidden`.
 
 Request bodies:
-- `POST /admin/endpoints`: `{ "name", "url", "secret", "enabled"?, "timeoutMs"? }`. `name` has at most 120 characters, `timeoutMs` goes from 1 to 60000 (default 10000). Every field is optional in `PUT`. The secret is never returned: `hasSecret` tells whether there is one.
+- `POST /admin/endpoints`: `{ "name", "url", "secret", "enabled"?, "timeoutMs"? }`. `name` has at most 120 characters, `timeoutMs` goes from 1 to 60000 (default 10000), but a delivery never waits more than 15 seconds. Every field is optional in `PUT`. The secret is never returned: `hasSecret` tells whether there is one.
 - `POST /admin/subscriptions`: `{ "endpointId", "hookName", "enabled"? }`. `hookName` looks like `namespace:event.name`. Subscribing an endpoint again to the same hook updates the subscription.
 - `POST /admin/events`: `{ "hookName", "payload"? }`. Returns `201` with `{ "data": { "event": { ... }, "queuedDeliveryCount": 2 } }`.
 
@@ -680,13 +699,15 @@ Request bodies:
 Errors:
 - `400` `ValidationError`: also for a URL that is refused, with the reason in `message`
 - `404` `EndpointNotFound`, `SubscriptionNotFound`, `DeliveryNotFound`
+- `503` `UrlCheckBusy`, with `Retry-After: 5`: creating an endpoint or changing its URL while two other URL checks are running in the same API process. Send the request again
+- `503` `CoreFacadeUnavailable`: a core service the plugin needs is not available to it
 
 Feature gates:
 - Disabled route features return `403` with `E_FEATURE_DISABLED`.
 - `endpoint_management` gates endpoint CRUD routes.
 - `subscriptions` gates subscription routes and event enqueue route.
 - `deliveries_read` gates delivery read routes.
-- `replay` gates replay and dispatch routes.
+- `replay` gates replay and dispatch routes. The job sends deliveries even when it is off.
 
 Abilities enforced through core authz namespace `webhooks.`:
 - `webhooks.endpoint.manage`
@@ -700,13 +721,17 @@ Endpoint URLs:
 - The URL is checked when it is saved and again at each delivery.
 
 Deliveries:
-- Nothing is sent in the background, and the plugin does not listen to the hooks of other plugins. `POST /admin/events` queues an event, `POST /admin/deliveries/dispatch` sends the due deliveries.
+- `POST /admin/events` queues an event. The plugin does not listen to the hooks of other plugins.
+- Only the job `webhooks:dispatch-deliveries` sends deliveries. Schedule it every minute (see "Tâches planifiées des plugins" in the README): without it nothing is sent.
+- `POST /admin/deliveries/dispatch` makes up to `limit` deliveries that wait for a retry due now, for the next run of the job. It returns `202` with `{ "data": { "due": 3 }, "message": "..." }`, where `due` counts all the due deliveries of the tenant. A `dead_letter` delivery needs the replay route.
+- Delivery is at least once: a receiver can get the same event again after a retry, a replay or an interrupted run. It must ignore the events it already handled, by `x-saas-event-id`, which is the same for every attempt and replay (also `id` in the body).
 - The request is a `POST` with the JSON body `{ "id", "tenantId", "hook", "occurredAt", "payload" }` and two headers: `x-saas-event-id`, and `x-saas-signature: sha256=<hex>`, the HMAC-SHA256 of the body with the endpoint secret.
 - A `2xx` answer is a success. Any other status, a timeout or a network error is a failed attempt. Redirects are not followed, so a `3xx` is a failed attempt.
 - Retries come after 1, 5, 15 and 60 minutes. After 5 attempts the delivery is `dead_letter`.
 - A URL that is refused at delivery time makes the delivery `dead_letter` at once, without retry.
 - At most 64 KiB of the answer are read, and 4000 characters are kept.
-- A dispatch starts no new delivery after 10 seconds. The rest stays due for the next one. It returns `{ "data": { "processed", "succeeded", "failed", "deadLettered" } }`.
+- A run sends at most 50 deliveries per tenant and starts none after 10 seconds. The rest stays due for the next run.
+- Endpoints take turns. One that does not answer is not called again in the same run. In the next runs it gets one delivery, after those of the others, until it answers.
 
 Hooks:
 - `webhooks:delivery.succeeded`
@@ -726,9 +751,9 @@ Base prefix: `/api/v1/apps/workers`
 | GET | `/admin/tasks/:id` | Get one worker task |
 | GET | `/admin/tasks/:id/attempts` | List attempt history for one task |
 | POST | `/admin/tasks` | Enqueue worker task |
-| POST | `/admin/tasks/:id/cancel` | Cancel pending/failed/processing task |
+| POST | `/admin/tasks/:id/cancel` | Cancel pending/failed/processing task, unless a run is executing it |
 | POST | `/admin/tasks/:id/requeue` | Requeue failed/dead-letter/cancelled/succeeded task |
-| POST | `/admin/dispatch` | Run the due tasks (`{ "limit"? }`) |
+| POST | `/admin/dispatch` | Make waiting retries due now (`{ "limit"? }`, default 20, max 100). Runs nothing |
 
 Only owners and admins can use these routes. Other roles, custom ones included, get `403` `Forbidden`.
 
@@ -753,11 +778,15 @@ Only owners and admins can use these routes. Other roles, custom ones included, 
 ```
 
 - `priority`: 1 to 1000 (default 100), lower first. `maxAttempts`: 1 to 50 (default 5).
-- `payload` above is the one of `http_request`. `method` is `GET`, `POST` (default), `PUT`, `PATCH` or `DELETE`. `timeoutMs` is 10000 by default and 60000 at most.
+- `payload` above is the one of `http_request`. `method` is `GET`, `POST` (default), `PUT`, `PATCH` or `DELETE`. `timeoutMs` is 10000 by default. A value above 15000 is accepted but lowered to 15000. Header names are sent in lower case.
+- The payload of `hook_action` is `{ "hookName", "args"? }`, with `args` an array. The hook must be in the `workers:` namespace.
 - Returns `201`, or `200` with the existing task when a pending, processing or failed task has the same `dedupeKey`.
 - `400` `ValidationError`: also for an `http_request` payload that is invalid or whose URL is refused.
+- `503` `UrlCheckBusy`, with `Retry-After: 5`: an `http_request` task is created while two other URL checks are running in the same API process. Send the request again.
 
-`status` is `pending`, `processing`, `failed`, `succeeded`, `dead_letter` or `cancelled`. An unknown task returns `404` `TaskNotFound`.
+`status` is `pending`, `processing`, `failed`, `succeeded`, `dead_letter` or `cancelled`. An unknown task returns `404` `TaskNotFound`. So do the cancel and requeue routes when the status of the task does not allow the action, or while a run is executing it.
+
+`503` `CoreFacadeUnavailable`: a core service the plugin needs is not available to it.
 
 Feature gates:
 - Disabled route features return `403` with `E_FEATURE_DISABLED`.
@@ -765,7 +794,7 @@ Feature gates:
 - `enqueue` gates `POST /admin/tasks`.
 - `manage` gates `POST /admin/tasks/:id/cancel`.
 - `replay` gates `POST /admin/tasks/:id/requeue`.
-- `dispatch` gates `POST /admin/dispatch`.
+- `dispatch` gates `POST /admin/dispatch` and the job: when it is off, no task runs.
 
 Abilities enforced through core authz namespace `workers.`:
 - `workers.task.enqueue`
@@ -775,7 +804,11 @@ Abilities enforced through core authz namespace `workers.`:
 
 Execution model:
 - Generic queue with retries and dead-letter state.
-- Nothing runs in the background: `POST /admin/dispatch` runs the due tasks and returns `{ "data": { "processed", "succeeded", "failed", "deadLettered" } }`. It starts no new task after 10 seconds. The rest stays due.
+- Only the job `workers:dispatch-tasks` runs tasks. Schedule it every minute (see "Tâches planifiées des plugins" in the README): without it nothing runs.
+- `POST /admin/dispatch` makes up to `limit` tasks that wait for a retry due now, for the next run of the job. It returns `202` with `{ "data": { "due": 3 }, "message": "..." }`, where `due` counts all the due tasks of the tenant. A task scheduled for later keeps its time.
+- A run executes at most 100 tasks per tenant and starts none after 10 seconds. The rest stays due for the next run.
+- Execution is at least once: a task can run again after a retry, a requeue or an interrupted run. An `http_request` sends the header `x-saas-task-id`, the same for every attempt and after a requeue, which the payload cannot replace. The receiver must ignore the tasks it already handled.
+- Tasks run by priority. Among equal priorities, the hosts of `http_request` tasks take turns. A host that does not answer is not called again in the same run. In the next runs it gets one task, after the others whatever its priority, until it answers.
 - Handlers: `noop`, `fail_test`, `http_request`, `hook_action`.
 - A failed task is retried after 1, 5, 15 and 60 minutes, then every 6 hours, until `maxAttempts`. It is then `dead_letter`.
 - `http_request` only calls public HTTPS URLs. Refused: URLs with credentials, addresses that are not public (loopback, private, link-local, reserved, cloud metadata), and the ports 21, 22, 23, 25, 465, 587, 6379 and 11211. `http://localhost` is accepted outside production only.
@@ -809,23 +842,40 @@ Base prefix: `/api/v1/apps/wiki`
 | POST | `/pages/:id/unpublish` | Unpublish page |
 | GET | `/pages/:id/revisions` | List page revisions |
 | POST | `/pages/:id/revisions/:revisionId/restore` | Restore page revision |
-| POST | `/pages/:id/comments` | Reserved for the collab integration, not implemented (see below) |
-| POST | `/pages/:id/attachments` | Reserved for the files integration, not implemented (see below) |
+| POST | `/pages/:id/comments` | Comment on a page, through the collab plugin |
+| POST | `/pages/:id/attachments` | Attach a file of the files plugin to a page |
 
 Request bodies:
 - `POST /spaces`: `{ "name", "description"?, "slug"? }`. `name` has at most 120 characters, `description` 2000.
 - `POST /pages`: `{ "spaceId", "title", "body"?, "slug"? }`. `title` has at most 200 characters, `body` 1,000,000. Without `body`, or with an empty or `null` one, the page is created empty. A new page is a `draft`.
 - `PUT /pages/:id`: at least one of `title`, `body` and `slug`. An empty or `null` `body` clears the page.
+- `POST /pages/:id/comments`: `{ "body" }`, 10,000 characters at most.
+- `POST /pages/:id/attachments`: `{ "fileId" }`, the id of a file uploaded with the files plugin.
 
 Behavior:
 - Deleting a space also deletes its pages.
 - Restoring a revision returns `{ "data": { "page": { ... }, "restoredFrom": { ... } } }`, where `restoredFrom` is the revision.
-- `POST /pages/:id/comments` and `POST /pages/:id/attachments` create nothing yet. With their feature on, they return `403` `E_FEATURE_DISABLED` when the tenant has not enabled `collab` or `files`, and `503` `IntegrationUnavailable` otherwise.
+- Both routes need the right to write pages.
+
+Comments:
+- `201` with `{ "data": { "resourceType": "wiki_page", "resourceId": 12 }, "message": "..." }`: the collab plugin created the comment. Read it with `GET /api/v1/apps/collab/comments?resource_type=wiki_page&resource_id=12`.
+- `403` `E_FEATURE_DISABLED`: the tenant has not enabled the collab plugin.
+- `403` `Forbidden`: the role may not write pages, or collab refuses the comment (its `comments` or `mentions` feature is off, or the role may not comment).
+- `503` `IntegrationUnavailable`: the comment was not created for another reason, for example because collab does not run on the server.
+- Members mentioned in the comment are notified by a job (see [Collab Plugin](#collab-plugin)).
+
+Attachments:
+- `201` with `{ "data": { "id", "tenantId", "pageId", "fileId", "attachedByUserId", "createdAt" }, "message": "..." }`. Attaching the same file again returns the same attachment.
+- `403` `E_FEATURE_DISABLED`: the tenant has not enabled the files plugin.
+- `404` `FileNotFound`: the tenant has no such file.
+- `503` `IntegrationUnavailable`: the files plugin does not run on the server.
+- No route lists or removes attachments. Downloading the file still needs the read right of the files plugin.
 
 Errors:
 - `400` `ValidationError`
 - `403` `Forbidden`
-- `404` `SpaceNotFound`, `PageNotFound`, `RevisionNotFound`
+- `404` `SpaceNotFound`, `PageNotFound`, `RevisionNotFound`, `FileNotFound`
+- `503` `IntegrationUnavailable` (see above), `CoreFacadeUnavailable`: a core service the plugin needs is not available to it
 
 Feature gates:
 - Disabled route features return `403` with `E_FEATURE_DISABLED`.
@@ -853,6 +903,8 @@ Hooks:
 - `wiki:space.created`
 - `wiki:page.created`, `wiki:page.updated`, `wiki:page.deleted`, `wiki:page.published`
 - `wiki:page.render` (filter): applied to the page returned by `GET /pages/:id`
+- `wiki:page.comment.requested`: `{ tenantId, resourceType, resourceId, body, authorUserId, authorRole }`. A listener that cannot create the comment must throw
+- `wiki:page.comment.allowed` (filter): value `true`, with the same payload. Return `false` to refuse the comment
 
 ---
 
@@ -876,7 +928,7 @@ Base prefix: `/api/v1/apps/calendar`
 | DELETE | `/events/:id/recurrence` | Clear recurrence rule |
 | GET | `/admin/booking/config` | Read booking page config |
 | PUT | `/admin/booking/config` | Update booking page config |
-| POST | `/admin/reminders/dispatch` | Send the due reminders (`{ "limit"? }`, 200 at most) |
+| POST | `/admin/reminders/dispatch` | Send the due reminders now (`{ "limit"? }`, default 50, max 200) |
 | GET | `/public/booking/:tenantId/:pageSlug/slots` | Public: list available slots for a date (`?date=YYYY-MM-DD`) |
 | POST | `/public/booking/:tenantId/:pageSlug/reservations` | Public: reserve one slot |
 
@@ -891,12 +943,13 @@ Errors:
 - `400` `ValidationError`
 - `403` `Forbidden`
 - `404` `EventNotFound`
+- `503` `CoreFacadeUnavailable`: a core service the plugin needs is not available to it
 
 Feature gates:
 - Disabled route features return `403` with `E_FEATURE_DISABLED`.
 - `events` gates event CRUD routes.
 - `attendees` gates attendee and RSVP routes.
-- `reminders` gates reminder CRUD and dispatch route.
+- `reminders` gates reminder CRUD, the dispatch route and the job: when it is off, no reminder is sent.
 - `recurrence` gates recurrence set/clear routes. Off by default.
 - `booking` gates `/admin/booking/config` read/update.
 - Public booking routes return `403` `PluginDisabled` when the tenant has not enabled the plugin. The handler checks the `booking` feature and the page config.
@@ -917,16 +970,23 @@ Roles, unless the plugin config sets other rights in `rbac.roles`:
 - Only owners and admins can update the booking page and dispatch reminders.
 
 Reminders:
-- Nothing is sent in the background: `POST /admin/reminders/dispatch` sends the due reminders and returns `{ "data": { "processed", "sent", "failed", "retryScheduled" } }`.
-- The recipient gets a `calendar.reminder` notification that links to `/apps/calendar`. A reminder is attempted 5 times at most.
+- The job `calendar:send-reminders` sends the due reminders, 200 per tenant and run. Schedule it every minute (see "Tâches planifiées des plugins" in the README): without it no reminder is sent automatically.
+- `POST /admin/reminders/dispatch` does the same at once for the current tenant. It returns `{ "data": { "processed", "sent", "failed", "retryScheduled", "expired" }, "message": "..." }`.
+- The recipient gets a `calendar.event.reminder` notification that links to `/apps/calendar`. With the notifications plugin, a recipient can switch this type off.
+- No reminder is sent once the event has ended, or more than 5 minutes after it started. Such a reminder becomes `failed` and counts in `expired`.
+- A failed attempt is retried after 1, 5, 15 and 60 minutes. After 5 attempts the reminder is `failed` and is not tried again.
+- Changing the start time of the event makes its unsent reminders pending again, with 5 new attempts.
 
 Booking behavior:
 - `PUT /admin/booking/config` body: `{ "booking": { "enabled", "pageSlug", "title", "description", "timezone", "organizerUserId", "slotDurationMinutes", "bufferBeforeMinutes", "bufferAfterMinutes", "advanceNoticeMinutes", "maxDaysAhead", "availability": [{ "dayOfWeek": 1, "windows": [{ "start": "09:00", "end": "17:00" }] }] } }`. The page is off until `enabled` is `true`.
 - `slotDurationMinutes` is tenant-configured by admin, from 15 to 180. Out-of-range numbers are replaced by the default value, not refused.
 - The response is `{ "data": { "booking": { ... }, "publicUrlPath": "/book/{tenantId}/{pageSlug}" } }`.
+- The `date` of a slot request, the days and the windows of `availability` are in UTC. `timezone` is stored with the booking and shown, but it does not shift the slots.
+- `bufferBeforeMinutes` and `bufferAfterMinutes` keep time free around every confirmed event, those of the day before and after included.
 - The slots route returns `{ "data": { "title", "timezone", "slotDurationMinutes", "date", "slots": [{ "startAt", "endAt" }] } }`, with the tenant, slug and description of the page.
 - Public reservations are accepted only for generated slots matching that duration exactly.
 - Reservation body: `{ "name", "email", "startAt", "notes"? }`. Returns `201` with `{ "data": { "eventId", "startAt", "endAt", "guest" } }`.
+- The public routes need no sign-in. Like all public plugin routes, they accept 20 requests per minute per IP.
 - Two visitors cannot get the same slot: a slot that is taken or not offered returns `400` `ReservationFailed`.
 - An unknown or disabled page returns `404` `BookingPageNotFound`.
 
@@ -3784,7 +3844,7 @@ Response is a streamed text response (`text/plain; charset=utf-8`). `content` ha
 |--------|-------|---------|
 | `200` | | A ticket was created. A system message is added to the conversation. Response: `{ "data": { "escalated": true, "message": "..." } }` |
 | `404` | `NotFound` | Unknown conversation |
-| `409` | `AlreadyEscalated` | The conversation already has a ticket |
+| `409` | `AlreadyEscalated` | The conversation already has a ticket, or another request is creating it |
 | `503` | `TicketNotCreated` | No ticket: the support plugin is not installed, not enabled for the tenant, or failed. The request can be repeated |
 
 ### Tier Gating
@@ -3813,7 +3873,9 @@ When `required_tier_slug` is set on the provider config, conversation and messag
 
 Base prefix: `/api/v1/apps/notifications`
 
-All routes require authentication and the `preferences` feature to be enabled. Every role, viewers included, reads and changes its own preferences.
+All routes require authentication and the `preferences` feature to be enabled. Every role reads its own preferences. Every role except `viewer` changes them, custom roles included: a viewer gets `403` `AuthzDenied`.
+
+The preferences decide which in-app notifications are created, for the core and for every plugin.
 
 ### Preferences
 
@@ -3858,9 +3920,28 @@ Returns known notification types with descriptions and available channels:
 }
 ```
 
-Types: `messaging.message.received`, `collab.comment.created`, `collab.mention.created`, `calendar.event.reminder`, `calendar.event.invite`, `tenant.member.joined` (`in_app` only) and `tenant.invitation.received`.
+| Type | Channels | Sent when |
+|------|----------|-----------|
+| `messaging.message.received` | `in_app`, `email` | You receive a direct or group message |
+| `collab.mention.created` | `in_app`, `email` | You are mentioned in a comment |
+| `calendar.event.reminder` | `in_app`, `email` | An event is about to start |
+| `support.ticket.created` | `in_app` | Someone opens a support ticket (owners and admins) |
+| `support.ticket.updated` | `in_app` | The status of a ticket you opened changes |
+| `support.ticket.assigned` | `in_app` | A support ticket is assigned to you |
+| `support.comment.added` | `in_app` | Someone comments on a ticket you opened or are assigned to |
+| `forms.response.submitted` | `in_app` | Someone answers a form you own |
+| `wiki.page.published` | `in_app` | Someone publishes a wiki page you created |
+| `collab.comment.created`, `calendar.event.invite`, `tenant.invitation.received` | `in_app`, `email` | Never: nothing sends them today |
+| `tenant.member.joined` | `in_app` | Never: nothing sends it today |
 
-`PUT /preferences` also accepts types that are not in this list. The calendar plugin sends its reminders with the type `calendar.reminder`, so a preference for `calendar.event.reminder` does not apply to them.
+### Delivery
+
+- A notification is not created when its recipient switched off its type for `in_app`. This changes nothing for the other recipients.
+- A type without a saved preference is delivered, also when it is not in the list. `PUT /preferences` accepts such types.
+- The `email` channel is saved but has no effect: no notification is sent by e-mail.
+- When the tenant has not enabled the plugin, or when the preference cannot be read, the notification is delivered.
+- When the `preferences` feature is off, the saved preferences still apply, but users can no longer read or change them.
+- The plugin does this with the core filter `notification:deliver`.
 
 ### Database
 
@@ -3875,7 +3956,7 @@ Base prefix: `/api/v1/apps/messaging`
 
 All routes require authentication and the `messaging` feature to be enabled.
 
-Viewers are read-only: they can read conversations, mark them as read and leave them. Any other change returns `403` `Forbidden`. Custom roles can read and mark as read, but not leave.
+Viewers and custom roles are read-only: they can read conversations, mark them as read and leave them. Any other change returns `403` `Forbidden`.
 Only participants reach a conversation: the others get `403` `Forbidden`. An unknown conversation returns `404` `NotFound`.
 
 ### Conversations
@@ -4092,13 +4173,24 @@ A slug has at most 255 characters: letters of any alphabet, digits, `-` and `_`.
 }
 ```
 
-Returns `201`. The creator of the form gets a `forms.response.submitted` notification that links to `/apps/forms/<id>/responses`, and the `forms:response.submitted` hook runs. If either fails, the response is still saved.
+Returns `201`. The `forms:response.submitted` hook runs for every response. The creator of the form gets a `forms.response.submitted` notification that links to `/apps/forms/<id>/responses`, only for the first response of the form in each clock hour. It contains nothing the visitor sent. If the hook or the notification fails, the response is still saved.
+
+Limits, `422` `ValidationError` beyond them:
+- One answer per question.
+- `long_text`: 10,000 characters, `url`: 2048, `email`: 255, `phone` and `date`: 50, other texts: 1000. A longer option of the question raises its limit.
+- As many choices as the question has options, or 100 when it has none.
+- 100,000 characters for all the answers together.
+- `respondentEmail` and `respondentName`: 255 characters.
+
+Answers to questions that the form does not have are ignored, not refused. So is an invalid `durationSeconds`.
+
+Without `minValue` and `maxValue`, a `rating` goes from 0 to 5, an `opinion_scale` and an `nps` from 0 to 10.
 
 Errors of the public routes:
 - `400` `TenantRequired`: `:tenantId` is not a valid id
 - `403` `PluginDisabled`: the workspace has not enabled the plugin
 - `404` `FormNotFound`: no published form has this slug
-- `422` `ValidationError`: a required answer or e-mail is missing, or an e-mail, URL, number or scale value is invalid
+- `422` `ValidationError`: a required answer or e-mail is missing, an answer is over a limit above, or an e-mail (`respondentEmail` included), URL, number or scale value is invalid
 - `422` `FormClosed`: the form reached `maxResponses`
 - `429` `RateLimited`: more than 10 submissions per minute
 
@@ -4204,7 +4296,7 @@ Assigning an `open` ticket moves it to `in_progress`. The assignee must be a mem
 
 ### Auto-close
 
-The job `support:auto-close-resolved` closes the tickets that have been resolved for `autoCloseAfterDays` days. It only runs when the operator schedules `node ace plugins:run-jobs` (see "Tâches planifiées des plugins" in the README), for example every hour:
+The job `support:auto-close-resolved` closes the tickets that have been resolved for `autoCloseAfterDays` days without any activity during that time. Activity is every entry of the ticket's activity log: comments, internal notes included, and changes of status, priority or assignee. Each one restarts the delay. The job only runs when the operator schedules `node ace plugins:run-jobs` (see "Tâches planifiées des plugins" in the README), for example every hour:
 
 ```bash
 node ace plugins:run-jobs support support:auto-close-resolved
@@ -4238,7 +4330,7 @@ node ace plugins:run-jobs support support:auto-close-resolved
 - `support:csat.submitted` — when CSAT rating is submitted
 
 **Listened (consumed by support plugin):**
-- `chatbot:conversation.escalated` — creates a ticket from chatbot escalation, and fails when it cannot, so that the chatbot can tell the user
+- `chatbot:conversation.escalated` — creates a ticket from chatbot escalation, and fails when it cannot, so that the chatbot can tell the user. The ticket belongs to the user of the conversation, in the category `general` with the priority `normal` and no SLA target. It sends no notification and no `support:ticket.created` hook. If the escalation request fails afterwards, the ticket is undone
 - `team:member_removed` — unassigns the tickets of the removed member that are not resolved or closed. Only when the plugin is enabled at that time
 
 ### Chatbot Escalation Route
@@ -4261,7 +4353,7 @@ node ace plugins:run-jobs support support:auto-close-resolved
 
 Base prefix: `/api/v1/apps/referrals`
 
-A tenant shares a referral link. When a tenant that signed up with it pays an invoice, the referrer gets a payout.
+A tenant shares a referral link. When a tenant that signed up with it pays its first invoice, the referrer gets a payout. Today the core does not send the referral code at sign-up, so no sign-up is attributed and no automatic payout is created (see Attribution).
 
 ### Routes
 
@@ -4271,7 +4363,7 @@ A tenant shares a referral link. When a tenant that signed up with it pays an in
 | POST | `/public/visits` | Record a visit of a referral link | Public, no tenant needed |
 | GET | `/admin/settings` | Read the platform settings | App admin |
 | PUT | `/admin/settings` | Update the platform settings | App admin |
-| GET | `/admin/overview` | Figures of the current tenant (`?email=`) | App admin |
+| GET | `/admin/overview` | Figures of the current tenant (`?email=`, see below) | App admin |
 | PUT | `/admin/tenants/:tenantId/policy` | Set the policy of one tenant | App admin |
 | GET | `/admin/payouts` | List the payouts of the current tenant (`?status=`) | App admin |
 | POST | `/admin/payouts/manual` | Create a payout for the current tenant | App admin |
@@ -4323,11 +4415,12 @@ App admin means `user.role === 'admin'`, not the tenant role. Other users get `4
 ```json
 {
   "successEventDefault": "paid",
-  "attributionWindowDaysDefault": 7,
+  "attributionWindowDaysDefault": 60,
   "attributionModel": "last_click",
   "holdPeriodDays": 30,
   "benefitMode": "hybrid",
   "fixedAmountCents": 500,
+  "fixedAmountCurrency": "usd",
   "commissionPercent": 10,
   "payoutMethodDefault": "coupon",
   "autoRewardEnabled": true,
@@ -4335,12 +4428,49 @@ App admin means `user.role === 'admin'`, not the tenant role. Other users get `4
 }
 ```
 
-- These are the default values. An omitted field keeps its value.
-- `successEventDefault` is `visit`, `registration` or `paid`. It only decides what `successfulReferrals` counts in the overview: a payout always comes from a paid invoice.
+- These are the default values. An omitted field keeps its value. Only these settings and the policy of the tenant apply: the plugin's own configuration does not change them.
+- Amounts are in the smallest unit of the currency (cents for `usd`). `attributionWindowDaysDefault` and `holdPeriodDays` go from 1 to 365, `commissionPercent` from 0 to 100.
+- `successEventDefault` is `visit`, `registration` or `paid`. It decides what `successfulReferrals` counts, and so when `autoRewardMinSuccessfulReferrals` is reached. A payout always comes from a paid invoice.
 - `benefitMode` is `fixed`, `commission` (a percentage of the invoice) or `hybrid` (both added).
 - `payoutMethodDefault` is `coupon`, `cash` or `both`.
 - `holdPeriodDays` is the time between the invoice and the moment the payout is due.
-- `attributionWindowDaysDefault`, `autoRewardEnabled` and `autoRewardMinSuccessfulReferrals` are saved but have no effect yet.
+- `attributionWindowDaysDefault` is the longest time between the registration and the first payment, in days of 24 hours. A later first payment earns nothing. Set it longer than your longest free trial.
+- `autoRewardEnabled: false` still records the paid referrals but creates no payout: use `POST /admin/payouts/manual`. Turning it on again does not pay the referrals of the past.
+- `autoRewardMinSuccessfulReferrals`: payouts start with the referral that reaches this number. The ones before it never get a payout.
+- `fixedAmountCurrency` is the 3-letter currency of `fixedAmountCents`, and the default currency of manual payouts. A commission is in the currency of the invoice.
+- A payout that cannot be computed is created as `blocked`, for you to pay by hand: `currency_mismatch` (`hybrid`, with an invoice in another currency than `fixedAmountCurrency`; the amount is the commission alone) or `currency_unknown` (the invoice has no currency).
+
+#### GET `/admin/overview` response:
+
+```json
+{
+  "data": {
+    "rows": [
+      {
+        "tenantId": 12,
+        "referralCode": "r12-9f3ac1d2",
+        "visits": 40,
+        "registrations": 5,
+        "paid": 2,
+        "successfulReferrals": 2,
+        "averageLtvCents": 4900
+      }
+    ],
+    "bestReferrer": {
+      "tenantId": 12,
+      "referralCode": "r12-9f3ac1d2",
+      "visits": 40,
+      "registrations": 5,
+      "paid": 2,
+      "successfulReferrals": 2,
+      "averageLtvCents": 4900
+    }
+  }
+}
+```
+
+- `rows` only holds the current tenant. `bestReferrer` is the same row, or `null` when there is none.
+- `?email=` returns the row only when the e-mail address of the tenant's owner contains this text. It returns `403` `E_CAPABILITY_DENIED` when the plugin has no access to the users.
 
 #### PUT `/admin/tenants/:tenantId/policy` body:
 
@@ -4361,18 +4491,21 @@ App admin means `user.role === 'admin'`, not the tenant role. Other users get `4
 ```json
 {
   "amountCents": 1000,
+  "currency": "usd",
   "payoutMethod": "coupon",
   "note": "Goodwill"
 }
 ```
 
-Returns `201`. The payout is `pending` and due at once. `payoutMethod` is `coupon` by default.
+Returns `201`. The payout is `pending` and due at once. `payoutMethod` is `coupon` by default, `currency` is `fixedAmountCurrency`. `note` is optional.
 
 ### Payouts
 
+A payout has `id`, `tenantId`, `conversionId`, `payoutMethod`, `amountCents`, `currency`, `status`, `failureReason`, `holdReleaseAt` and `createdAt`. The response of the manual route has no `failureReason`.
+
 `status` is `pending`, `paid`, `reversed`, `blocked` or `failed`.
 
-`POST /admin/payouts/process` dispatches `referrals:payout.coupon.requested` or `referrals:payout.cash.requested` for each due payout, with `payoutId`, `tenantId` and `amountCents`. It returns:
+`POST /admin/payouts/process` dispatches `referrals:payout.coupon.requested` or `referrals:payout.cash.requested` for each due payout, with `payoutId`, `idempotencyKey`, `tenantId`, `amountCents` and `currency`. It returns:
 
 ```json
 {
@@ -4385,16 +4518,19 @@ Returns `201`. The payout is `pending` and due at once. `payoutMethod` is `coupo
 }
 ```
 
-- A payout is `paid` only when a listener of its hook succeeded. No bundled plugin listens to these hooks: without a plugin that pays, payouts stay `pending`.
-- A payout that nobody took counts in `unhandled` and is tried again 5 minutes later at the earliest, by the next call of the route. Nothing runs in the background.
-- `failureReason` in `GET /admin/payouts` tells why: `no_handler`, `handler_failed`, or `webhooks_plugin_required` (a `cash` payout needs the tenant to have enabled the webhooks plugin).
-- A listener can receive the same `payoutId` again, for example when the run fails after it paid. It must not pay twice.
+- A payout is `paid` only when its hook has at least one listener and all of them succeeded. A listener that does not pay must not throw. No bundled plugin listens to these hooks: without a plugin that pays, payouts stay `pending`.
+- When no listener succeeded, the payout stays `pending` and is tried again 5 minutes later at the earliest, by the next call of the route. Nothing runs in the background.
+- When some listeners succeeded and others failed, the payout becomes `failed` with `partially_handled`. It is not tried again: check by hand whether it was paid.
+- `unhandled` counts all the due payouts that the run did not pay.
+- `failureReason` in `GET /admin/payouts` tells why: `no_handler`, `handler_failed`, `partially_handled`, `webhooks_plugin_required` (a `cash` payout needs the tenant to have enabled the webhooks plugin), `fraud_blocked`, `currency_mismatch` or `currency_unknown`.
+- A listener can receive the same payout again, for example when the run fails after it paid. It must not pay the same `idempotencyKey` twice. A reward that is reversed and then created again has a new `payoutId` but keeps its `idempotencyKey`.
 
 ### Attribution
 
-- A registration is attributed when the `auth:registered` hook carries a `referralCode`. The core does not send it today, so sign-ups from a referral link are not attributed yet.
-- Each paid invoice of a referred tenant creates a payout for the referrer. The referred tenant does not need the plugin. While the referrer has it disabled, invoices create no payout.
-- A failed payment or a cancelled subscription of the referred tenant reverses the payouts that are not paid yet, even while the referrer has the plugin disabled.
+- A registration is attributed when the `auth:registered` hook carries a `referralCode`. The core does not send it today, so sign-ups from a referral link are not attributed. The rules below apply once it does.
+- A tenant belongs to the first referrer it is attributed to.
+- A referred tenant earns its referrer one payout, from its first paid invoice. Renewals earn nothing, and invoices of 0 are ignored. The referred tenant does not need the plugin. While the referrer has it disabled, invoices create no payout.
+- When a payment of the referred tenant fails or its subscription is cancelled, its `pending` or `failed` payout is reversed, even while the referrer has the plugin disabled. This only applies to the subscription the tenant pays for, and never to an invoice that is already paid. Its next paid invoice creates the payout again if `autoRewardEnabled` is on, without the methods already paid.
 
 ### Abilities
 
@@ -4417,6 +4553,7 @@ Returns `201`. The payout is `pending` and due at once. `payoutMethod` is `coupo
 
 - `plugin_referrals_profiles`, `plugin_referrals_visits`, `plugin_referrals_conversions`, `plugin_referrals_payouts` (tenant-scoped, RLS)
 - `plugin_referrals_admin_settings`, `plugin_referrals_conversion_index` (global)
+- The current schema version is 3. Run the migrations before starting the API with this version of the plugin.
 
 ---
 
@@ -4462,6 +4599,7 @@ Base prefix: `/api/v1/apps/experiments`
 | POST | `/events` | Track conversion/engagement event (experimentKey, eventType, eventValue, metadata) |
 
 - `/resolve` returns `{ "data": { "inExperiment": false } }` when the experiment does not exist, is not running, or does not include the user.
+- `eventType` has at most 100 characters. `eventValue` is a number, below 100,000,000,000.
 - `/events` returns `201`, or `404` `AssignmentNotFound` when the user has no variant of the experiment.
 
 ### Results (admin only)
@@ -4549,7 +4687,7 @@ POST /api/v1/apps/experiments/experiments/1/complete
 
 Admin-only routes check `user.role === 'admin'` (app-level admin, not tenant role). Regular users can only resolve variants and track events.
 
-App admins manage the experiments of every tenant. Resolving a variant and tracking an event find the experiment by key in any tenant. Assignments and events belong to the tenant of the user.
+App admins manage the experiments of every tenant. Resolving a variant and tracking an event find the experiment by key in any tenant. A user keeps the same variant in every tenant they use. The assignment belongs to the tenant where it was made, an event to the tenant of its request. Row level security keeps the rows of each tenant apart: only the queries of the plugin above read across tenants.
 
 ### Abilities
 

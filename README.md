@@ -344,11 +344,30 @@ node ace plugins:run-jobs                                      # toutes les tâc
 node ace plugins:run-jobs support support:auto-close-resolved  # une seule tâche d'un plugin
 ```
 
-Exemple de crontab, une fois par heure, depuis l'API compilée :
+Tâches des plugins fournis. Planifier seulement celles des plugins installés :
+
+| Plugin | Commande | Fréquence | Rôle, et maximum par tenant et par exécution |
+|--------|----------|-----------|----------------------------------------------|
+| support | `node ace plugins:run-jobs support support:auto-close-resolved` | toutes les heures | Ferme les tickets résolus et sans activité (200) |
+| webhooks | `node ace plugins:run-jobs webhooks webhooks:dispatch-deliveries` | chaque minute | Envoie les webhooks et leurs nouvelles tentatives (50) |
+| workers | `node ace plugins:run-jobs workers workers:dispatch-tasks` | chaque minute | Exécute les tâches en attente (100) |
+| calendar | `node ace plugins:run-jobs calendar calendar:send-reminders` | chaque minute | Envoie les rappels d'événements (200) |
+| collab | `node ace plugins:run-jobs collab collab:notify-mentions` | chaque minute | Notifie les mentions faites dans les commentaires du wiki (100) |
+
+**Sans planification, rien n'est envoyé** : ni webhook, ni tâche, ni rappel automatique, ni notification de ces mentions. Les
+tickets résolus ne sont jamais fermés.
+
+Exemple de crontab, depuis l'API compilée :
 
 ```
-0 * * * * cd /srv/app/apps/api/build && node ace plugins:run-jobs
+0 * * * * cd /srv/app/apps/api/build && node ace plugins:run-jobs support support:auto-close-resolved
+* * * * * cd /srv/app/apps/api/build && node ace plugins:run-jobs webhooks webhooks:dispatch-deliveries
+* * * * * cd /srv/app/apps/api/build && node ace plugins:run-jobs workers workers:dispatch-tasks
+* * * * * cd /srv/app/apps/api/build && node ace plugins:run-jobs calendar calendar:send-reminders
+* * * * * cd /srv/app/apps/api/build && node ace plugins:run-jobs collab collab:notify-mentions
 ```
+
+- Une tâche peut traiter plusieurs fois le même élément. Le travail d'un tenant est une seule transaction : si l'exécution est interrompue, il est annulé puis refait, alors que des envois sont peut-être déjà partis. Les systèmes qui reçoivent les webhooks et les requêtes des workers doivent ignorer les doublons, grâce aux en-têtes `x-saas-event-id` et `x-saas-task-id`.
 
 - Chaque tâche s'exécute une fois pour chaque tenant qui a activé le plugin, pour 4 tenants à la fois au maximum.
 - Une tâche déjà en cours, même sur un autre serveur, est ignorée : la commande peut être planifiée sur plusieurs machines.
@@ -356,8 +375,7 @@ Exemple de crontab, une fois par heure, depuis l'API compilée :
 - Avec un serveur PostgreSQL antérieur à la version 14, la commande échoue : la limite de temps n'y fonctionnerait pas.
 - Chaque exécution utilise en général jusqu'à 5 connexions à la base, 10 au maximum, en plus de celles de l'API.
 - Une tâche est limitée à 2 minutes par tenant. Au-delà, elle est notée en échec pour ce tenant, sa connexion à la base est fermée et la commande passe au tenant suivant. L'ordre des tenants est aléatoire : une exécution interrompue ne pénalise pas toujours les mêmes. Le code de la tâche ne peut pas être interrompu : il s'arrête seulement quand la commande se termine. Une boucle sans fin bloque la commande : prévoir aussi une limite de temps dans le planificateur.
-- Sans planification, rien ne s'exécute : par exemple, le plugin support ne ferme jamais les tickets résolus.
-- Pour le plugin support, une exécution par heure convient. Chacune ferme au plus 200 tickets par tenant, en commençant par ceux résolus depuis le plus longtemps. Le délai avant fermeture se règle par tenant, avec `autoCloseAfterDays` dans la configuration du plugin : 7 jours par défaut, `0` pour désactiver la fermeture.
+- Plugin support : les tickets résolus depuis le plus longtemps sont fermés en premier. Le délai avant fermeture repart à chaque activité sur le ticket. Il se règle par tenant, avec `autoCloseAfterDays` dans la configuration du plugin : 7 jours par défaut, `0` pour désactiver la fermeture.
 
 #### Stockage des fichiers (plugin files)
 
@@ -379,6 +397,7 @@ et les suppressions de fichiers répondent `503` `FilesConfigInvalid`.
 - Ces variables sont lues au démarrage : relancer l'API après une modification.
 - Changer de driver ou de dossier ne déplace pas les fichiers déjà enregistrés : les copier avant.
 - Avec plusieurs instances de l'API, le dossier de `local` doit être partagé entre elles.
+- L'API écrit d'abord chaque fichier envoyé dans le dossier temporaire du système (`TMPDIR`). Le plugin l'y supprime à la fin de l'envoi, mais une requête refusée avant d'atteindre le plugin (sans session, sans tenant, plugin ou fonctionnalité `uploads` désactivés) y laisse son fichier : nettoyer ce dossier régulièrement.
 - L'API refuse les requêtes multipart de plus de 20 Mo : augmenter seulement `FILES_MAX_FILE_SIZE_MB` ne suffit pas pour accepter des fichiers plus gros.
 
 ### Frontend
