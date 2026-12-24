@@ -5,13 +5,11 @@
  * check limits it to the plugins enabled for that tenant, with one query per dispatch.
  */
 
-import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
 import { ACTION_HOOKS, type HookTenantGate } from '@saas/plugins-core'
 import PluginState from '#models/plugin_state'
-import { setRlsContext } from '#utils/rls_context'
-import { currentTenantTransaction, waitForCommit } from '#utils/rls_transaction'
+import { waitForCommit } from '#utils/rls_transaction'
 import { isDetachedAction } from './plugin_hook_capabilities.js'
-import { withLookupTransaction } from './plugin_state_lookup.js'
+import { readPluginStates } from './plugin_state_lookup.js'
 
 export const allowEnabledPlugins: HookTenantGate = async ({ hookName, tenantId, pluginIds }) => {
   if (!isDetachedAction(hookName)) {
@@ -37,18 +35,12 @@ export async function findEnabledPlugins(
   tenantId: number,
   pluginIds: string[]
 ): Promise<ReadonlySet<string>> {
-  const query = async (client: TransactionClientContract): Promise<ReadonlySet<string>> => {
+  return readPluginStates(tenantId, async (client) => {
     const states = await PluginState.query({ client })
       .select('plugin_id')
       .where('tenant_id', tenantId)
       .where('enabled', true)
       .whereIn('plugin_id', pluginIds)
     return new Set(states.map((state) => state.pluginId))
-  }
-
-  const tenantTransaction = currentTenantTransaction(tenantId)
-  if (tenantTransaction) {
-    return query(tenantTransaction)
-  }
-  return withLookupTransaction((trx) => setRlsContext(trx, tenantId), query)
+  })
 }

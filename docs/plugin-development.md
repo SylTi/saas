@@ -681,6 +681,21 @@ export function register({ hooks }: ServerPluginContext): void {
 
 `app:resources.register` runs at boot and has no such argument.
 
+### Features in a listener
+
+A listener has no request context, but it sees the same feature switches as a route. Give `featurePolicy` the tenant of the event:
+
+```typescript
+export function register({ hooks, featurePolicy }: ServerPluginContext): void {
+  hooks.registerFilter('notification:deliver', async (deliver, { tenantId }) => {
+    if (!(await featurePolicy.has('preferences', { tenant: { id: tenantId } }))) return deliver
+    // ...
+  })
+}
+```
+
+The core then reads the stored configuration of your plugin for this tenant (`features.preferences`), on the connection of the caller. A feature that the configuration does not mention has its `defaultEnabled` value. Each call is one query, so ask only when the answer matters. This needs no database capability.
+
 ### Which tenants a handler runs for
 
 A hook dispatched for a tenant only reaches the plugins enabled for that tenant. The tenant is the `tenantId` of the payload, or the tenant of the request for hooks dispatched by a plugin. This applies to actions and to filters: a disabled plugin must neither act on the data of the tenant nor change what it sees, navigation items included. If the check itself fails, no plugin handler runs.
@@ -875,7 +890,7 @@ if (outcome && outcome.succeeded > 0) {
 
 `dispatchAction` resolves to `{ succeeded, failed }`, the number of handlers that ran and that threw. Both are `0` when no plugin enabled for the tenant listens and there is no [tenantless listener](#tenantless-listeners). It never rejects because of a handler, and does not tell which plugins ran or why one failed.
 
-**Await the dispatch before you run other queries.** The listeners use your `tenantDb`, each in a savepoint: a query you run at the same time is undone with a listener that fails. The host waits for a dispatch you did not await before it commits. Pass the same number of arguments each time, because the context of a listener comes right after them.
+**Await the dispatch before you run other queries.** The listeners use your `tenantDb`, each in a savepoint: a query you run at the same time is undone with a listener that fails. The host waits for a dispatch you did not await before it commits, also inside a nested transaction opened with a callback. Pass the same number of arguments each time, because the context of a listener comes right after them.
 
 If you dispatch or call a facade inside a nested transaction, open it with a callback, `ctx.tenantDb.transaction(async (trx) => { ... })`. With `const trx = await ctx.tenantDb.transaction()` the core cannot see it, and the two wait for each other forever.
 

@@ -53,6 +53,7 @@ const listenerManifest: PluginManifest = {
     { capability: 'app:routes', reason: 'Test' },
     { capability: 'app:db:read', reason: 'Test' },
   ],
+  features: { filtering: { defaultEnabled: true } },
 }
 
 /** Payloads the listener plugin received, by hook */
@@ -62,7 +63,10 @@ let listenerFails = false
 let answers: boolean[] = []
 let askedTenantIds: number[] = []
 /** What the listener answers when it is asked whether to deliver a notification */
-let decide: (tenantDb: TransactionClientContract) => Promise<boolean> = async () => true
+let decide: (
+  tenantDb: TransactionClientContract,
+  isFilteringOn: () => Promise<boolean>
+) => Promise<boolean> = async () => true
 let deliveriesAsked: object[] = []
 
 async function submit(ctx: HttpContext, { core }: ServerPluginContext): Promise<void> {
@@ -119,7 +123,7 @@ async function registerSender(context: ServerPluginContext): Promise<void> {
   )
 }
 
-function registerListener({ hooks, pluginState }: ServerPluginContext): void {
+function registerListener({ hooks, pluginState, featurePolicy }: ServerPluginContext): void {
   hooks.registerAction(
     'team:created',
     async (payload) => {
@@ -132,7 +136,9 @@ function registerListener({ hooks, pluginState }: ServerPluginContext): void {
   )
   hooks.registerFilter('notification:deliver', async (_deliver, notification, { tenantDb }) => {
     deliveriesAsked.push(notification)
-    return decide(tenantDb as TransactionClientContract)
+    return decide(tenantDb as TransactionClientContract, () =>
+      featurePolicy.has('filtering', { tenant: { id: notification.tenantId } })
+    )
   })
   for (const hook of [SUBMITTED, 'team:updated', 'team:created']) {
     hooks.registerAction(hook, (payload) => {
@@ -223,6 +229,30 @@ test.group('Plugin hooks and public tenant routes', (group) => {
     ])
     assert.equal(boundTo, String(tenant.id))
   })
+
+  test('a listener sees the feature switches of the tenant: {config}')
+    .with([
+      { config: { features: { filtering: false } }, isOn: false },
+      { config: { features: { filtering: true } }, isOn: true },
+      { config: { region: 'eu' }, isOn: true },
+      { config: null, isOn: true },
+    ])
+    .run(async ({ assert }, { config, isOn }) => {
+      await setPluginEnabled(tenant, SENDER, true)
+      await setPluginEnabled(tenant, LISTENER, true)
+      await adminDb()
+        .from('plugin_states')
+        .where({ tenant_id: tenant.id, plugin_id: LISTENER })
+        .update({ config })
+      // A listener that filters unless the tenant switched that off
+      decide = async (_tenantDb, isFilteringOn) => !(await isFilteringOn())
+
+      const response = await submitForm()
+
+      assert.equal(response.status, 201)
+      assert.deepEqual(response.body.data.sent, [{ status: isOn ? 'suppressed' : 'delivered' }])
+      assert.equal(await countNotifications(), isOn ? 0 : 1)
+    })
 
   test('a listener whose query fails and that {reaction} the error does not break the sender')
     .with([

@@ -1,11 +1,13 @@
 /**
  * Plugin State Lookup
  *
- * Database connections for reading the plugin states of another tenant than the caller's.
+ * Chooses the database connection for reading the plugin states of a tenant.
  */
 
 import db from '@adonisjs/lucid/services/db'
 import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
+import { setRlsContext } from '#utils/rls_context'
+import { currentTenantTransaction } from '#utils/rls_transaction'
 
 const LOOKUP_CONNECTION = 'plugin_state_lookup'
 const MAX_LOOKUP_CONNECTIONS = 2
@@ -19,7 +21,7 @@ const MAX_LOOKUP_CONNECTIONS = 2
  *
  * The callback must only run its queries: waiting for anything else could block this pool.
  */
-export async function withLookupTransaction<T>(
+async function withLookupTransaction<T>(
   applyContext: (trx: TransactionClientContract) => Promise<void>,
   callback: (trx: TransactionClientContract) => Promise<T>
 ): Promise<T> {
@@ -34,4 +36,21 @@ export async function withLookupTransaction<T>(
     await applyContext(trx)
     return callback(trx)
   })
+}
+
+/**
+ * Read the plugin states of a tenant: on the open transaction of the caller when it is bound to
+ * this tenant, otherwise on the separate pool.
+ *
+ * @param query - Must only run its query, see withLookupTransaction()
+ */
+export async function readPluginStates<T>(
+  tenantId: number,
+  query: (client: TransactionClientContract) => Promise<T>
+): Promise<T> {
+  const tenantTransaction = currentTenantTransaction(tenantId)
+  if (tenantTransaction) {
+    return query(tenantTransaction)
+  }
+  return withLookupTransaction((trx) => setRlsContext(trx, tenantId), query)
 }
