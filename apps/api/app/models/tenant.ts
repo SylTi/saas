@@ -94,15 +94,6 @@ export default class Tenant extends BaseModel {
   }
 
   /**
-   * Get all subscriptions for this tenant (including history)
-   *
-   * @param trx - Optional transaction client with RLS context set
-   */
-  async getSubscriptions(trx?: TransactionClientContract): Promise<Subscription[]> {
-    return Subscription.getAllForTenant(this.id, trx)
-  }
-
-  /**
    * Get the active subscription tier for this tenant
    *
    * @param trx - Optional transaction client with RLS context set
@@ -123,43 +114,6 @@ export default class Tenant extends BaseModel {
   }
 
   /**
-   * Check if tenant's subscription is expired
-   *
-   * @param trx - Optional transaction client with RLS context set
-   */
-  async isSubscriptionExpired(trx?: TransactionClientContract): Promise<boolean> {
-    const subscription = await this.getActiveSubscription(trx)
-    if (!subscription) return false
-    return subscription.isExpired()
-  }
-
-  /**
-   * Check if tenant has access to a specific tier
-   *
-   * @param tier - The tier to check access for
-   * @param trx - Optional transaction client with RLS context set
-   */
-  async hasAccessToTier(tier: SubscriptionTier, trx?: TransactionClientContract): Promise<boolean> {
-    const currentTier = await this.getSubscriptionTier(trx)
-    if (await this.isSubscriptionExpired(trx)) {
-      const freeTier = await SubscriptionTier.getFreeTier(trx)
-      return freeTier.hasAccessToTier(tier)
-    }
-    return currentTier.hasAccessToTier(tier)
-  }
-
-  /**
-   * Check if tenant has access to a tier by slug
-   *
-   * @param tierSlug - The tier slug to check access for
-   * @param trx - Optional transaction client with RLS context set
-   */
-  async hasAccessToTierBySlug(tierSlug: string, trx?: TransactionClientContract): Promise<boolean> {
-    const tier = await SubscriptionTier.findBySlugOrFail(tierSlug, trx)
-    return this.hasAccessToTier(tier, trx)
-  }
-
-  /**
    * Get effective max members based on subscription tier
    *
    * @param trx - Optional transaction client with RLS context set
@@ -168,21 +122,6 @@ export default class Tenant extends BaseModel {
     if (this.maxMembers !== null) return this.maxMembers
     const tier = await this.getSubscriptionTier(trx)
     return tier.maxTeamMembers
-  }
-
-  /**
-   * Check if tenant can add more members
-   *
-   * @param currentMemberCount - Current number of members
-   * @param trx - Optional transaction client with RLS context set
-   */
-  async canAddMember(
-    currentMemberCount: number,
-    trx?: TransactionClientContract
-  ): Promise<boolean> {
-    const max = await this.getEffectiveMaxMembers(trx)
-    if (max === null) return true // unlimited
-    return currentMemberCount < max
   }
 
   /**
@@ -217,12 +156,5 @@ export default class Tenant extends BaseModel {
    */
   isPersonal(): boolean {
     return this.type === 'personal'
-  }
-
-  /**
-   * Check if this is a team tenant
-   */
-  isTeam(): boolean {
-    return this.type === 'team'
   }
 }

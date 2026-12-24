@@ -37,26 +37,6 @@ export default class PaymentCustomer extends BaseModel {
   }
 
   /**
-   * Find or create a payment customer for a tenant
-   */
-  static async findOrCreateByTenant(
-    tenantId: number,
-    provider: string,
-    providerCustomerId: string
-  ): Promise<PaymentCustomer> {
-    const existing = await PaymentCustomer.findByTenant(tenantId, provider)
-    if (existing) {
-      return existing
-    }
-
-    return PaymentCustomer.create({
-      tenantId,
-      provider,
-      providerCustomerId,
-    })
-  }
-
-  /**
    * Update or create a payment customer for a tenant (upsert)
    */
   static async upsertByTenant(
@@ -77,18 +57,5 @@ export default class PaymentCustomer extends BaseModel {
       provider,
       providerCustomerId,
     })
-  }
-
-  /**
-   * Find by provider customer ID
-   */
-  static async findByProviderCustomerId(
-    provider: string,
-    providerCustomerId: string
-  ): Promise<PaymentCustomer | null> {
-    return PaymentCustomer.query()
-      .where('provider', provider)
-      .where('providerCustomerId', providerCustomerId)
-      .first()
   }
 }

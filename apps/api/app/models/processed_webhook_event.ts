@@ -30,36 +30,4 @@ export default class ProcessedWebhookEvent extends BaseModel {
     const event = await this.query().where('eventId', eventId).where('provider', provider).first()
     return event !== null
   }
-
-  /**
-   * Mark an event as processed
-   */
-  static async markAsProcessed(
-    eventId: string,
-    provider: string,
-    eventType?: string
-  ): Promise<ProcessedWebhookEvent> {
-    return this.create({
-      eventId,
-      provider,
-      eventType: eventType ?? null,
-      processedAt: DateTime.now(),
-    })
-  }
-
-  /**
-   * Clean up old processed events (for maintenance)
-   * Removes events older than the specified number of days
-   *
-   * @deprecated Use SystemOperationService.cleanupOldWebhookEvents() instead.
-   *             This method is kept for backwards compatibility but delegates to the service.
-   *
-   * NOTE: This is a system maintenance operation that runs outside HttpContext.
-   * Prefer using the centralized SystemOperationService for privileged operations.
-   */
-  static async cleanupOldEvents(daysOld: number = 30): Promise<number> {
-    // Import inline to avoid circular dependency
-    const { systemOps } = await import('#services/system_operation_service')
-    return systemOps.cleanupOldWebhookEvents(daysOld)
-  }
 }

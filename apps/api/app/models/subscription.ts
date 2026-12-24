@@ -60,13 +60,6 @@ export default class Subscription extends BaseModel {
   })
 
   /**
-   * Check if subscription is currently active
-   */
-  isActive(): boolean {
-    return this.status === 'active'
-  }
-
-  /**
    * Check if subscription is expired based on expires_at date
    */
   isExpired(): boolean {
@@ -98,23 +91,6 @@ export default class Subscription extends BaseModel {
       .preload('tier')
       .orderBy('createdAt', 'desc')
       .first()
-  }
-
-  /**
-   * Get all subscriptions for a tenant (including history)
-   *
-   * @param tenantId - The tenant to get subscriptions for
-   * @param trx - Optional transaction client with RLS context set
-   */
-  static async getAllForTenant(
-    tenantId: number,
-    trx?: TransactionClientContract
-  ): Promise<Subscription[]> {
-    const queryOptions = trx ? { client: trx } : {}
-    return this.query(queryOptions)
-      .withScopes((scopes) => scopes.forTenant(tenantId))
-      .preload('tier')
-      .orderBy('createdAt', 'desc')
   }
 
   /**
@@ -188,26 +164,6 @@ export default class Subscription extends BaseModel {
     await subscription.save()
     await subscription.load('tier')
     return subscription
-  }
-
-  /**
-   * Find subscription by provider subscription ID
-   *
-   * @param providerName - The payment provider name
-   * @param providerSubscriptionId - The provider's subscription ID
-   * @param trx - Optional transaction client with RLS context set
-   */
-  static async findByProviderSubscriptionId(
-    providerName: string,
-    providerSubscriptionId: string,
-    trx?: TransactionClientContract
-  ): Promise<Subscription | null> {
-    const queryOptions = trx ? { client: trx } : {}
-    return this.query(queryOptions)
-      .where('providerName', providerName)
-      .where('providerSubscriptionId', providerSubscriptionId)
-      .preload('tier')
-      .first()
   }
 
   /**

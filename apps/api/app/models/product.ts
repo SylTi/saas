@@ -40,19 +40,6 @@ export default class Product extends BaseModel {
   }
 
   /**
-   * Find product by provider product ID
-   */
-  static async findByProviderProductId(
-    provider: string,
-    providerProductId: string
-  ): Promise<Product | null> {
-    return this.query()
-      .where('provider', provider)
-      .where('providerProductId', providerProductId)
-      .first()
-  }
-
-  /**
    * Get all products for a provider with their tiers and prices
    */
   static async getProductsWithPrices(provider: string): Promise<Product[]> {

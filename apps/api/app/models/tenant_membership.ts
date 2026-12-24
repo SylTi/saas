@@ -40,11 +40,4 @@ export default class TenantMembership extends BaseModel {
   isAdmin(): boolean {
     return this.role === 'owner' || this.role === 'admin'
   }
-
-  /**
-   * Check if member is owner
-   */
-  isOwner(): boolean {
-    return this.role === 'owner'
-  }
 }

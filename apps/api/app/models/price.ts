@@ -61,28 +61,4 @@ export default class Price extends BaseModel {
       })
       .first()
   }
-
-  /**
-   * Get active prices for a product
-   */
-  static async getActiveForProduct(productId: number): Promise<Price[]> {
-    return this.query()
-      .where('productId', productId)
-      .where('isActive', true)
-      .orderBy('interval', 'asc')
-  }
-
-  /**
-   * Get all active prices for a provider
-   */
-  static async getActiveForProvider(provider: string): Promise<Price[]> {
-    return this.query()
-      .where('provider', provider)
-      .where('isActive', true)
-      .preload('product', (query) => {
-        query.preload('tier')
-      })
-      .orderBy('productId', 'asc')
-      .orderBy('interval', 'asc')
-  }
 }

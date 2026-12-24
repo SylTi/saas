@@ -116,28 +116,4 @@ export default class DiscountCodeUsage extends BaseModel {
     }
     return db.transaction(executeWithTransaction)
   }
-
-  /**
-   * Count usages by tenant and discount code (for billing limits)
-   */
-  static async countByTenantAndCode(tenantId: number, discountCodeId: number): Promise<number> {
-    const result = await this.query()
-      .where('discountCodeId', discountCodeId)
-      .where('tenantId', tenantId)
-      .count('* as total')
-
-    return Number(result[0].$extras.total)
-  }
-
-  /**
-   * @deprecated Use countByTenantAndCode - Tenant is the billing unit
-   */
-  static async countByUserAndCode(userId: number, discountCodeId: number): Promise<number> {
-    const result = await this.query()
-      .where('discountCodeId', discountCodeId)
-      .where('userId', userId)
-      .count('* as total')
-
-    return Number(result[0].$extras.total)
-  }
 }
