@@ -27,6 +27,25 @@ function findDiscountProblem(discount: {
   return null
 }
 
+function serializeDiscountCode(discountCode: DiscountCode): Record<string, unknown> {
+  return {
+    id: discountCode.id,
+    code: discountCode.code,
+    description: discountCode.description,
+    discountType: discountCode.discountType,
+    discountValue: discountCode.discountValue,
+    currency: discountCode.currency,
+    minAmount: discountCode.minAmount,
+    maxUses: discountCode.maxUses,
+    maxUsesPerTenant: discountCode.maxUsesPerTenant,
+    timesUsed: discountCode.timesUsed,
+    expiresAt: discountCode.expiresAt?.toISO() ?? null,
+    isActive: discountCode.isActive,
+    createdAt: discountCode.createdAt.toISO(),
+    updatedAt: discountCode.updatedAt?.toISO() ?? null,
+  }
+}
+
 export default class DiscountCodesController {
   /**
    * List all discount codes (admin)
@@ -36,22 +55,7 @@ export default class DiscountCodesController {
     const discountCodes = await DiscountCode.query().orderBy('createdAt', 'desc')
 
     response.json({
-      data: discountCodes.map((code) => ({
-        id: code.id,
-        code: code.code,
-        description: code.description,
-        discountType: code.discountType,
-        discountValue: code.discountValue,
-        currency: code.currency,
-        minAmount: code.minAmount,
-        maxUses: code.maxUses,
-        maxUsesPerTenant: code.maxUsesPerTenant,
-        timesUsed: code.timesUsed,
-        expiresAt: code.expiresAt?.toISO() ?? null,
-        isActive: code.isActive,
-        createdAt: code.createdAt.toISO(),
-        updatedAt: code.updatedAt?.toISO() ?? null,
-      })),
+      data: discountCodes.map(serializeDiscountCode),
     })
   }
 
@@ -69,20 +73,7 @@ export default class DiscountCodesController {
 
     response.json({
       data: {
-        id: discountCode.id,
-        code: discountCode.code,
-        description: discountCode.description,
-        discountType: discountCode.discountType,
-        discountValue: discountCode.discountValue,
-        currency: discountCode.currency,
-        minAmount: discountCode.minAmount,
-        maxUses: discountCode.maxUses,
-        maxUsesPerTenant: discountCode.maxUsesPerTenant,
-        timesUsed: discountCode.timesUsed,
-        expiresAt: discountCode.expiresAt?.toISO() ?? null,
-        isActive: discountCode.isActive,
-        createdAt: discountCode.createdAt.toISO(),
-        updatedAt: discountCode.updatedAt?.toISO() ?? null,
+        ...serializeDiscountCode(discountCode),
         usages: usages.map((usage) => ({
           id: usage.id,
           tenantId: usage.tenantId,
@@ -144,22 +135,7 @@ export default class DiscountCodesController {
     }
 
     response.created({
-      data: {
-        id: discountCode.id,
-        code: discountCode.code,
-        description: discountCode.description,
-        discountType: discountCode.discountType,
-        discountValue: discountCode.discountValue,
-        currency: discountCode.currency,
-        minAmount: discountCode.minAmount,
-        maxUses: discountCode.maxUses,
-        maxUsesPerTenant: discountCode.maxUsesPerTenant,
-        timesUsed: discountCode.timesUsed,
-        expiresAt: discountCode.expiresAt?.toISO() ?? null,
-        isActive: discountCode.isActive,
-        createdAt: discountCode.createdAt.toISO(),
-        updatedAt: discountCode.updatedAt?.toISO() ?? null,
-      },
+      data: serializeDiscountCode(discountCode),
       message: 'Discount code created successfully',
     })
   }
@@ -208,22 +184,7 @@ export default class DiscountCodesController {
     await discountCode.save()
 
     response.json({
-      data: {
-        id: discountCode.id,
-        code: discountCode.code,
-        description: discountCode.description,
-        discountType: discountCode.discountType,
-        discountValue: discountCode.discountValue,
-        currency: discountCode.currency,
-        minAmount: discountCode.minAmount,
-        maxUses: discountCode.maxUses,
-        maxUsesPerTenant: discountCode.maxUsesPerTenant,
-        timesUsed: discountCode.timesUsed,
-        expiresAt: discountCode.expiresAt?.toISO() ?? null,
-        isActive: discountCode.isActive,
-        createdAt: discountCode.createdAt.toISO(),
-        updatedAt: discountCode.updatedAt?.toISO() ?? null,
-      },
+      data: serializeDiscountCode(discountCode),
       message: 'Discount code updated successfully',
     })
   }
