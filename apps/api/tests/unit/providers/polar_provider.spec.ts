@@ -1,16 +1,23 @@
 import { test } from '@japa/runner'
 import crypto from 'node:crypto'
+import sinon from 'sinon'
+import { DateTime } from 'luxon'
 import { Polar } from '@polar-sh/sdk'
 import PolarProvider from '#services/providers/polar_provider'
 import { mapProviderStatus } from '#services/providers/subscription_webhook_sync'
+import {
+  DRIVERS,
+  polarCheckout,
+  polarEvent,
+  useProviderEnv,
+} from '../../functional/helpers/subscription_webhook_fixtures.js'
+import { LOCAL_TIER_ID, localSubscription, recordWebhooks } from './helpers/webhook_recorder.js'
 import { routedHandlers } from './helpers/webhook_routing.js'
 
 /**
  * Unit tests for the Polar payment provider.
  *
- * These tests verify the webhook signature verification algorithm (Standard Webhooks / Svix),
- * event type mappings, and webhook body parsing without instantiating the full provider
- * (which requires Polar SDK + env vars).
+ * They run the real provider on signed payloads, with test credentials and without a database.
  *
  * Polar uses the Standard Webhooks spec:
  *   - Signature string is pipe-delimited: "webhookId|timestamp|v1,BASE64_HMAC"
@@ -51,194 +58,65 @@ function routeEvent(eventType: string): Promise<string[]> {
 }
 
 test.group('Polar Provider - Webhook Signature Verification (Standard Webhooks)', () => {
+  const secretBytes = crypto.randomBytes(32)
+  const SECRET = `whsec_${secretBytes.toString('base64')}`
+  const PAYLOAD = '{"type":"checkout.updated","data":{"id":"ch_123","status":"succeeded"}}'
+  const timestamp = String(Math.floor(Date.now() / 1000))
+
+  function sign(content: string, key = secretBytes): string {
+    return crypto
+      .createHmac('sha256', key)
+      .update(`msg_01abc.${timestamp}.${content}`)
+      .digest('base64')
+  }
+
+  function verify(content: string, signature: string, secret = SECRET): Promise<boolean> {
+    const provider = Object.create(PolarProvider.prototype) as PolarProvider
+    return withEnv('POLAR_WEBHOOK_SECRET', secret, async () =>
+      provider.verifyWebhookSignature(content, signature)
+    )
+  }
+
   test('returns true for valid Standard Webhooks signature', async ({ assert }) => {
-    // The secret as stored (base64-encoded, optionally prefixed with whsec_)
-    const rawSecretBytes = crypto.randomBytes(32)
-    const base64Secret = rawSecretBytes.toString('base64')
-    const webhookSecret = `whsec_${base64Secret}`
-
-    const webhookId = 'msg_01abc'
-    const timestamp = String(Math.floor(Date.now() / 1000))
-    const payload = '{"type":"checkout.created","data":{"id":"ch_123","status":"succeeded"}}'
-
-    const signedContent = `${webhookId}.${timestamp}.${payload}`
-
-    // Decode secret (strip whsec_ prefix, then base64 decode)
-    const secretBytes = Buffer.from(base64Secret, 'base64')
-
-    const expectedSignature = crypto
-      .createHmac('sha256', secretBytes)
-      .update(signedContent)
-      .digest('base64')
-
-    // Build the signature string in the format used by the provider
-    const signatureHeader = `v1,${expectedSignature}`
-    const fullSignature = `${webhookId}|${timestamp}|${signatureHeader}`
-
-    // Reproduce verification logic from PolarProvider.verifyWebhookSignature
-    const parts = fullSignature.split('|')
-    assert.equal(parts.length, 3)
-
-    const [parsedWebhookId, parsedTimestamp, parsedSignatureHeader] = parts
-    assert.equal(parsedWebhookId, webhookId)
-    assert.equal(parsedTimestamp, timestamp)
-    assert.isTrue(parsedSignatureHeader!.startsWith('v1,'))
-
-    const signatures = parsedSignatureHeader!.split(' ')
-    const recomputedContent = `${parsedWebhookId}.${parsedTimestamp}.${payload}`
-
-    const strippedSecret = webhookSecret.startsWith('whsec_')
-      ? webhookSecret.slice(6)
-      : webhookSecret
-    const decodedSecret = Buffer.from(strippedSecret, 'base64')
-
-    const recomputedSignature = crypto
-      .createHmac('sha256', decodedSecret)
-      .update(recomputedContent)
-      .digest('base64')
-
-    let verified = false
-    for (const sig of signatures) {
-      const [version, value] = sig.split(',')
-      if (version === 'v1' && value) {
-        const expected = Buffer.from(recomputedSignature)
-        const received = Buffer.from(value)
-        if (expected.length === received.length && crypto.timingSafeEqual(expected, received)) {
-          verified = true
-        }
-      }
-    }
-
-    assert.isTrue(verified)
+    assert.isTrue(await verify(PAYLOAD, `msg_01abc|${timestamp}|v1,${sign(PAYLOAD)}`))
   })
 
   test('returns false when signature was computed with a different secret', async ({ assert }) => {
-    const correctSecretBytes = crypto.randomBytes(32)
-    const wrongSecretBytes = crypto.randomBytes(32)
-
-    const webhookId = 'msg_02def'
-    const timestamp = String(Math.floor(Date.now() / 1000))
-    const payload = '{"type":"subscription.updated","data":{"id":"sub_456"}}'
-
-    const signedContent = `${webhookId}.${timestamp}.${payload}`
-
-    const correctSig = crypto
-      .createHmac('sha256', correctSecretBytes)
-      .update(signedContent)
-      .digest('base64')
-
-    const wrongSig = crypto
-      .createHmac('sha256', wrongSecretBytes)
-      .update(signedContent)
-      .digest('base64')
-
-    assert.notEqual(correctSig, wrongSig)
+    const wrong = sign(PAYLOAD, crypto.randomBytes(32))
+    assert.isFalse(await verify(PAYLOAD, `msg_01abc|${timestamp}|v1,${wrong}`))
   })
 
   test('returns false when payload has been tampered with', async ({ assert }) => {
-    const secretBytes = crypto.randomBytes(32)
-    const webhookId = 'msg_03ghi'
-    const timestamp = String(Math.floor(Date.now() / 1000))
-
-    const originalPayload = '{"type":"checkout.created","data":{"id":"ch_123"}}'
-    const tamperedPayload = '{"type":"checkout.created","data":{"id":"ch_999"}}'
-
-    const originalSig = crypto
-      .createHmac('sha256', secretBytes)
-      .update(`${webhookId}.${timestamp}.${originalPayload}`)
-      .digest('base64')
-
-    const tamperedSig = crypto
-      .createHmac('sha256', secretBytes)
-      .update(`${webhookId}.${timestamp}.${tamperedPayload}`)
-      .digest('base64')
-
-    assert.notEqual(originalSig, tamperedSig)
+    const tampered = PAYLOAD.replace('ch_123', 'ch_999')
+    assert.isFalse(await verify(tampered, `msg_01abc|${timestamp}|v1,${sign(PAYLOAD)}`))
   })
 
   test('returns false when pipe-delimited signature has wrong number of parts', async ({
     assert,
   }) => {
-    const invalidSignatures = ['only_one_part', 'two|parts', 'four|parts|here|extra']
-
-    for (const sig of invalidSignatures) {
-      const parts = sig.split('|')
-      assert.notEqual(parts.length, 3)
+    const signature = `v1,${sign(PAYLOAD)}`
+    const invalid = [
+      signature,
+      `${timestamp}|${signature}`,
+      `msg_01abc|${timestamp}|${signature}|x`,
+    ]
+    for (const value of [...invalid, `|${timestamp}|${signature}`, `msg_01abc||${signature}`]) {
+      assert.isFalse(await verify(PAYLOAD, value))
     }
   })
 
   test('returns false when signature version is not v1', async ({ assert }) => {
-    const signatureHeader = 'v2,someBase64Hash'
-    const signatures = signatureHeader.split(' ')
-
-    let foundV1 = false
-    for (const sig of signatures) {
-      const [version] = sig.split(',')
-      if (version === 'v1') {
-        foundV1 = true
-      }
-    }
-
-    assert.isFalse(foundV1)
-  })
-
-  test('handles whsec_ prefix stripping correctly', async ({ assert }) => {
-    const base64Secret = Buffer.from('test_secret_32_bytes_long_value!').toString('base64')
-    const prefixedSecret = `whsec_${base64Secret}`
-    const unprefixedSecret = base64Secret
-
-    const stripped1 = prefixedSecret.startsWith('whsec_') ? prefixedSecret.slice(6) : prefixedSecret
-    const stripped2 = unprefixedSecret.startsWith('whsec_')
-      ? unprefixedSecret.slice(6)
-      : unprefixedSecret
-
-    assert.equal(stripped1, base64Secret)
-    assert.equal(stripped2, base64Secret)
+    assert.isFalse(await verify(PAYLOAD, `msg_01abc|${timestamp}|v2,${sign(PAYLOAD)}`))
   })
 
   test('handles secret without whsec_ prefix', async ({ assert }) => {
-    const base64Secret = Buffer.from('plain_secret_no_prefix_here_abc').toString('base64')
-
-    const stripped = base64Secret.startsWith('whsec_') ? base64Secret.slice(6) : base64Secret
-
-    // Should remain unchanged since there's no whsec_ prefix
-    assert.equal(stripped, base64Secret)
-
-    const secretBytes = Buffer.from(stripped, 'base64')
-    assert.isTrue(secretBytes.length > 0)
+    const signature = `msg_01abc|${timestamp}|v1,${sign(PAYLOAD)}`
+    assert.isTrue(await verify(PAYLOAD, signature, secretBytes.toString('base64')))
   })
 
   test('supports multiple space-separated signature versions', async ({ assert }) => {
-    const secretBytes = crypto.randomBytes(32)
-    const webhookId = 'msg_04jkl'
-    const timestamp = String(Math.floor(Date.now() / 1000))
-    const payload = '{"type":"order.created","data":{"id":"ord_789"}}'
-
-    const signedContent = `${webhookId}.${timestamp}.${payload}`
-    const correctBase64 = crypto
-      .createHmac('sha256', secretBytes)
-      .update(signedContent)
-      .digest('base64')
-
-    // Simulate multiple signature versions (v1 appears twice)
-    const signatureHeader = `v1,wrongBase64Hash v1,${correctBase64}`
-
-    const signatures = signatureHeader.split(' ')
-    assert.equal(signatures.length, 2)
-
-    let verified = false
-    for (const sig of signatures) {
-      const [version, value] = sig.split(',')
-      if (version === 'v1' && value) {
-        const expected = Buffer.from(correctBase64)
-        const received = Buffer.from(value)
-        if (expected.length === received.length && crypto.timingSafeEqual(expected, received)) {
-          verified = true
-        }
-      }
-    }
-
-    assert.isTrue(verified)
+    const signature = `msg_01abc|${timestamp}|v1,wrongBase64Hash v1,${sign(PAYLOAD)}`
+    assert.isTrue(await verify(PAYLOAD, signature))
   })
 
   test('rejects stale timestamps outside tolerance window', async ({ assert }) => {
@@ -293,86 +171,69 @@ test.group('Polar Provider - Event Type Mapping', () => {
     })
 })
 
-test.group('Polar Provider - Webhook Payload Parsing', () => {
-  test('extracts tenant_id from checkout metadata', async ({ assert }) => {
-    const checkoutData = {
-      id: 'ch_01abc',
-      status: 'succeeded',
-      customer_id: 'cust_01xyz',
-      subscription_id: 'sub_01def',
-      product_price_id: 'price_01ghi',
-      metadata: {
-        tenant_id: '42',
-        tier_id: '3',
-      },
-    }
+test.group('Polar Provider - Webhook Payload Parsing', (group) => {
+  const input = {
+    subscriptionId: 'sub_01def',
+    priceId: 'price_01ghi',
+    tenantId: 42,
+    status: 'active',
+    periodEnd: DateTime.utc(2026, 4, 1),
+    at: DateTime.utc(2026, 3, 1),
+    customerId: 'cust_01xyz',
+  }
 
-    const metadata = (checkoutData.metadata as Record<string, string>) || {}
-    assert.exists(metadata.tenant_id)
-    assert.equal(metadata.tenant_id, '42')
+  let restoreEnv: () => void = () => {}
 
-    const tenantId = Number.parseInt(metadata.tenant_id, 10)
-    assert.equal(tenantId, 42)
-    assert.isFalse(Number.isNaN(tenantId))
+  group.each.setup(() => {
+    restoreEnv = useProviderEnv()
+  })
+  group.each.teardown(() => {
+    sinon.restore()
+    restoreEnv()
   })
 
-  test('extracts customer_id from checkout data', async ({ assert }) => {
-    const data = {
-      id: 'ch_01abc',
-      customer_id: 'cust_01xyz',
-    }
+  test('takes the tenant, customer, subscription and price from the checkout', async ({
+    assert,
+  }) => {
+    const recording = recordWebhooks()
+    const driver = DRIVERS.polar()
 
-    const customerId = data.customer_id as string
-    assert.exists(customerId)
-    assert.equal(customerId, 'cust_01xyz')
-  })
+    await driver.deliver(driver.started(input))
 
-  test('extracts subscription_id from checkout data', async ({ assert }) => {
-    const data = {
-      id: 'ch_01abc',
-      subscription_id: 'sub_01def',
-    }
-
-    const subscriptionId = data.subscription_id as string
-    assert.exists(subscriptionId)
-    assert.equal(subscriptionId, 'sub_01def')
+    assert.containSubset(recording.created, [{ tenantId: 42, providerSubscriptionId: 'sub_01def' }])
+    assert.include(recording.steps, 'customer cust_01xyz of 42 at polar')
+    assert.deepEqual(recording.prices, ['price_01ghi'])
   })
 
   test('uses webhook-id as idempotency key', async ({ assert }) => {
-    const webhookId = 'msg_01h9x7m5v7q7v7w9'
-    const timestamp = '1739200557'
-    const signatureHeader = 'v1,abc123base64'
+    const recording = recordWebhooks()
+    const payload = polarEvent('product.created', input.at, { id: 'prod_1' })
 
-    const fullSignature = `${webhookId}|${timestamp}|${signatureHeader}`
-    const parts = fullSignature.split('|')
+    await DRIVERS.polar().deliver(payload)
 
-    assert.equal(parts.length, 3)
-    assert.equal(parts[0], webhookId)
+    // The driver derives the webhook-id header from the payload
+    const webhookId = `msg_${crypto.createHash('sha256').update(payload).digest('hex')}`
+    assert.equal(recording.claims[0].eventId, webhookId)
   })
 
-  test('handles missing metadata gracefully', async ({ assert }) => {
-    const data: Record<string, unknown> = {
-      id: 'ch_01abc',
-      status: 'succeeded',
-    }
+  test('a succeeded checkout without tenant is refused', async ({ assert }) => {
+    recordWebhooks()
+    const checkout = { ...polarCheckout(input, 'succeeded'), metadata: undefined }
 
-    const metadata = (data.metadata as Record<string, string>) || {}
-    assert.deepEqual(metadata, {})
-    assert.isUndefined(metadata.tenant_id)
+    await assert.rejects(
+      () => DRIVERS.polar().deliver(polarEvent('checkout.updated', input.at, checkout)),
+      'Missing tenant_id in checkout metadata'
+    )
   })
 
-  test('handles checkout with non-succeeded status', async ({ assert }) => {
-    const data = {
-      id: 'ch_01abc',
-      status: 'pending',
-      metadata: {
-        tenant_id: '42',
-      },
-    }
+  test('ignores a checkout with non-succeeded status', async ({ assert }) => {
+    const recording = recordWebhooks()
 
-    const status = data.status as string | undefined
-    // The provider only processes 'succeeded' checkouts
-    assert.notEqual(status, 'succeeded')
+    await DRIVERS.polar().deliver(
+      polarEvent('checkout.updated', input.at, polarCheckout(input, 'confirmed'))
+    )
+
+    assert.deepEqual(recording.steps, ['commit'])
   })
 
   test('maps Polar status {providerStatus} to {expected}')
@@ -390,20 +251,16 @@ test.group('Polar Provider - Webhook Payload Parsing', () => {
       assert.equal(mapProviderStatus('polar', providerStatus), expected)
     })
 
-  test('extracts prices array from subscription data for plan change detection', async ({
-    assert,
-  }) => {
-    const subscriptionData = {
-      id: 'sub_01def',
-      status: 'active',
-      prices: [{ id: 'price_01ghi', amount: 1999, currency: 'usd', recurring_interval: 'month' }],
-      current_period_end: '2025-02-01T00:00:00Z',
-    }
+  test('reads the price of an updated subscription to detect a plan change', async ({ assert }) => {
+    const recording = recordWebhooks((calls) =>
+      localSubscription(calls, { tenantId: 42, tierId: 1, status: 'active', expiresAt: null })
+    )
+    const driver = DRIVERS.polar()
 
-    const prices = subscriptionData.prices as Array<Record<string, unknown>> | undefined
-    assert.exists(prices)
-    assert.equal(prices!.length, 1)
-    assert.equal(prices![0]?.id, 'price_01ghi')
+    await driver.deliver(driver.updated(input))
+
+    assert.deepEqual(recording.prices, ['price_01ghi'])
+    assert.equal(recording.hooks[0].payload.tierId, LOCAL_TIER_ID)
   })
 })
 
@@ -446,7 +303,12 @@ test.group('Polar Provider - Cancellation', () => {
 
 test.group('Polar Provider - Constructor Validation', () => {
   test('provider name is polar', async ({ assert }) => {
-    assert.equal('polar', 'polar')
+    const restoreEnv = useProviderEnv()
+    try {
+      assert.equal(new PolarProvider().name, 'polar')
+    } finally {
+      restoreEnv()
+    }
   })
 
   test('PaymentProviderConfigError has correct structure for polar', async ({ assert }) => {
