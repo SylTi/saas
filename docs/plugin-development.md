@@ -106,6 +106,8 @@ these allowlists for `kind` and `scopes`.
 
 **Consuming tokens in your plugin (server-side):**
 
+`authTokens.validateToken(ctx, input)` takes the route context first, like every `authTokens` method. It only works in an ordinary (non-public) plugin route, where the request is signed in and bound to a tenant: on a `public: true` route it throws `PluginActorRequiredError`. A token is only valid in the tenant of the request.
+
 ```typescript
 import type { ServerPluginContext } from '@saas/plugins-core'
 
@@ -116,7 +118,7 @@ export function register({ routes, authTokens }: ServerPluginContext): void {
       return ctx.response.status(401).send({ error: 'Unauthorized', message: 'Missing token' })
     }
 
-    const result = await authTokens.validateToken({
+    const result = await authTokens.validateToken(ctx, {
       tokenValue: token,
       kind: 'integration',
       requiredScopes: ['my-plugin:read'],
