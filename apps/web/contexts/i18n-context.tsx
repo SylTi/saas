@@ -6,6 +6,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react'
@@ -114,9 +115,16 @@ export function I18nProvider({ children, initialLocale }: I18nProviderProps): Re
     }
   }, [])
 
+  // True while the saved (or browser) locale is adopted, which is not a choice to save
+  const adoptingLocale = useRef(false)
+
+  // Every locale change, the host's setLocale or a plugin's setActiveLocale, is saved here
   useEffect(() => {
     const unsubscribe = subscribeToLocale((nextLocale) => {
       setLocaleState(nextLocale)
+      if (!adoptingLocale.current) {
+        writeLocaleCookie(nextLocale)
+      }
       if (typeof document !== 'undefined') {
         document.documentElement.lang = nextLocale
       }
@@ -128,19 +136,16 @@ export function I18nProvider({ children, initialLocale }: I18nProviderProps): Re
     const persisted = readLocaleCookie()
     const detected = persisted ?? detectNavigatorLocale()
     const resolved = normalizeLocale(detected)
+    adoptingLocale.current = true
     setActiveLocale(resolved)
+    adoptingLocale.current = false
     if (typeof document !== 'undefined') {
       document.documentElement.lang = resolved
     }
   }, [])
 
   const setLocale = useCallback((nextLocale: string) => {
-    const normalized = normalizeLocale(nextLocale)
-    setActiveLocale(normalized)
-    writeLocaleCookie(normalized)
-    if (typeof document !== 'undefined') {
-      document.documentElement.lang = normalized
-    }
+    setActiveLocale(normalizeLocale(nextLocale))
   }, [])
 
   const value = useMemo<I18nContextValue>(

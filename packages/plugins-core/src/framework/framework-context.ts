@@ -9,7 +9,8 @@
  * AppProviders component.
  */
 
-import { createContext, useContext, type ComponentType, type ReactNode } from 'react'
+import { createContext, useContext, useMemo, useSyncExternalStore, type ComponentType, type ReactNode } from 'react'
+import { getActiveLocale, setActiveLocale, subscribeToLocale } from '../i18n/index.js'
 
 /**
  * Router adapter interface.
@@ -68,16 +69,80 @@ export interface ThemeBridge {
 }
 
 /**
+ * Error a failed AuthBridge `api` request rejects with: the host's own API error.
+ * Narrow an unknown error with isPluginApiError().
+ */
+export interface PluginApiError extends Error {
+  name: 'ApiError'
+  /** HTTP status of the response */
+  statusCode: number
+  /** Error code from the response body ('UnknownError' when it has none) */
+  error: string
+  /** Validation errors, when the endpoint returns them */
+  errors?: Array<{ field: string; message: string; rule: string }>
+}
+
+/**
+ * True when `error` is the error a failed AuthBridge `api` request rejects with.
+ */
+export function isPluginApiError(error: unknown): error is PluginApiError {
+  return error instanceof Error && error.name === 'ApiError' && typeof (error as PluginApiError).statusCode === 'number'
+}
+
+/**
+ * Authenticated requester: the host's own API client, with the same session cookie,
+ * XSRF token and tenant header as the host's pages. Endpoints are API paths such as '/api/v1/...'.
+ * A non-2xx response rejects with a PluginApiError.
+ */
+export interface PluginApiClient {
+  get<T>(endpoint: string): Promise<{ data?: T }>
+  post<T>(endpoint: string, body?: unknown): Promise<{ data?: T }>
+  put<T>(endpoint: string, body?: unknown): Promise<{ data?: T }>
+  delete<T>(endpoint: string): Promise<{ data?: T }>
+}
+
+/**
  * Auth bridge interface.
- * Lets the skeleton expose authentication state to plugins in a framework-agnostic way.
+ * Lets the skeleton expose the signed-in session to plugins in a framework-agnostic way.
  */
 export interface AuthBridge {
   /** Current authenticated user, or null if not logged in / still loading. */
-  user: { id: number; email: string; fullName: string | null; role: string } | null
+  user: {
+    id: number
+    email: string
+    fullName: string | null
+    role: string
+    /** Workspace (tenant) the user is working in, or null if none */
+    currentTenantId: number | null
+    /** That workspace, or null if none */
+    currentTenant: { id: number; name: string; type: 'personal' | 'team' } | null
+    /** Subscription tier that applies in that workspace; gate features on `level` */
+    effectiveSubscriptionTier: { slug: string; level: number }
+  } | null
   /** Whether the auth state is still being resolved. */
   isLoading: boolean
   /** Convenience flag: true when user is non-null. */
   isAuthenticated: boolean
+  /**
+   * Reload the user from the server (e.g. after changing their profile or workspace).
+   * Resolves with the reloaded user, or null when there is no signed-in account or no answer.
+   */
+  refreshUser: () => Promise<AuthBridge['user']>
+  /** End the session. The host updates its auth state; navigating afterwards is up to the caller. */
+  logout: () => Promise<void>
+  /** Authenticated requester bound to this session. */
+  api: PluginApiClient
+}
+
+/**
+ * Locale bridge interface.
+ * The page's language for the current render, the same value the host's own components use.
+ */
+export interface LocaleBridge {
+  /** Active locale (e.g. 'en', 'fr'), correct during the server render and the first client render */
+  locale: string
+  /** Change the language. The host applies it and saves it for the next server render. */
+  setLocale: (locale: string) => void
 }
 
 /**
@@ -95,6 +160,8 @@ export interface FrameworkContextValue {
   theme: ThemeBridge
   /** Auth bridge adapter (optional — absent in standalone / safe-mode) */
   auth?: AuthBridge
+  /** Locale bridge adapter (optional — absent in standalone mode) */
+  locale?: LocaleBridge
 }
 
 /**
@@ -126,16 +193,49 @@ export function useFrameworkRequired(): FrameworkContextValue {
   return context
 }
 
+function rejectNoHostSession(): Promise<never> {
+  return Promise.reject(new Error('usePluginAuth: no host session (not rendered inside the host app\'s FrameworkProvider)'))
+}
+
 /**
- * Hook to access auth state from the framework context.
- * Returns a safe default (loading, no user) when outside a FrameworkProvider.
+ * Returned by usePluginAuth() outside a FrameworkProvider: loading, no user,
+ * and every function rejects with an Error that says there is no host session.
+ */
+const NO_HOST_AUTH: AuthBridge = {
+  user: null,
+  isLoading: true,
+  isAuthenticated: false,
+  refreshUser: rejectNoHostSession,
+  logout: rejectNoHostSession,
+  api: {
+    get: rejectNoHostSession,
+    post: rejectNoHostSession,
+    put: rejectNoHostSession,
+    delete: rejectNoHostSession,
+  },
+}
+
+/**
+ * Hook to access the signed-in session from the framework context.
+ * Outside a FrameworkProvider it returns a default that stays loading with no user,
+ * and whose functions reject with an Error (no host session).
  *
  * Plugins should use this instead of importing the host app's auth context directly.
  */
 export function usePluginAuth(): AuthBridge {
   const fw = useContext(FrameworkContext)
-  if (!fw?.auth) {
-    return { user: null, isLoading: true, isAuthenticated: false }
-  }
-  return fw.auth
+  return fw?.auth ?? NO_HOST_AUTH
+}
+
+/**
+ * Hook to read and change the page's language.
+ * Inside the host it follows the host's locale, so the server render and the first client render
+ * already use the page's language. Outside a FrameworkProvider it falls back to
+ * getActiveLocale() / setActiveLocale() and re-renders when that locale changes.
+ */
+export function usePluginLocale(): LocaleBridge {
+  const fw = useContext(FrameworkContext)
+  const activeLocale = useSyncExternalStore(subscribeToLocale, getActiveLocale, getActiveLocale)
+  const fallback = useMemo<LocaleBridge>(() => ({ locale: activeLocale, setLocale: setActiveLocale }), [activeLocale])
+  return fw?.locale ?? fallback
 }
