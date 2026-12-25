@@ -7,6 +7,7 @@
 
 import type { NavItem, NavItemsContext, NavLinksConfig } from './types.js'
 import { translations } from './translations.js'
+import { insertLinks } from './insert-links.js'
 
 /**
  * Default configuration.
@@ -54,34 +55,7 @@ export function navItemsFilter(items: NavItem[], context?: NavItemsContext): Nav
   // Clone items to avoid mutation
   const result = [...items]
 
-  // Determine insertion position
-  const position = currentConfig.position ?? 'end'
-
-  if (position === 'start') {
-    // Insert at beginning
-    result.unshift(...customLinks)
-  } else if (position === 'end') {
-    // Insert at end
-    result.push(...customLinks)
-  } else if (position.startsWith('before:')) {
-    // Insert before specific item
-    const targetId = position.replace('before:', '')
-    const index = result.findIndex((item) => item.id === targetId)
-    if (index >= 0) {
-      result.splice(index, 0, ...customLinks)
-    } else {
-      result.push(...customLinks)
-    }
-  } else if (position.startsWith('after:')) {
-    // Insert after specific item
-    const targetId = position.replace('after:', '')
-    const index = result.findIndex((item) => item.id === targetId)
-    if (index >= 0) {
-      result.splice(index + 1, 0, ...customLinks)
-    } else {
-      result.push(...customLinks)
-    }
-  }
+  insertLinks(result, customLinks, currentConfig.position ?? 'end')
 
   // Sort by order if specified
   result.sort((a, b) => {

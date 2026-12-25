@@ -1,28 +1,10 @@
 /**
- * Navigation Types for Frontend
- *
- * Re-exports types from plugins-core and adds React-specific types.
+ * React-specific navigation types for the frontend.
+ * The shared navigation types come from @saas/plugins-core.
  */
 
 import type { LucideIcon } from 'lucide-react'
 import type { NavLabelKey } from '@saas/plugins-core'
-
-// Re-export all navigation types from plugins-core
-export type {
-  NavItem,
-  NavSection,
-  NavModel,
-  NavContext,
-  NavFilterContext,
-  NavArea,
-  NavBaselineProvider,
-} from '@saas/plugins-core'
-
-export {
-  RESERVED_SECTION_IDS,
-  MANDATORY_ITEMS,
-  DEFAULT_NAV_ORDER,
-} from '@saas/plugins-core'
 
 /**
  * React-specific NavItem with icon component.

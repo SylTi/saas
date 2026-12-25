@@ -24,6 +24,7 @@ import { Suspense } from 'react'
 import { getServerI18n } from '@/lib/i18n/server'
 import { loadPluginModule } from '@/lib/server/load-plugin-module'
 import { isSafeMode } from '@/lib/server/safe-mode'
+import { PluginNotice } from '@/components/plugin-notice'
 
 interface PluginPageProps {
   params: Promise<{
@@ -44,16 +45,7 @@ export default async function PluginPage({ params }: PluginPageProps): Promise<R
 
   // Safe mode: disable all plugin UIs
   if (isSafeMode()) {
-    return (
-      <div className="container mx-auto py-8">
-        <div className="rounded-lg border bg-destructive/10 p-6">
-          <h1 className="text-2xl font-semibold mb-4">{t('plugin.safeModeTitle')}</h1>
-          <p className="text-muted-foreground">
-            {t('plugin.safeModeMessage')}
-          </p>
-        </div>
-      </div>
-    )
+    return <PluginNotice title={t('plugin.safeModeTitle')} message={t('plugin.safeModeMessage')} />
   }
 
   // Load plugin manifest from the static registry
@@ -154,16 +146,10 @@ export default async function PluginPage({ params }: PluginPageProps): Promise<R
   // Error case - SECURITY: Don't expose runtime error details to end users
   // Only show a generic message - details are in server logs with error ID
   return (
-    <div className="container mx-auto py-8">
-      <div className="rounded-lg border bg-destructive/10 p-6">
-        <h1 className="text-2xl font-semibold mb-4">{t('plugin.errorTitle')}</h1>
-        <p className="text-muted-foreground">
-          {t('plugin.errorMessage')}
-        </p>
-        <p className="text-xs text-muted-foreground mt-2">
-          {t('plugin.errorId', { id: loadResult.errorId })}
-        </p>
-      </div>
-    </div>
+    <PluginNotice
+      title={t('plugin.errorTitle')}
+      message={t('plugin.errorMessage')}
+      detail={t('plugin.errorId', { id: loadResult.errorId })}
+    />
   )
 }
