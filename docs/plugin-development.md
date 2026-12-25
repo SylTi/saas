@@ -220,6 +220,14 @@ async up(): Promise<void> {
 }
 ```
 
+List every table in the manifest `tables`. When the API boots, after the schema version
+check, it runs `app.assert_tenant_scoped_table()` on each of them, except those also listed
+in `globalTables`. A table that is missing or not tenant-scoped (no `tenant_id NOT NULL`,
+RLS not enabled or not forced, no policy) stops the API in production. In development and
+test the boot goes on and logs an `ERROR` naming the plugin, the table and what is wrong.
+Ace commands such as `node ace migration:run` do not boot plugins, so they still work on a
+fresh database.
+
 ### Schema Versioning
 
 Each plugin tracks its schema version in `plugin_db_state`. The final migration of each release must bump the version using the core helper:

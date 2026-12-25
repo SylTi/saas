@@ -6,7 +6,8 @@
  *
  * CRITICAL: Plugin failures are isolated - one plugin failing does not crash the app.
  * An error that escapes boot() stops the API, so only failures of the plugin system
- * itself may escape (schema behind, main-app missing or broken in production).
+ * itself may escape (schema behind, main-app missing or broken in production, a declared
+ * plugin table not tenant-scoped in production).
  *
  * boot() writes to the console: the logger service only exists once the app has booted.
  */
@@ -22,6 +23,7 @@ import {
 } from '@saas/plugins-core'
 import { loadAllPluginManifests } from '@saas/config/plugins/server'
 import { pluginSchemaChecker } from './plugin_schema_checker.js'
+import { findUnscopedPluginTables } from './plugin_table_checker.js'
 import { pluginRouteMounter } from './plugin_route_mounter.js'
 import { pluginAbilityRegistry } from './plugin_ability_registry.js'
 import { connectListeners } from './plugin_hook_connection.js'
@@ -174,6 +176,10 @@ export default class PluginBootService {
       )
       await pluginSchemaChecker.checkCompatibility(pluginsWithMigrations)
     }
+
+    // 3.5 Check that declared plugin tables are tenant-scoped (FATAL in production)
+    console.log('[PluginBootService] Checking plugin tables are tenant-scoped...')
+    await this.checkPluginTables(registeredManifests, result)
 
     // 4. Tier C enterprise dependency check
     console.log('[PluginBootService] Checking Tier C enterprise dependencies...')
@@ -349,6 +355,33 @@ export default class PluginBootService {
     }
 
     return registeredManifests
+  }
+
+  /**
+   * Refuse to start in production when a declared plugin table is missing or not
+   * tenant-scoped: its rows would be visible to every tenant. Elsewhere it is only logged.
+   *
+   * @throws Error in production if any declared table fails the check
+   */
+  private async checkPluginTables(
+    manifests: PluginManifest[],
+    result: PluginBootResult
+  ): Promise<void> {
+    const problems = await findUnscopedPluginTables(manifests)
+    if (problems.length === 0) {
+      return
+    }
+
+    const message =
+      `Plugin tables are not tenant-scoped:\n  - ${problems.join('\n  - ')}\n` +
+      'Run the plugin migrations, and make each migration call app.apply_tenant_rls() ' +
+      'and app.assert_tenant_scoped_table() on the tables it creates.'
+    if (isProduction()) {
+      console.error(`[PluginBootService] FATAL: ${message}`)
+      throw new Error(message)
+    }
+    console.error(`[PluginBootService] ERROR: ${message}`)
+    result.warnings.push(message)
   }
 
   /**

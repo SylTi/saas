@@ -1,0 +1,58 @@
+/**
+ * Plugin Table Checker
+ *
+ * Boot-time check that every table a plugin declares exists and is tenant-scoped.
+ * Plugin migrations opt in to RLS by calling app.apply_tenant_rls(): this catches the
+ * ones that forgot, before their tables serve the rows of every tenant.
+ */
+
+import app from '@adonisjs/core/services/app'
+import type { Database } from '@adonisjs/lucid/database'
+import type { PluginManifest } from '@saas/plugins-core'
+
+/**
+ * Why a table is not tenant-scoped, or null when it is.
+ */
+async function findTableProblem(db: Database, tableName: string): Promise<string | null> {
+  // Not ?::regclass: it reads the name as SQL, folding case and splitting on dots.
+  // quote_ident() looks up the exact name, such as plugin_my-plugin_items.
+  const result = await db.rawQuery<{ rows: Array<{ oid: number | null }> }>(
+    'SELECT to_regclass(quote_ident(?))::oid AS oid',
+    [tableName]
+  )
+  const oid = result.rows[0]?.oid
+  if (!oid) {
+    return `Table "${tableName}" does not exist`
+  }
+
+  try {
+    await db.rawQuery('SELECT app.assert_tenant_scoped_table(?::oid::regclass)', [oid])
+    return null
+  } catch (error) {
+    return `Table "${tableName}": ${error instanceof Error ? error.message : String(error)}`
+  }
+}
+
+/**
+ * List the declared tables of these plugins that are missing or not tenant-scoped.
+ * Tables listed in globalTables are exempt.
+ */
+export async function findUnscopedPluginTables(manifests: PluginManifest[]): Promise<string[]> {
+  // Not the db service: it is only set once the app has booted, and this runs while it boots
+  const db: Database = await app.container.make('lucid.db')
+  const problems: string[] = []
+
+  for (const manifest of manifests) {
+    for (const { name } of manifest.tables ?? []) {
+      if (manifest.globalTables?.includes(name)) {
+        continue
+      }
+      const problem = await findTableProblem(db, name)
+      if (problem) {
+        problems.push(`[${manifest.pluginId}] ${problem}`)
+      }
+    }
+  }
+
+  return problems
+}
