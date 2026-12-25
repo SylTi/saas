@@ -1,12 +1,11 @@
 import type { HttpContext } from '@adonisjs/core/http'
 import { verifyMfaValidator, enableMfaValidator } from '#validators/auth'
 import MfaService from '#services/mfa_service'
-import { hasRecentSignIn } from '#services/session_user_provider'
+import { hasRecentSignIn, PENDING_CHANGE_LIFETIME_MS } from '#services/session_user_provider'
 import { AuditContext } from '#services/audit_context'
 import { AUDIT_EVENT_TYPES } from '#constants/audit_events'
 
 const MFA_SETUP_KEY = 'mfa_setup'
-const MFA_SETUP_LIFETIME_MS = 10 * 60 * 1000
 
 /**
  * Setup waiting for its first code. Kept in the encrypted session, so that the
@@ -52,7 +51,7 @@ export default class MfaController {
       userId: user.id,
       secret: setupData.secret,
       backupCodeHashes: this.mfaService.hashBackupCodes(setupData.backupCodes),
-      expiresAt: Date.now() + MFA_SETUP_LIFETIME_MS,
+      expiresAt: Date.now() + PENDING_CHANGE_LIFETIME_MS,
     } satisfies PendingMfaSetup)
 
     response.ok({

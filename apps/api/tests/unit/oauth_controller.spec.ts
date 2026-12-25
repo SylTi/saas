@@ -6,7 +6,7 @@ import User from '#models/user'
 import OAuthAccount from '#models/oauth_account'
 import { auditEventEmitter } from '#services/audit_event_emitter'
 import { signInPolicy, SignInPolicyUnavailableError } from '#services/sign_in_policy'
-import { RECENT_SIGN_IN_SECONDS } from '#services/session_user_provider'
+import { PENDING_CHANGE_LIFETIME_MS, RECENT_SIGN_IN_SECONDS } from '#services/session_user_provider'
 import { systemOps } from '#services/system_operation_service'
 import { sessionIdentifier } from './helpers/session.js'
 
@@ -109,6 +109,11 @@ function createLinkContext(sessionAge: number) {
     ...ctx,
     auth: { user: createUser(false), use: () => ({ sessionKeyName: 'auth_web' }) },
   }
+}
+
+/** What the session holds for a link that user 7 started, with the time left to finish it */
+function pendingLink(timeLeft = 1000): Record<string, { userId: number; expiresAt: number }> {
+  return { 'test-state': { userId: 7, expiresAt: Date.now() + timeLeft } }
 }
 
 function createUser(mfaEnabled: boolean): User {
@@ -365,10 +370,13 @@ test.group('OAuthController callback', (group) => {
       where: () => ({ where: () => ({ first: async () => null }) }),
     } as never)
     const ctx = createLinkContext(RECENT_SIGN_IN_SECONDS - 5)
+    sandbox.useFakeTimers({ now: Date.now(), toFake: ['Date'] })
 
     await controller.link(ctx as never)
 
-    assert.isTrue(ctx.session.put.calledOnceWithExactly('oauth_links', { 'test-state': 7 }))
+    assert.isTrue(
+      ctx.session.put.calledOnceWithExactly('oauth_links', pendingLink(PENDING_CHANGE_LIFETIME_MS))
+    )
   })
 
   test('link refuses a session that is not recent', async ({ assert }) => {
@@ -396,7 +404,7 @@ test.group('OAuthController callback', (group) => {
     const create = sandbox.stub(OAuthAccount, 'create').resolves(new OAuthAccount())
     const audit = sandbox.stub(auditEventEmitter, 'emit')
     const ctx = createCallbackContext({
-      session: { oauth_links: { 'test-state': 7 } },
+      session: { oauth_links: pendingLink() },
       signedInUser: createUser(false),
     })
 
@@ -427,7 +435,7 @@ test.group('OAuthController callback', (group) => {
   test('a link flow never signs in when its user is signed out', async ({ assert }) => {
     const findOrCreateUser = stubSignedInUser(createUser(false))
     const create = sandbox.stub(OAuthAccount, 'create')
-    const ctx = createCallbackContext({ session: { oauth_links: { 'test-state': 7 } } })
+    const ctx = createCallbackContext({ session: { oauth_links: pendingLink() } })
 
     await controller.callback(ctx as never)
 
@@ -436,6 +444,36 @@ test.group('OAuthController callback', (group) => {
     assert.isFalse(complete.called)
     assert.equal(redirectedTo(ctx).searchParams.get('error'), 'session_expired')
   })
+
+  for (const [name, links] of [
+    ['has expired', () => pendingLink(0)],
+    ['was stored without an end date', () => ({ 'test-state': 7 })],
+  ] as const) {
+    test(`a link that ${name} is refused and never signs in`, async ({ assert }) => {
+      const findOrCreateUser = stubSignedInUser(createUser(false))
+      const create = sandbox.stub(OAuthAccount, 'create')
+      const user = createUser(false)
+      const signedIn = createCallbackContext({
+        session: { oauth_links: links() },
+        signedInUser: user,
+      })
+      const signedOut = createCallbackContext({ session: { oauth_links: links() } })
+      const linkCallback = createCallbackContext({ session: { oauth_links: links() } })
+
+      await controller.callback(signedIn as never)
+      await controller.callback(signedOut as never)
+      await controller.linkCallback({ ...linkCallback, auth: { user } } as never)
+
+      assert.isFalse(create.called)
+      assert.isFalse(findOrCreateUser.called)
+      assert.isFalse(complete.called)
+      for (const ctx of [signedIn, linkCallback]) {
+        assert.equal(redirectedTo(ctx).pathname, '/auth/callback')
+        assert.equal(redirectedTo(ctx).searchParams.get('error'), 'Failed to link account')
+      }
+      assert.equal(redirectedTo(signedOut).searchParams.get('error'), 'session_expired')
+    })
+  }
 
   test('the link callback refuses a state that link() did not start', async ({ assert }) => {
     const create = sandbox.stub(OAuthAccount, 'create')
@@ -458,7 +496,7 @@ test.group('OAuthController callback', (group) => {
     const create = sandbox.stub(OAuthAccount, 'create').resolves(new OAuthAccount())
     sandbox.stub(auditEventEmitter, 'emit')
     const user = createUser(false)
-    const ctx = createCallbackContext({ session: { oauth_links: { 'test-state': 7 } } })
+    const ctx = createCallbackContext({ session: { oauth_links: pendingLink() } })
 
     await controller.linkCallback({ ...ctx, auth: { user } } as never)
     await controller.linkCallback({ ...ctx, auth: { user } } as never)

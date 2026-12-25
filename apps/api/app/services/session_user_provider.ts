@@ -12,6 +12,9 @@ export const MAX_SESSION_LIFETIME_SECONDS = 24 * 60 * 60
 /** How long a sign-in proves that the owner of the account is present */
 export const RECENT_SIGN_IN_SECONDS = 10 * 60
 
+/** How long the user has to finish a change that hasRecentSignIn() or a credential allowed */
+export const PENDING_CHANGE_LIFETIME_MS = 10 * 60 * 1000
+
 const SESSION_USER_ID = /^(\d+)\.(\d+)\.(\d+)$/
 
 function nowInSeconds(): number {
@@ -21,10 +24,10 @@ function nowInSeconds(): number {
 /**
  * Tell whether the current session was opened a few minutes ago.
  *
- * A session alone must not create a lasting way into the account, such as a second factor
- * or a linked provider: it may be stolen. Such an action needs a credential of the account
- * or a recent sign-in. Every session is opened by a sign-in, or by a request that checked a
- * credential.
+ * A session alone must not change how the account is signed in to, for example with a second
+ * factor or a linked provider: it may be stolen. Such an action needs a credential of the
+ * account or a recent sign-in. Every session is opened by a sign-in, or by a request that
+ * checked a credential. Auth tokens are not covered: a session is enough to create one.
  */
 export function hasRecentSignIn({ auth, session }: HttpContext): boolean {
   const match = SESSION_USER_ID.exec(String(session.get(auth.use('web').sessionKeyName)))

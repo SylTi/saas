@@ -6,7 +6,7 @@ import env from '#start/env'
 import User from '#models/user'
 import OAuthAccount from '#models/oauth_account'
 import AuthService from '#services/auth_service'
-import { hasRecentSignIn } from '#services/session_user_provider'
+import { hasRecentSignIn, PENDING_CHANGE_LIFETIME_MS } from '#services/session_user_provider'
 import SignInService from '#services/sign_in_service'
 import { createPersonalTenant } from '#services/personal_tenant'
 import { signInPolicy, SignInPolicyUnavailableError } from '#services/sign_in_policy'
@@ -37,6 +37,11 @@ const OAUTH_CALLBACKS_KEY = 'oauth_callbacks'
 // Session key for the flows started by link(), keyed by OAuth state.
 // Providers only know one callback URL, so sign-in and link flows both return to it.
 const OAUTH_LINKS_KEY = 'oauth_links'
+
+interface PendingLink {
+  userId: number
+  expiresAt: number
+}
 
 // Maximum number of pending OAuth flows to prevent session bloat
 // (session store is cookie-based, so total size must stay small).
@@ -306,46 +311,50 @@ export default class OAuthController {
    * Remember that a flow was started by link() for this user
    */
   private storeLinkFlow(state: string, userId: number, session: HttpContext['session']): void {
-    const links = (session.get(OAUTH_LINKS_KEY) as Record<string, number>) || {}
+    const links = (session.get(OAUTH_LINKS_KEY) as Record<string, PendingLink>) || {}
     this.limitPendingFlows(links)
-    links[state] = userId
+    links[state] = { userId, expiresAt: Date.now() + PENDING_CHANGE_LIFETIME_MS }
     session.put(OAUTH_LINKS_KEY, links)
   }
 
   /**
    * Get and remove the user who started a link flow.
    *
-   * @returns undefined when the state belongs to a sign-in flow
+   * @returns null when the link has expired, undefined when the state belongs to a sign-in flow
    */
   private consumeLinkFlow(
     state: string | null,
     session: HttpContext['session']
-  ): number | undefined {
-    const links = (session.get(OAUTH_LINKS_KEY) as Record<string, number>) || {}
+  ): number | null | undefined {
+    const links = (session.get(OAUTH_LINKS_KEY) as Record<string, PendingLink>) || {}
     if (!state || !Object.hasOwn(links, state)) {
       return undefined
     }
 
-    const { [state]: userId, ...remaining } = links
+    const { [state]: link, ...remaining } = links
     session.put(OAUTH_LINKS_KEY, remaining)
-    return userId
+    // Older sessions hold a plain user ID, without an end date: those links have expired too
+    return link.expiresAt > Date.now() ? link.userId : null
   }
 
   /**
    * Finish a flow started by link(). Never signs anyone in: when the user who
-   * started it is no longer signed in, the flow fails.
+   * started it is no longer signed in, or took too long, the flow fails.
    */
   private async finishLinkFlow(
     ctx: HttpContext,
     provider: SupportedProvider,
     oauth: OAuthDriver,
-    linkUserId: number
+    linkUserId: number | null
   ): Promise<void> {
     const { auth, response } = ctx
     const isAuthenticated = await auth.use('web').check()
     const user = auth.use('web').user
-    if (!isAuthenticated || user?.id !== linkUserId) {
+    if (!isAuthenticated || !user || (linkUserId !== null && user.id !== linkUserId)) {
       return this.redirectToLoginWithError(response, 'session_expired')
+    }
+    if (linkUserId === null) {
+      return this.redirectWithError(response, 'Failed to link account')
     }
 
     return this.linkProviderAccount(ctx, provider, oauth, user)

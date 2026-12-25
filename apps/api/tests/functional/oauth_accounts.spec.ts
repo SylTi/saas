@@ -6,7 +6,7 @@ import OAuthAccount, { type OAuthProvider } from '#models/oauth_account'
 import type User from '#models/user'
 import { AUDIT_EVENT_TYPES } from '#constants/audit_events'
 import { AuditContext } from '#services/audit_context'
-import { RECENT_SIGN_IN_SECONDS } from '#services/session_user_provider'
+import { PENDING_CHANGE_LIFETIME_MS, RECENT_SIGN_IN_SECONDS } from '#services/session_user_provider'
 import { truncateAllTables } from '../bootstrap.js'
 import {
   adminDb,
@@ -151,6 +151,23 @@ for (const path of ['link/callback', 'callback']) {
 
       assert.isTrue(url.searchParams.has('error'))
       assert.deepEqual(await links(), [])
+    })
+
+    test('links nothing when the link was started too long ago', async ({ assert }) => {
+      const user = await createUser()
+      const browser = request.agent(BASE_URL)
+      const clock = sinon.useFakeTimers({ now: Date.now(), toFake: ['Date'] })
+      await signIn(browser, user)
+      const state = await startLink(browser)
+      clock.tick(PENDING_CHANGE_LIFETIME_MS)
+
+      const url = await finishLink(browser, path, { state, code: 'code' })
+
+      assert.equal(url.pathname, '/auth/callback')
+      assert.equal(url.searchParams.get('error'), 'Failed to link account')
+      assert.deepEqual(await links(), [])
+      const me = await browser.get('/api/v1/auth/me').expect(200)
+      assert.equal(me.body.data.id, user.id)
     })
 
     test('links nothing to a user who did not start the link', async ({ assert }) => {
