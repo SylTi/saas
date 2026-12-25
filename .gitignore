@@ -15,10 +15,15 @@ out/
 
 # Environment variables
 .env
-.env.local
-.env.development.local
-.env.test.local
-.env.production.local
+.env.*
+!.env.example
+!.env.test
+
+# Keys and cookie jars
+*.pem
+*.key
+*.cookies
+cookies.txt
 
 # Logs
 logs
@@ -55,6 +60,12 @@ packages/config/plugins.client.d.ts
 packages/config/plugins.config.d.ts
 packages/config/plugins.server.d.ts
 packages/config/plugins.migrations.d.ts
+packages/config/main-app.js
+packages/config/main-app.d.ts
+packages/config/main-app.d.ts.map
+packages/config/main-app.client.js
+packages/config/main-app.client.d.ts
+packages/config/main-app.client.d.ts.map
 
 # accidental generated artifacts under source trees
 packages/plugins-core/src/**/*.js
@@ -88,6 +99,7 @@ plugins/files/
 plugins/forms/
 plugins/messaging/
 plugins/notifications/
+plugins/referrals/
 plugins/support/
 plugins/webhooks/
 plugins/wiki/

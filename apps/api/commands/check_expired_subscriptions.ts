@@ -33,7 +33,7 @@ export default class CheckExpiredSubscriptions extends BaseCommand {
             )
           }
         } catch (error) {
-          this.logger.error(`Failed to send email to ${subscription.ownerEmail}: ${error}`)
+          this.logger.error(`Failed to send email for tenant ${subscription.tenantId}: ${error}`)
         }
       }
 

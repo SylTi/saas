@@ -1,6 +1,6 @@
 import { type ReactNode } from "react"
 import { redirect } from "next/navigation"
-import { verifyUserFromApi } from "@/lib/server/auth"
+import { verifySession } from "@/lib/server/auth"
 
 /**
  * Admin layout component (Server Component).
@@ -21,14 +21,18 @@ export default async function AdminLayout({
   children: ReactNode;
 }): Promise<React.ReactElement> {
   // API verification - always authoritative for admin access
-  const currentUser = await verifyUserFromApi()
+  const session = await verifySession()
 
-  if (!currentUser) {
+  if (session.status === "unauthenticated") {
     // No valid session - redirect to login
     redirect("/login")
   }
+  if (session.status === "unavailable") {
+    // The session may still be valid: show the error page, which offers a retry
+    throw new Error("Session verification is unavailable")
+  }
 
-  if (currentUser.role !== "admin") {
+  if (session.user.role !== "admin") {
     // User's actual role (from DB) is not admin
     redirect("/dashboard")
   }

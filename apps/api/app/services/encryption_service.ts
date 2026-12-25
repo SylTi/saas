@@ -15,7 +15,7 @@
  * Format: enc:v1:<keyId>:<saltB64>:<ivB64>:<tagB64>:<ctB64>
  */
 
-import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from 'node:crypto'
+import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes } from 'node:crypto'
 import env from '#start/env'
 
 const ALGORITHM = 'aes-256-gcm'
@@ -34,6 +34,11 @@ const BASE64_PATTERN = /^[A-Za-z0-9+/]+=*$/
 
 // Key ID pattern (alphanumeric, 1-16 chars)
 const KEY_ID_PATTERN = /^[a-zA-Z0-9]{1,16}$/
+
+// IDs once assigned by position in the key list (k1, k2, ...). They do not identify a key.
+const LEGACY_KEY_ID_PATTERN = /^k[1-9][0-9]*$/
+
+const KEY_ID_LENGTH = 12
 
 interface KeyEntry {
   id: string
@@ -95,6 +100,13 @@ export class EncryptionService {
   }
 
   /**
+   * Derive a key ID from the key content, so it survives reordering of the key list
+   */
+  private deriveKeyId(key: Buffer): string {
+    return createHash('sha256').update(key).digest('hex').slice(0, KEY_ID_LENGTH)
+  }
+
+  /**
    * Initialize keys from environment variables (lazy loading)
    */
   private initializeKeys(): void {
@@ -110,10 +122,10 @@ export class EncryptionService {
     // Support comma-separated keys for rotation: "newKey,oldKey"
     const keyStrings = keyString.split(',').map((k) => k.trim())
 
-    this._keys = keyStrings.map((k, i) => ({
-      id: `k${i + 1}`,
-      key: this.parseKeyString(k),
-    }))
+    this._keys = keyStrings.map((k) => {
+      const key = this.parseKeyString(k)
+      return { id: this.deriveKeyId(key), key }
+    })
 
     this._primaryKeyId = this._keys[0].id
     this._initialized = true
@@ -128,11 +140,15 @@ export class EncryptionService {
   }
 
   /**
-   * Get a key by ID (for decryption)
+   * Get the keys that may decrypt a value tagged with the given key ID.
+   * An unmatched legacy positional ID may refer to any configured key.
    */
-  private getKeyById(keyId: string): KeyEntry | undefined {
+  private getDecryptionKeys(keyId: string): KeyEntry[] {
     this.initializeKeys()
-    return this._keys.find((k) => k.id === keyId)
+    const match = this._keys.find((k) => k.id === keyId)
+    if (match) return [match]
+
+    return LEGACY_KEY_ID_PATTERN.test(keyId) ? this._keys : []
   }
 
   /**
@@ -209,8 +225,8 @@ export class EncryptionService {
     // parts[0] = 'enc', parts[1] = 'v1', parts[2] = keyId, parts[3-6] = crypto components
     const [, , keyId, saltB64, ivB64, authTagB64, ciphertext] = parts
 
-    const keyEntry = this.getKeyById(keyId)
-    if (!keyEntry) {
+    const candidateKeys = this.getDecryptionKeys(keyId)
+    if (candidateKeys.length === 0) {
       throw new Error('Failed to decrypt: unknown key ID')
     }
 
@@ -229,27 +245,33 @@ export class EncryptionService {
       throw new Error('Failed to decrypt: invalid payload')
     }
 
-    try {
-      const derivedKey = this.deriveKey(keyEntry.key, salt)
+    for (const { key } of candidateKeys) {
+      try {
+        const decipher = createDecipheriv(ALGORITHM, this.deriveKey(key, salt), iv, {
+          authTagLength: AUTH_TAG_LENGTH,
+        })
 
-      const decipher = createDecipheriv(ALGORITHM, derivedKey, iv, {
-        authTagLength: AUTH_TAG_LENGTH,
-      })
+        // Set AAD if provided
+        if (aad) {
+          decipher.setAAD(Buffer.from(aad, 'utf8'))
+        }
 
-      // Set AAD if provided
-      if (aad) {
-        decipher.setAAD(Buffer.from(aad, 'utf8'))
+        decipher.setAuthTag(authTag)
+
+        let decrypted = decipher.update(ciphertext, 'base64', 'utf8')
+        decrypted += decipher.final('utf8')
+
+        return decrypted
+      } catch {
+        // Auth tag mismatch: try the next candidate key
       }
-
-      decipher.setAuthTag(authTag)
-
-      let decrypted = decipher.update(ciphertext, 'base64', 'utf8')
-      decrypted += decipher.final('utf8')
-
-      return decrypted
-    } catch {
-      throw new Error('Failed to decrypt: invalid payload or wrong key')
     }
+
+    throw new Error(
+      candidateKeys.some((k) => k.id === keyId)
+        ? 'Failed to decrypt: invalid payload or wrong key'
+        : 'Failed to decrypt: unknown key ID, no configured key matches'
+    )
   }
 
   /**
@@ -306,6 +328,13 @@ export class EncryptionService {
     } catch {
       return false
     }
+  }
+
+  /**
+   * Check if a value is encrypted with the current primary key
+   */
+  isEncryptedWithPrimaryKey(value: string): boolean {
+    return this.isEncrypted(value) && value.split(':')[2] === this.getPrimaryKeyId()
   }
 
   /**

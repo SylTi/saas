@@ -8,19 +8,21 @@ import { toast } from 'sonner'
 import { Button } from '@saas/ui/button'
 import { Input } from '@saas/ui/input'
 import { Label } from '@saas/ui/label'
-import { Avatar, AvatarFallback, AvatarImage } from '@saas/ui/avatar'
 import { Separator } from '@saas/ui/separator'
 import { Alert, AlertDescription } from '@saas/ui/alert'
+import { UserAvatar } from '@/components/user-avatar'
 import { useAuth } from '@/contexts/auth-context'
 import { useI18n } from '@/contexts/i18n-context'
 import { authApi } from '@/lib/auth'
 import { ApiError } from '@/lib/api'
+import { getErrorMessage, toastApiError } from '@/lib/api-error'
 import { profileSchema, type ProfileFormData } from '@/lib/validations'
 
 export default function ProfilePage(): React.ReactElement {
   const { t } = useI18n('skeleton')
   const { user, refreshUser } = useAuth()
   const [error, setError] = useState<string | null>(null)
+  const [isResending, setIsResending] = useState(false)
 
   const {
     register,
@@ -38,33 +40,40 @@ export default function ProfilePage(): React.ReactElement {
   const onSubmit = async (data: ProfileFormData): Promise<void> => {
     try {
       setError(null)
-      await authApi.updateProfile({
-        fullName: data.fullName || undefined,
+      const updated = await authApi.updateProfile({
+        fullName: data.fullName ?? '',
         avatarUrl: data.avatarUrl || null,
       })
       await refreshUser()
+      if (!data.fullName && updated.fullName) {
+        setError(t('profile.nameNotCleared'))
+        return
+      }
       toast.success(t('profile.updateSuccess'))
     } catch (err) {
-      if (err instanceof ApiError) {
-        setError(err.message)
-      } else {
-        setError(t('common.unexpectedError'))
+      setError(getErrorMessage(err, t('common.unexpectedError')))
+    }
+  }
+
+  const handleResend = async (): Promise<void> => {
+    setIsResending(true)
+    try {
+      await authApi.resendVerification()
+      toast.success(t('profile.verificationSent'))
+    } catch (err) {
+      if (err instanceof ApiError && err.statusCode === 429) {
+        toast.error(t('profile.verificationLimit'))
+        return
       }
+      toastApiError(err, t('profile.verificationError'))
+    } finally {
+      setIsResending(false)
     }
   }
 
   if (!user) {
     return <></>
   }
-
-  const initials = user.fullName
-    ? user.fullName
-        .split(' ')
-        .map((n: string) => n[0])
-        .join('')
-        .toUpperCase()
-        .slice(0, 2)
-    : user.email[0].toUpperCase()
 
   return (
     <div>
@@ -82,15 +91,26 @@ export default function ProfilePage(): React.ReactElement {
 
         {/* Avatar Preview */}
         <div className="flex items-center gap-4">
-          <Avatar className="h-20 w-20">
-            <AvatarImage src={user.avatarUrl || undefined} alt={user.fullName || user.email} />
-            <AvatarFallback className="text-2xl">{initials}</AvatarFallback>
-          </Avatar>
+          <UserAvatar user={user} className="h-20 w-20" fallbackClassName="text-2xl" />
           <div>
             <p className="font-medium">{user.fullName || t('profile.noNameSet')}</p>
             <p className="text-sm text-muted-foreground">{user.email}</p>
             {!user.emailVerified && (
-              <p className="text-sm text-amber-600">{t('profile.emailNotVerified')}</p>
+              <>
+                <p className="text-sm text-amber-600">{t('profile.emailNotVerified')}</p>
+                {!user.hasPlaceholderEmail && (
+                  <Button
+                    type="button"
+                    variant="link"
+                    size="sm"
+                    className="h-auto p-0"
+                    onClick={handleResend}
+                    disabled={isResending}
+                  >
+                    {t('profile.resendVerification')}
+                  </Button>
+                )}
+              </>
             )}
           </div>
         </div>

@@ -48,7 +48,8 @@ export interface DiscountCodeUsageDTO {
   discountCodeId: number;
   tenantId: number;
   tenantName: string;
-  userId: number;
+  /** Null once the user is deleted */
+  userId: number | null;
   userEmail: string;
   usedAt: string;
   checkoutSessionId: string | null;

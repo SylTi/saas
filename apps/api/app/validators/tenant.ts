@@ -19,16 +19,6 @@ export const updateTenantValidator = vine.compile(
 )
 
 /**
- * Validator for adding a member to a tenant
- */
-export const addMemberValidator = vine.compile(
-  vine.object({
-    email: vine.string().email().normalizeEmail(),
-    role: vine.enum(['admin', 'member', 'viewer']).optional(),
-  })
-)
-
-/**
  * Validator for updating a tenant member's role
  */
 export const updateMemberRoleValidator = vine.compile(
@@ -38,23 +28,12 @@ export const updateMemberRoleValidator = vine.compile(
 )
 
 /**
- * Validator for sending a tenant invitation
+ * Validator for sending a tenant invitation.
+ * The controller stores the canonical form of the address, see canonicalizeEmail().
  */
 export const sendInvitationValidator = vine.compile(
   vine.object({
-    email: vine.string().email().normalizeEmail(),
+    email: vine.string().trim().email(),
     role: vine.enum(['admin', 'member', 'viewer']).optional(),
-  })
-)
-
-/**
- * Validator for updating tenant quota overrides
- */
-export const updateTenantQuotasValidator = vine.compile(
-  vine.object({
-    maxMembers: vine.number().min(1).nullable().optional(),
-    maxPendingInvitations: vine.number().min(1).nullable().optional(),
-    maxAuthTokensPerTenant: vine.number().min(1).nullable().optional(),
-    maxAuthTokensPerUser: vine.number().min(1).nullable().optional(),
   })
 )

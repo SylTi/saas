@@ -88,8 +88,12 @@ async function ensureXsrfToken(): Promise<string | null> {
   return getXsrfToken()
 }
 
+export type PageMeta = PaginatedResponse<unknown>["meta"];
+
 export interface ApiResponse<T> {
   data?: T;
+  /** Only on endpoints that paginate */
+  meta?: PageMeta;
   message?: string;
   error?: string;
   errors?: Array<{ field: string; message: string; rule: string }>;
@@ -113,99 +117,57 @@ async function handleResponse<T>(response: Response): Promise<ApiResponse<T>> {
     return {} as ApiResponse<T>
   }
 
-  const data = await response.json()
-
   if (!response.ok) {
+    // A reverse proxy can answer with HTML, so the body may not be JSON
+    const data = await response.json().catch(() => null)
     throw new ApiError(
       response.status,
-      data.error || "UnknownError",
-      data.message || "An error occurred",
-      data.errors,
+      data?.error || "UnknownError",
+      data?.message || "An error occurred",
+      data?.errors,
     )
   }
 
-  return data
+  return response.json()
+}
+
+async function request<T>(
+  method: "GET" | "POST" | "PUT" | "DELETE",
+  endpoint: string,
+  body?: unknown,
+): Promise<ApiResponse<T>> {
+  const xsrfToken = method === "GET" ? null : await ensureXsrfToken()
+  const tenantId = getTenantId()
+  const response = await fetch(`${API_BASE_URL}${endpoint}`, {
+    method,
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "application/json",
+      ...(xsrfToken ? { "X-XSRF-TOKEN": xsrfToken } : {}),
+      ...(tenantId ? { "X-Tenant-ID": tenantId } : {}),
+    },
+    credentials: "include",
+    body: body ? JSON.stringify(body) : undefined,
+  })
+
+  return handleResponse<T>(response)
 }
 
 export const api = {
-  /**
-   * GET request
-   */
   async get<T>(endpoint: string): Promise<ApiResponse<T>> {
-    const tenantId = getTenantId()
-    const response = await fetch(`${API_BASE_URL}${endpoint}`, {
-      method: "GET",
-      headers: {
-        "Content-Type": "application/json",
-        Accept: "application/json",
-        ...(tenantId ? { "X-Tenant-ID": tenantId } : {}),
-      },
-      credentials: "include",
-    })
-
-    return handleResponse<T>(response)
+    return request<T>("GET", endpoint)
   },
 
-  /**
-   * POST request
-   */
   async post<T>(endpoint: string, body?: unknown): Promise<ApiResponse<T>> {
-    const xsrfToken = await ensureXsrfToken()
-    const tenantId = getTenantId()
-    const response = await fetch(`${API_BASE_URL}${endpoint}`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Accept: "application/json",
-        ...(xsrfToken ? { "X-XSRF-TOKEN": xsrfToken } : {}),
-        ...(tenantId ? { "X-Tenant-ID": tenantId } : {}),
-      },
-      credentials: "include",
-      body: body ? JSON.stringify(body) : undefined,
-    })
-
-    return handleResponse<T>(response)
+    return request<T>("POST", endpoint, body)
   },
 
-  /**
-   * PUT request
-   */
   async put<T>(endpoint: string, body?: unknown): Promise<ApiResponse<T>> {
-    const xsrfToken = await ensureXsrfToken()
-    const tenantId = getTenantId()
-    const response = await fetch(`${API_BASE_URL}${endpoint}`, {
-      method: "PUT",
-      headers: {
-        "Content-Type": "application/json",
-        Accept: "application/json",
-        ...(xsrfToken ? { "X-XSRF-TOKEN": xsrfToken } : {}),
-        ...(tenantId ? { "X-Tenant-ID": tenantId } : {}),
-      },
-      credentials: "include",
-      body: body ? JSON.stringify(body) : undefined,
-    })
-
-    return handleResponse<T>(response)
+    return request<T>("PUT", endpoint, body)
   },
 
-  /**
-   * DELETE request
-   */
   async delete<T>(endpoint: string): Promise<ApiResponse<T>> {
-    const xsrfToken = await ensureXsrfToken()
-    const tenantId = getTenantId()
-    const response = await fetch(`${API_BASE_URL}${endpoint}`, {
-      method: "DELETE",
-      headers: {
-        "Content-Type": "application/json",
-        Accept: "application/json",
-        ...(xsrfToken ? { "X-XSRF-TOKEN": xsrfToken } : {}),
-        ...(tenantId ? { "X-Tenant-ID": tenantId } : {}),
-      },
-      credentials: "include",
-    })
-
-    return handleResponse<T>(response)
+    return request<T>("DELETE", endpoint)
   },
 }
 
@@ -218,8 +180,14 @@ import type {
   BillingSubscriptionDTO,
   SubscriptionTierDTO,
   PriceDTO,
+  PaymentInterval,
+  TaxBehavior,
   DiscountCodeDTO,
+  CreateDiscountCodeDTO,
+  UpdateDiscountCodeDTO,
   CouponDTO,
+  CreateCouponDTO,
+  UpdateCouponDTO,
   ValidateDiscountCodeResponse,
   RedeemCouponResponse,
   BalanceDTO,
@@ -229,12 +197,58 @@ import type {
   InvitationDetailsDTO,
   AcceptInvitationResponseDTO,
   TenantRole,
-  InvitationRole,
+  SendInvitationDTO,
   TenantQuotaSnapshotDTO,
   TenantQuotaOverridesDTO,
   AdminTenantDTO,
   AdminTenantQuotasDTO,
+  AdminUserDTO,
+  PaginatedResponse,
 } from "@saas/shared"
+
+/**
+ * The data of an answer that must have some
+ */
+async function requireData<T>(pending: Promise<ApiResponse<T>>, message: string): Promise<T> {
+  const { data } = await pending
+  if (!data) {
+    throw new Error(message)
+  }
+  return data
+}
+
+/**
+ * GET a list that is not paginated
+ */
+async function getList<T>(endpoint: string): Promise<T[]> {
+  const { data } = await api.get<T[]>(endpoint)
+  return data || []
+}
+
+/**
+ * GET one page of a paginated list
+ */
+async function getPage<T>(endpoint: string, page: number): Promise<PaginatedResponse<T>> {
+  const response = await api.get<T[]>(`${endpoint}?page=${page}`)
+  if (!response.data || !response.meta) {
+    throw new Error("Failed to get page")
+  }
+  return { data: response.data, meta: response.meta }
+}
+
+/**
+ * Sign out on every device, this one included
+ */
+export async function logoutEverywhere(): Promise<void> {
+  await api.post("/api/v1/auth/logout-all")
+}
+
+interface TenantQuotasDTO {
+  tenantId: number;
+  maxMembers: number | null;
+  quotaOverrides: TenantQuotaOverridesDTO;
+  quotas: TenantQuotaSnapshotDTO;
+}
 
 /**
  * Tenants API client
@@ -244,41 +258,31 @@ export const tenantsApi = {
    * Get all tenants for the current user
    */
   async list(): Promise<TenantDTO[]> {
-    const response = await api.get<TenantDTO[]>("/api/v1/tenants")
-    return response.data || []
+    return getList<TenantDTO>("/api/v1/tenants")
   },
 
   /**
    * Create a new tenant
    */
   async create(data: { name: string }): Promise<TenantDTO> {
-    const response = await api.post<TenantDTO>("/api/v1/tenants", data)
-    if (!response.data) {
-      throw new Error("Failed to create tenant")
-    }
-    return response.data
+    return requireData(api.post<TenantDTO>("/api/v1/tenants", data), "Failed to create tenant")
   },
 
   /**
    * Get a tenant by ID with members
    */
   async get(id: number): Promise<TenantWithMembersDTO> {
-    const response = await api.get<TenantWithMembersDTO>(`/api/v1/tenants/${id}`)
-    if (!response.data) {
-      throw new Error("Failed to get tenant")
-    }
-    return response.data
+    return requireData(
+      api.get<TenantWithMembersDTO>(`/api/v1/tenants/${id}`),
+      "Failed to get tenant",
+    )
   },
 
   /**
    * Update a tenant
    */
   async update(id: number, data: { name?: string }): Promise<TenantDTO> {
-    const response = await api.put<TenantDTO>(`/api/v1/tenants/${id}`, data)
-    if (!response.data) {
-      throw new Error("Failed to update tenant")
-    }
-    return response.data
+    return requireData(api.put<TenantDTO>(`/api/v1/tenants/${id}`, data), "Failed to update tenant")
   },
 
   /**
@@ -294,16 +298,6 @@ export const tenantsApi = {
   async switch(tenantId: number): Promise<void> {
     await api.post(`/api/v1/tenants/${tenantId}/switch`)
     setTenantId(tenantId)
-  },
-
-  /**
-   * Add a member to a tenant
-   */
-  async addMember(
-    tenantId: number,
-    data: { email: string; role?: TenantRole },
-  ): Promise<void> {
-    await api.post(`/api/v1/tenants/${tenantId}/members`, data)
   },
 
   /**
@@ -335,10 +329,7 @@ export const tenantsApi = {
    * Get pending invitations for a tenant
    */
   async getInvitations(tenantId: number): Promise<TenantInvitationDTO[]> {
-    const response = await api.get<TenantInvitationDTO[]>(
-      `/api/v1/tenants/${tenantId}/invitations`,
-    )
-    return response.data || []
+    return getList<TenantInvitationDTO>(`/api/v1/tenants/${tenantId}/invitations`)
   },
 
   /**
@@ -346,16 +337,12 @@ export const tenantsApi = {
    */
   async sendInvitation(
     tenantId: number,
-    data: { email: string; role?: InvitationRole },
+    data: SendInvitationDTO,
   ): Promise<{ invitationLink: string }> {
-    const response = await api.post<{ invitationLink: string }>(
-      `/api/v1/tenants/${tenantId}/invitations`,
-      data,
+    return requireData(
+      api.post<{ invitationLink: string }>(`/api/v1/tenants/${tenantId}/invitations`, data),
+      "Failed to send invitation",
     )
-    if (!response.data) {
-      throw new Error("Failed to send invitation")
-    }
-    return response.data
   },
 
   /**
@@ -368,55 +355,11 @@ export const tenantsApi = {
   /**
    * Get tenant quota usage and limits
    */
-  async getQuotas(tenantId: number): Promise<{
-    tenantId: number;
-    maxMembers: number | null;
-    quotaOverrides: TenantQuotaOverridesDTO;
-    quotas: TenantQuotaSnapshotDTO;
-  }> {
-    const response = await api.get<{
-      tenantId: number;
-      maxMembers: number | null;
-      quotaOverrides: TenantQuotaOverridesDTO;
-      quotas: TenantQuotaSnapshotDTO;
-    }>(`/api/v1/tenants/${tenantId}/quotas`)
-
-    if (!response.data) {
-      throw new Error("Failed to fetch tenant quotas")
-    }
-
-    return response.data
-  },
-
-  /**
-   * Update tenant quota overrides
-   */
-  async updateQuotas(
-    tenantId: number,
-    data: {
-      maxMembers?: number | null;
-      maxPendingInvitations?: number | null;
-      maxAuthTokensPerTenant?: number | null;
-      maxAuthTokensPerUser?: number | null;
-    },
-  ): Promise<{
-    tenantId: number;
-    maxMembers: number | null;
-    quotaOverrides: TenantQuotaOverridesDTO;
-    quotas: TenantQuotaSnapshotDTO;
-  }> {
-    const response = await api.put<{
-      tenantId: number;
-      maxMembers: number | null;
-      quotaOverrides: TenantQuotaOverridesDTO;
-      quotas: TenantQuotaSnapshotDTO;
-    }>(`/api/v1/tenants/${tenantId}/quotas`, data)
-
-    if (!response.data) {
-      throw new Error("Failed to update tenant quotas")
-    }
-
-    return response.data
+  async getQuotas(tenantId: number): Promise<TenantQuotasDTO> {
+    return requireData(
+      api.get<TenantQuotasDTO>(`/api/v1/tenants/${tenantId}/quotas`),
+      "Failed to fetch tenant quotas",
+    )
   },
 }
 
@@ -428,33 +371,27 @@ export const invitationsApi = {
    * Get invitation details by token
    */
   async getByToken(token: string): Promise<InvitationDetailsDTO> {
-    const response = await api.get<InvitationDetailsDTO>(
-      `/api/v1/invitations/${token}`,
+    return requireData(
+      api.get<InvitationDetailsDTO>(`/api/v1/invitations/${encodeURIComponent(token)}`),
+      "Failed to get invitation",
     )
-    if (!response.data) {
-      throw new Error("Failed to get invitation")
-    }
-    return response.data
   },
 
   /**
    * Accept an invitation
    */
   async accept(token: string): Promise<AcceptInvitationResponseDTO> {
-    const response = await api.post<AcceptInvitationResponseDTO>(
-      `/api/v1/invitations/${token}/accept`,
+    return requireData(
+      api.post<AcceptInvitationResponseDTO>(`/api/v1/invitations/${encodeURIComponent(token)}/accept`),
+      "Failed to accept invitation",
     )
-    if (!response.data) {
-      throw new Error("Failed to accept invitation")
-    }
-    return response.data
   },
 
   /**
    * Decline an invitation
    */
   async decline(token: string): Promise<void> {
-    await api.post(`/api/v1/invitations/${token}/decline`)
+    await api.post(`/api/v1/invitations/${encodeURIComponent(token)}/decline`)
   },
 }
 
@@ -466,8 +403,7 @@ export const billingApi = {
    * Get all billing tiers with prices (public)
    */
   async getTiers(): Promise<BillingTierDTO[]> {
-    const response = await api.get<BillingTierDTO[]>("/api/v1/billing/tiers")
-    return response.data || []
+    return getList<BillingTierDTO>("/api/v1/billing/tiers")
   },
 
   /**
@@ -478,42 +414,33 @@ export const billingApi = {
     successUrl: string;
     cancelUrl: string;
     discountCode?: string;
+    /** The API refuses a checkout without it */
+    tenantId?: number;
   }): Promise<CheckoutSessionDTO> {
-    const response = await api.post<CheckoutSessionDTO>(
-      "/api/v1/billing/checkout",
-      params,
+    return requireData(
+      api.post<CheckoutSessionDTO>("/api/v1/billing/checkout", params),
+      "Failed to create checkout session",
     )
-    if (!response.data) {
-      throw new Error("Failed to create checkout session")
-    }
-    return response.data
   },
 
   /**
    * Create a customer portal session
    */
   async createPortal(request: CreatePortalRequest): Promise<CustomerPortalDTO> {
-    const response = await api.post<CustomerPortalDTO>(
-      "/api/v1/billing/portal",
-      request,
+    return requireData(
+      api.post<CustomerPortalDTO>("/api/v1/billing/portal", request),
+      "Failed to create portal session",
     )
-    if (!response.data) {
-      throw new Error("Failed to create portal session")
-    }
-    return response.data
   },
 
   /**
    * Get current subscription status
    */
   async getSubscription(tenantId: number): Promise<BillingSubscriptionDTO> {
-    const response = await api.get<BillingSubscriptionDTO>(
-      `/api/v1/billing/subscription?tenantId=${tenantId}`,
+    return requireData(
+      api.get<BillingSubscriptionDTO>(`/api/v1/billing/subscription?tenantId=${tenantId}`),
+      "Failed to get subscription",
     )
-    if (!response.data) {
-      throw new Error("Failed to get subscription")
-    }
-    return response.data
   },
 
   /**
@@ -529,15 +456,13 @@ export const billingApi = {
   async validateDiscountCode(
     code: string,
     priceId: number,
+    /** The API refuses the request without it */
+    tenantId?: number,
   ): Promise<ValidateDiscountCodeResponse> {
-    const response = await api.post<ValidateDiscountCodeResponse>(
-      "/api/v1/billing/validate-discount-code",
-      { code, priceId },
+    return requireData(
+      api.post<ValidateDiscountCodeResponse>("/api/v1/billing/validate-discount-code", { code, priceId, tenantId }),
+      "Failed to validate discount code",
     )
-    if (!response.data) {
-      throw new Error("Failed to validate discount code")
-    }
-    return response.data
   },
 
   /**
@@ -547,27 +472,20 @@ export const billingApi = {
     code: string,
     tenantId?: number,
   ): Promise<RedeemCouponResponse> {
-    const response = await api.post<RedeemCouponResponse>(
-      "/api/v1/billing/redeem-coupon",
-      { code, tenantId },
+    return requireData(
+      api.post<RedeemCouponResponse>("/api/v1/billing/redeem-coupon", { code, tenantId }),
+      "Failed to redeem coupon",
     )
-    if (!response.data) {
-      throw new Error("Failed to redeem coupon")
-    }
-    return response.data
   },
 
   /**
    * Get current balance
    */
   async getBalance(tenantId: number): Promise<BalanceDTO> {
-    const response = await api.get<BalanceDTO>(
-      `/api/v1/billing/balance?tenantId=${tenantId}`,
+    return requireData(
+      api.get<BalanceDTO>(`/api/v1/billing/balance?tenantId=${tenantId}`),
+      "Failed to get balance",
     )
-    if (!response.data) {
-      throw new Error("Failed to get balance")
-    }
-    return response.data
   },
 }
 
@@ -579,10 +497,7 @@ export const adminBillingApi = {
    * List all subscription tiers
    */
   async listTiers(): Promise<SubscriptionTierDTO[]> {
-    const response = await api.get<SubscriptionTierDTO[]>(
-      "/api/v1/admin/tiers",
-    )
-    return response.data || []
+    return getList<SubscriptionTierDTO>("/api/v1/admin/tiers")
   },
 
   /**
@@ -598,14 +513,10 @@ export const adminBillingApi = {
     yearlyDiscountPercent?: number;
     isActive?: boolean;
   }): Promise<SubscriptionTierDTO> {
-    const response = await api.post<SubscriptionTierDTO>(
-      "/api/v1/admin/tiers",
-      data,
+    return requireData(
+      api.post<SubscriptionTierDTO>("/api/v1/admin/tiers", data),
+      "Failed to create tier",
     )
-    if (!response.data) {
-      throw new Error("Failed to create tier")
-    }
-    return response.data
   },
 
   /**
@@ -623,14 +534,10 @@ export const adminBillingApi = {
       isActive?: boolean;
     },
   ): Promise<SubscriptionTierDTO> {
-    const response = await api.put<SubscriptionTierDTO>(
-      `/api/v1/admin/tiers/${id}`,
-      data,
+    return requireData(
+      api.put<SubscriptionTierDTO>(`/api/v1/admin/tiers/${id}`, data),
+      "Failed to update tier",
     )
-    if (!response.data) {
-      throw new Error("Failed to update tier")
-    }
-    return response.data
   },
 
   /**
@@ -643,9 +550,8 @@ export const adminBillingApi = {
   /**
    * List all prices
    */
-  async listPrices(): Promise<PriceDTO[]> {
-    const response = await api.get<PriceDTO[]>("/api/v1/admin/prices")
-    return response.data || []
+  async listPrices(): Promise<StripePriceDTO[]> {
+    return getList<StripePriceDTO>("/api/v1/admin/prices")
   },
 
   /**
@@ -653,18 +559,15 @@ export const adminBillingApi = {
    */
   async createPrice(data: {
     productId: number;
+    provider: string;
     providerPriceId: string;
-    interval: "month" | "year";
+    interval: PaymentInterval;
     currency: string;
     unitAmount: number;
-    taxBehavior?: "inclusive" | "exclusive";
+    taxBehavior?: TaxBehavior;
     isActive?: boolean;
-  }): Promise<PriceDTO> {
-    const response = await api.post<PriceDTO>("/api/v1/admin/prices", data)
-    if (!response.data) {
-      throw new Error("Failed to create price")
-    }
-    return response.data
+  }): Promise<StripePriceDTO> {
+    return requireData(api.post<StripePriceDTO>("/api/v1/admin/prices", data), "Failed to create price")
   },
 
   /**
@@ -675,15 +578,11 @@ export const adminBillingApi = {
     data: {
       isActive?: boolean;
     },
-  ): Promise<PriceDTO> {
-    const response = await api.put<PriceDTO>(
-      `/api/v1/admin/prices/${id}`,
-      data,
+  ): Promise<StripePriceDTO> {
+    return requireData(
+      api.put<StripePriceDTO>(`/api/v1/admin/prices/${id}`, data),
+      "Failed to update price",
     )
-    if (!response.data) {
-      throw new Error("Failed to update price")
-    }
-    return response.data
   },
 
   /**
@@ -697,10 +596,7 @@ export const adminBillingApi = {
    * List all products (Stripe products linked to tiers)
    */
   async listProducts(): Promise<StripeProductDTO[]> {
-    const response = await api.get<StripeProductDTO[]>(
-      "/api/v1/admin/products",
-    )
-    return response.data || []
+    return getList<StripeProductDTO>("/api/v1/admin/products")
   },
 
   /**
@@ -711,14 +607,10 @@ export const adminBillingApi = {
     provider: string;
     providerProductId: string;
   }): Promise<StripeProductDTO> {
-    const response = await api.post<StripeProductDTO>(
-      "/api/v1/admin/products",
-      data,
+    return requireData(
+      api.post<StripeProductDTO>("/api/v1/admin/products", data),
+      "Failed to create product",
     )
-    if (!response.data) {
-      throw new Error("Failed to create product")
-    }
-    return response.data
   },
 
   /**
@@ -730,14 +622,10 @@ export const adminBillingApi = {
       providerProductId?: string;
     },
   ): Promise<StripeProductDTO> {
-    const response = await api.put<StripeProductDTO>(
-      `/api/v1/admin/products/${id}`,
-      data,
+    return requireData(
+      api.put<StripeProductDTO>(`/api/v1/admin/products/${id}`, data),
+      "Failed to update product",
     )
-    if (!response.data) {
-      throw new Error("Failed to update product")
-    }
-    return response.data
   },
 
   /**
@@ -754,32 +642,30 @@ export const adminBillingApi = {
 export interface StripeProductDTO {
   id: number;
   tierId: number;
+  tierSlug: string;
+  tierName: string;
   provider: string;
   providerProductId: string;
-  tier?: {
-    id: number;
-    name: string;
-    slug: string;
-  };
-  createdAt: string;
-  updatedAt: string | null;
 }
 
 /**
  * Stripe Price DTO for admin management (extended with provider info)
  */
-export interface StripePriceDTO {
-  id: number;
+export interface StripePriceDTO extends PriceDTO {
   productId: number;
+  tierSlug: string;
+  tierName: string;
   provider: string;
   providerPriceId: string;
-  interval: "month" | "year";
-  currency: string;
-  unitAmount: number;
-  taxBehavior: "inclusive" | "exclusive";
-  isActive: boolean;
-  createdAt: string;
-  updatedAt: string | null;
+}
+
+/**
+ * Admin API for listing users
+ */
+export const adminUsersApi = {
+  async listPage(page: number): Promise<PaginatedResponse<AdminUserDTO>> {
+    return getPage<AdminUserDTO>("/api/v1/admin/users", page)
+  },
 }
 
 /**
@@ -787,11 +673,10 @@ export interface StripePriceDTO {
  */
 export const adminTenantsApi = {
   /**
-   * List all tenants with admin details
+   * List one page of tenants with admin details
    */
-  async list(): Promise<AdminTenantDTO[]> {
-    const response = await api.get<AdminTenantDTO[]>("/api/v1/admin/tenants")
-    return response.data || []
+  async listPage(page: number): Promise<PaginatedResponse<AdminTenantDTO>> {
+    return getPage<AdminTenantDTO>("/api/v1/admin/tenants", page)
   },
 
   /**
@@ -808,13 +693,10 @@ export const adminTenantsApi = {
    * Get tenant quotas and effective limits (admin)
    */
   async getQuotas(id: number): Promise<AdminTenantQuotasDTO> {
-    const response = await api.get<AdminTenantQuotasDTO>(
-      `/api/v1/admin/tenants/${id}/quotas`,
+    return requireData(
+      api.get<AdminTenantQuotasDTO>(`/api/v1/admin/tenants/${id}/quotas`),
+      "Failed to fetch tenant quotas",
     )
-    if (!response.data) {
-      throw new Error("Failed to fetch tenant quotas")
-    }
-    return response.data
   },
 
   /**
@@ -822,87 +704,35 @@ export const adminTenantsApi = {
    */
   async updateQuotas(
     id: number,
-    data: {
-      maxMembers?: number | null;
-      maxPendingInvitations?: number | null;
-      maxAuthTokensPerTenant?: number | null;
-      maxAuthTokensPerUser?: number | null;
-    },
+    data: TenantQuotaOverridesDTO & { maxMembers?: number | null },
   ): Promise<AdminTenantQuotasDTO> {
-    const response = await api.put<AdminTenantQuotasDTO>(
-      `/api/v1/admin/tenants/${id}/quotas`,
-      data,
+    return requireData(
+      api.put<AdminTenantQuotasDTO>(`/api/v1/admin/tenants/${id}/quotas`, data),
+      "Failed to update tenant quotas",
     )
-    if (!response.data) {
-      throw new Error("Failed to update tenant quotas")
-    }
-    return response.data
   },
 }
-
-/** @deprecated Use adminTenantsApi instead */
-export const adminTeamsApi = adminTenantsApi
 
 /**
  * Admin API for managing discount codes
  */
 export const adminDiscountCodesApi = {
   async list(): Promise<DiscountCodeDTO[]> {
-    const response = await api.get<DiscountCodeDTO[]>(
-      "/api/v1/admin/discount-codes",
-    )
-    return response.data || []
+    return getList<DiscountCodeDTO>("/api/v1/admin/discount-codes")
   },
 
-  async get(id: number): Promise<DiscountCodeDTO> {
-    const response = await api.get<DiscountCodeDTO>(
-      `/api/v1/admin/discount-codes/${id}`,
+  async create(data: CreateDiscountCodeDTO): Promise<DiscountCodeDTO> {
+    return requireData(
+      api.post<DiscountCodeDTO>("/api/v1/admin/discount-codes", data),
+      "Failed to create discount code",
     )
-    if (!response.data) throw new Error("Failed to get discount code")
-    return response.data
   },
 
-  async create(data: {
-    code: string;
-    description?: string;
-    discountType: "percent" | "fixed";
-    discountValue: number;
-    currency?: string;
-    minAmount?: number;
-    maxUses?: number;
-    maxUsesPerUser?: number;
-    expiresAt?: string;
-    isActive?: boolean;
-  }): Promise<DiscountCodeDTO> {
-    const response = await api.post<DiscountCodeDTO>(
-      "/api/v1/admin/discount-codes",
-      data,
+  async update(id: number, data: UpdateDiscountCodeDTO): Promise<DiscountCodeDTO> {
+    return requireData(
+      api.put<DiscountCodeDTO>(`/api/v1/admin/discount-codes/${id}`, data),
+      "Failed to update discount code",
     )
-    if (!response.data) throw new Error("Failed to create discount code")
-    return response.data
-  },
-
-  async update(
-    id: number,
-    data: Partial<{
-      code: string;
-      description: string | null;
-      discountType: "percent" | "fixed";
-      discountValue: number;
-      currency: string | null;
-      minAmount: number | null;
-      maxUses: number | null;
-      maxUsesPerUser: number | null;
-      expiresAt: string | null;
-      isActive: boolean;
-    }>,
-  ): Promise<DiscountCodeDTO> {
-    const response = await api.put<DiscountCodeDTO>(
-      `/api/v1/admin/discount-codes/${id}`,
-      data,
-    )
-    if (!response.data) throw new Error("Failed to update discount code")
-    return response.data
   },
 
   async delete(id: number): Promise<void> {
@@ -915,46 +745,21 @@ export const adminDiscountCodesApi = {
  */
 export const adminCouponsApi = {
   async list(): Promise<CouponDTO[]> {
-    const response = await api.get<CouponDTO[]>("/api/v1/admin/coupons")
-    return response.data || []
+    return getList<CouponDTO>("/api/v1/admin/coupons")
   },
 
-  async get(id: number): Promise<CouponDTO> {
-    const response = await api.get<CouponDTO>(`/api/v1/admin/coupons/${id}`)
-    if (!response.data) throw new Error("Failed to get coupon")
-    return response.data
-  },
-
-  async create(data: {
-    code: string;
-    description?: string;
-    creditAmount: number;
-    currency?: string;
-    expiresAt?: string;
-    isActive?: boolean;
-  }): Promise<CouponDTO> {
-    const response = await api.post<CouponDTO>("/api/v1/admin/coupons", data)
-    if (!response.data) throw new Error("Failed to create coupon")
-    return response.data
-  },
-
-  async update(
-    id: number,
-    data: Partial<{
-      code: string;
-      description: string | null;
-      creditAmount: number;
-      currency: string;
-      expiresAt: string | null;
-      isActive: boolean;
-    }>,
-  ): Promise<CouponDTO> {
-    const response = await api.put<CouponDTO>(
-      `/api/v1/admin/coupons/${id}`,
-      data,
+  async create(data: CreateCouponDTO): Promise<CouponDTO> {
+    return requireData(
+      api.post<CouponDTO>("/api/v1/admin/coupons", data),
+      "Failed to create coupon",
     )
-    if (!response.data) throw new Error("Failed to update coupon")
-    return response.data
+  },
+
+  async update(id: number, data: UpdateCouponDTO): Promise<CouponDTO> {
+    return requireData(
+      api.put<CouponDTO>(`/api/v1/admin/coupons/${id}`, data),
+      "Failed to update coupon",
+    )
   },
 
   async delete(id: number): Promise<void> {
@@ -981,42 +786,30 @@ export interface CreateAuthTokenInput {
   expiresAt?: string;
 }
 
+function authTokenQuery({ pluginId, kind }: { pluginId: string; kind?: string }): string {
+  return new URLSearchParams({ pluginId, ...(kind ? { kind } : {}) }).toString()
+}
+
 export const authTokensApi = {
   async list(params: { pluginId: string; kind?: string }): Promise<AuthTokenDTO[]> {
-    const search = new URLSearchParams({ pluginId: params.pluginId });
-    if (params.kind) {
-      search.set("kind", params.kind);
-    }
-
-    const response = await api.get<AuthTokenDTO[]>(
-      `/api/v1/auth-tokens?${search.toString()}`,
-    );
-    return response.data || [];
+    return getList<AuthTokenDTO>(`/api/v1/auth-tokens?${authTokenQuery(params)}`)
   },
 
   async create(input: CreateAuthTokenInput): Promise<{
     token: AuthTokenDTO;
     tokenValue: string;
   }> {
-    const response = await api.post<{ token: AuthTokenDTO; tokenValue: string }>(
-      "/api/v1/auth-tokens",
-      input,
-    );
-    if (!response.data) {
-      throw new Error("Failed to create token");
-    }
-    return response.data;
+    return requireData(
+      api.post<{ token: AuthTokenDTO; tokenValue: string }>("/api/v1/auth-tokens", input),
+      "Failed to create token",
+    )
   },
 
   async revoke(
     id: string,
     params: { pluginId: string; kind?: string },
   ): Promise<void> {
-    const search = new URLSearchParams({ pluginId: params.pluginId });
-    if (params.kind) {
-      search.set("kind", params.kind);
-    }
-    await api.delete(`/api/v1/auth-tokens/${id}?${search.toString()}`);
+    await api.delete(`/api/v1/auth-tokens/${id}?${authTokenQuery(params)}`)
   },
 }
 

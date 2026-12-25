@@ -24,7 +24,3 @@ export function detectShellArea(pathname: string): ShellArea {
 
   return 'app'
 }
-
-export function isAuthAreaPath(pathname: string): boolean {
-  return detectShellArea(pathname) === 'auth'
-}

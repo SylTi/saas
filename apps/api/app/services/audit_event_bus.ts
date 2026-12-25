@@ -24,6 +24,8 @@ import { EventEmitter } from 'node:events'
 import logger from '@adonisjs/core/services/logger'
 import type { AuditEvent, AuditEventType } from '@saas/shared'
 import { hookRegistry } from '@saas/plugins-core'
+import { trackBackgroundWork } from '#utils/background_work'
+import { runAfterTransaction } from '#utils/rls_transaction'
 
 /**
  * Handler function for audit events.
@@ -110,27 +112,36 @@ class AuditEventBus {
    * Publish an audit event.
    * Non-blocking: uses setImmediate to avoid blocking product flows.
    *
+   * Inside a transaction the event is delivered when it ends, committed or not, so that
+   * subscribers use their own connection and can see the rows the event refers to.
+   *
    * @param event - The audit event to publish
    */
   publish(event: AuditEvent): void {
+    runAfterTransaction(() => this.deliver(event), { evenOnRollback: true })
+  }
+
+  private deliver(event: AuditEvent): void {
     // Non-blocking emission using setImmediate
-    setImmediate(() => {
-      // Emit to type-specific channel
-      this.emitter.emit(getEventChannel(event.type), event)
-      // Emit to catch-all channel
-      this.emitter.emit(ALL_EVENTS_CHANNEL, event)
+    const emission = new Promise<void>((resolve) => {
+      setImmediate(() => {
+        // Emit to type-specific channel
+        this.emitter.emit(getEventChannel(event.type), event)
+        // Emit to catch-all channel
+        this.emitter.emit(ALL_EVENTS_CHANNEL, event)
+        resolve()
+      })
     })
+    trackBackgroundWork(emission)
 
     // Also emit to plugin hook system (fire-and-forget)
-    hookRegistry
-      .doAction('audit:record', {
-        type: event.type,
-        tenantId: event.tenantId,
-        actor: event.actor,
-        resource: event.resource,
-        meta: event.meta,
-      })
-      .catch(() => {})
+    void hookRegistry.doAction('audit:record', {
+      type: event.type,
+      tenantId: event.tenantId,
+      actor: event.actor,
+      resource: event.resource,
+      meta: event.meta,
+    })
   }
 
   /**
@@ -170,9 +181,10 @@ class AuditEventBus {
         const result = handler(event)
         // Handle async handlers
         if (result instanceof Promise) {
-          result.catch((error) => {
+          const handled = result.catch((error) => {
             logger.error({ err: error, eventType: event.type }, '[AuditEventBus] Handler error')
           })
+          trackBackgroundWork(handled)
         }
       } catch (error) {
         logger.error({ err: error, eventType: event.type }, '[AuditEventBus] Handler error')

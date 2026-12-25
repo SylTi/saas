@@ -10,8 +10,8 @@
 
 import { type ReactNode } from 'react'
 import { headers } from 'next/headers'
-import { redirect, notFound, forbidden } from 'next/navigation'
-import { verifyUserFromApi } from '@/lib/server/auth'
+import { notFound, forbidden } from 'next/navigation'
+import { requireSessionUser } from '@/lib/server/require-session'
 import { loadClientPluginManifest } from '@saas/config/plugins/client'
 import type { PluginManifest, PluginRequiredRole } from '@saas/plugins-core'
 
@@ -194,12 +194,7 @@ export default async function PluginLayout({
   // Authorization: Verify user's current role from the database
   // This is the authoritative check - works even if user-info cookie is missing
   // as long as session cookie is valid. This prevents stale-role attacks.
-  const currentUser = await verifyUserFromApi()
-
-  if (!currentUser) {
-    // No valid session - redirect to login
-    redirect(`/login?callbackUrl=${encodeURIComponent(callbackUrl)}`)
-  }
+  const currentUser = await requireSessionUser(callbackUrl)
 
   // Check if user meets plugin's access requirements using fresh role from DB
   if (!hasPluginAccess(manifest, currentUser.role)) {

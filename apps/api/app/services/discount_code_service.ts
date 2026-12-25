@@ -1,7 +1,5 @@
 import DiscountCode from '#models/discount_code'
-import DiscountCodeUsage from '#models/discount_code_usage'
 import Price from '#models/price'
-import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
 
 export interface ValidateDiscountCodeResult {
   valid: boolean
@@ -122,57 +120,5 @@ export default class DiscountCodeService {
       discountedAmount,
       discountApplied,
     }
-  }
-
-  /**
-   * Record discount code usage
-   * @param discountCodeId - Which discount code was used
-   * @param tenantId - Which tenant used the discount (billing context)
-   * @param userId - Who performed the action (audit trail)
-   * @param checkoutSessionId - Optional checkout session reference
-   * @param trx - Optional transaction with RLS context (strongly recommended)
-   */
-  async recordUsage(
-    discountCodeId: number,
-    tenantId: number,
-    userId: number,
-    checkoutSessionId?: string,
-    trx?: TransactionClientContract
-  ): Promise<DiscountCodeUsage> {
-    return DiscountCodeUsage.recordUsage(discountCodeId, tenantId, userId, checkoutSessionId, trx)
-  }
-
-  /**
-   * Get all usages of a discount code
-   */
-  async getUsages(discountCodeId: number): Promise<DiscountCodeUsage[]> {
-    return DiscountCodeUsage.query()
-      .where('discountCodeId', discountCodeId)
-      .preload('user')
-      .preload('tenant')
-      .orderBy('usedAt', 'desc')
-  }
-
-  /**
-   * Get all discount code usages by a tenant (billing context)
-   */
-  async getTenantUsages(tenantId: number): Promise<DiscountCodeUsage[]> {
-    return DiscountCodeUsage.query()
-      .where('tenantId', tenantId)
-      .preload('discountCode')
-      .preload('user')
-      .orderBy('usedAt', 'desc')
-  }
-
-  /**
-   * Get all discount code usages by a user (audit trail)
-   * @deprecated For billing purposes, use getTenantUsages instead
-   */
-  async getUserUsages(userId: number): Promise<DiscountCodeUsage[]> {
-    return DiscountCodeUsage.query()
-      .where('userId', userId)
-      .preload('discountCode')
-      .preload('tenant')
-      .orderBy('usedAt', 'desc')
   }
 }

@@ -9,62 +9,17 @@
  */
 
 import { notFound } from 'next/navigation'
-import { loadClientPluginManifest, hasClientEntrypoint, clientPluginLoaders } from '@saas/config/plugins/client'
-import { registerPluginTranslations, type PluginTranslations } from '@saas/plugins-core'
+import { loadClientPluginManifest, hasClientEntrypoint } from '@saas/config/plugins/client'
 import { Suspense } from 'react'
 import { getServerI18n } from '@/lib/i18n/server'
+import { loadPluginModule } from '@/lib/server/load-plugin-module'
+import { isSafeMode } from '@/lib/server/safe-mode'
 
 interface PublicPluginPageProps {
   params: Promise<{
     pluginId: string
     path?: string[]
   }>
-}
-
-/**
- * Check if safe mode is enabled.
- */
-function isSafeMode(): boolean {
-  return process.env.SAFE_MODE === '1' || process.env.SAFE_MODE === 'true'
-}
-
-/**
- * Result of loading a public plugin module.
- */
-type PublicPluginLoadResult =
-  | { status: 'success'; component: React.ComponentType<{ path: string }> }
-  | { status: 'no-component' }
-  | { status: 'error'; errorId: string }
-
-/**
- * Attempt to load a plugin module and extract its publicPage component.
- */
-async function loadPublicPluginModule(pluginId: string): Promise<PublicPluginLoadResult> {
-  const loader = clientPluginLoaders[pluginId]
-  if (!loader) {
-    return { status: 'error', errorId: `err_no_loader_${pluginId}` }
-  }
-
-  try {
-    const pluginModule = await loader()
-    const translations = (pluginModule as { translations?: unknown }).translations
-    if (translations && typeof translations === 'object') {
-      registerPluginTranslations(pluginId, translations as PluginTranslations)
-    }
-
-    // Look for publicPage export
-    const PublicPage = (pluginModule as { publicPage?: React.ComponentType<{ path: string }> }).publicPage
-
-    if (PublicPage && typeof PublicPage === 'function') {
-      return { status: 'success', component: PublicPage }
-    }
-
-    return { status: 'no-component' }
-  } catch (error) {
-    const errorId = `err_${crypto.randomUUID().slice(0, 12)}`
-    console.error(`[PublicPluginPage] Failed to load plugin "${pluginId}" [${errorId}]:`, error)
-    return { status: 'error', errorId }
-  }
 }
 
 /**
@@ -98,19 +53,18 @@ export default async function PublicPluginPage({ params }: PublicPluginPageProps
   }
 
   const fullPath = path.length > 0 ? `/${path.join('/')}` : '/'
-  const loadResult = await loadPublicPluginModule(pluginId)
+  const loadResult = await loadPluginModule(pluginId, 'PublicPluginPage')
 
-  if (loadResult.status === 'success') {
-    const PublicApp = loadResult.component
+  if (loadResult.status === 'loaded') {
+    const { publicPage: PublicApp } = loadResult.module
+    if (!PublicApp || typeof PublicApp !== 'function') {
+      notFound()
+    }
     return (
       <Suspense fallback={<div className="container mx-auto py-8">{t('plugin.loading')}</div>}>
         <PublicApp path={fullPath} />
       </Suspense>
     )
-  }
-
-  if (loadResult.status === 'no-component') {
-    notFound()
   }
 
   // Error case

@@ -30,18 +30,22 @@ export const registerSchema = z.object({
 export type RegisterFormData = z.infer<typeof registerSchema>
 
 /**
+ * TOTP code (6 digits) or backup code (XXXXX-XXXXX)
+ * Backend ignores case and hyphens in backup codes
+ */
+const mfaOrBackupCode = z
+  .string()
+  .trim()
+  .regex(/^(\d{6}|[A-Za-z0-9]{5}-?[A-Za-z0-9]{5})$/, 'Enter a 6-digit code or a backup code')
+
+/**
  * Login form validation
- * Backend: email (required, email), password (required), mfaCode (optional, 6 digits)
+ * Backend: email (required, email), password (required), mfaCode (optional, TOTP or backup code)
  */
 export const loginSchema = z.object({
   email: z.string().email('Invalid email address'),
   password: z.string().min(1, 'Password is required'),
-  mfaCode: z
-    .string()
-    .length(6, 'Code must be 6 digits')
-    .regex(/^\d+$/, 'Code must contain only digits')
-    .optional()
-    .or(z.literal('')),
+  mfaCode: mfaOrBackupCode.optional().or(z.literal('')),
 })
 
 export type LoginFormData = z.infer<typeof loginSchema>
@@ -74,7 +78,7 @@ export const resetPasswordSchema = z.object({
 export type ResetPasswordFormData = z.infer<typeof resetPasswordSchema>
 
 /**
- * MFA code validation
+ * MFA code validation when enabling MFA
  * Backend: code (exactly 6 digits)
  */
 export const mfaCodeSchema = z.object({
@@ -84,7 +88,15 @@ export const mfaCodeSchema = z.object({
     .regex(/^\d+$/, 'Code must contain only digits'),
 })
 
-export type MfaCodeFormData = z.infer<typeof mfaCodeSchema>
+/**
+ * MFA code validation when disabling MFA
+ * Backend: code (TOTP or backup code)
+ */
+export const disableMfaSchema = z.object({
+  code: mfaOrBackupCode,
+})
+
+export type DisableMfaFormData = z.infer<typeof disableMfaSchema>
 
 /**
  * Profile update form validation
@@ -104,7 +116,8 @@ export type ProfileFormData = z.infer<typeof profileSchema>
 
 /**
  * Change password form validation
- * Backend: currentPassword (required), newPassword (8-128), newPasswordConfirmation (same as newPassword)
+ * Backend: currentPassword (required), newPassword (8-128), newPasswordConfirmation (same as newPassword),
+ * mfaCode (optional, TOTP or backup code)
  */
 export const changePasswordSchema = z.object({
   currentPassword: z.string().min(1, 'Current password is required'),
@@ -113,6 +126,7 @@ export const changePasswordSchema = z.object({
     .min(8, 'Password must be at least 8 characters')
     .max(128, 'Password must be at most 128 characters'),
   newPasswordConfirmation: z.string(),
+  mfaCode: mfaOrBackupCode.optional().or(z.literal('')),
 }).refine((data) => data.newPassword === data.newPasswordConfirmation, {
   message: "Passwords don't match",
   path: ['newPasswordConfirmation'],

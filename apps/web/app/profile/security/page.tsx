@@ -1,9 +1,11 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useCallback } from 'react'
+import { useRouter } from 'next/navigation'
 import { useForm } from 'react-hook-form'
 import  Image from 'next/image'
 import { zodResolver } from '@hookform/resolvers/zod'
+import { z } from 'zod'
 import { Loader2, Shield, ShieldCheck, ShieldX, Copy, Check } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@saas/ui/button'
@@ -21,28 +23,50 @@ import {
 import { useAuth } from '@/contexts/auth-context'
 import { useI18n } from '@/contexts/i18n-context'
 import { mfaApi, authApi } from '@/lib/auth'
-import { ApiError } from '@/lib/api'
-import { mfaCodeSchema, changePasswordSchema, type MfaCodeFormData, type ChangePasswordFormData } from '@/lib/validations'
+import { ApiError, logoutEverywhere } from '@/lib/api'
+import { getErrorMessage, toastApiError } from '@/lib/api-error'
+import { ConfirmDialog } from '@/components/confirm-dialog'
+import { mfaCodeSchema, disableMfaSchema, changePasswordSchema, type DisableMfaFormData, type ChangePasswordFormData } from '@/lib/validations'
 import type { MfaSetupDTO, MfaStatusDTO } from '@saas/shared'
+
+// The API decides whether the account needs its password
+const enableMfaSchema = mfaCodeSchema.extend({ currentPassword: z.string().optional() })
+
+type EnableMfaFormData = z.infer<typeof enableMfaSchema>
 
 export default function SecurityPage(): React.ReactElement {
   const { t } = useI18n('skeleton')
-  const { user, refreshUser } = useAuth()
+  const router = useRouter()
+  const { user, refreshUser, logout } = useAuth()
   const [mfaStatus, setMfaStatus] = useState<MfaStatusDTO | null>(null)
+  const [statusFailed, setStatusFailed] = useState(false)
   const [setupData, setSetupData] = useState<MfaSetupDTO | null>(null)
   const [showSetup, setShowSetup] = useState(false)
   const [showDisable, setShowDisable] = useState(false)
   const [copiedCodes, setCopiedCodes] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [confirmLogoutEverywhere, setConfirmLogoutEverywhere] = useState(false)
   const [passwordError, setPasswordError] = useState<string | null>(null)
+  const [passwordLinkSent, setPasswordLinkSent] = useState(false)
+  const [passwordNeedsCode, setPasswordNeedsCode] = useState(false)
 
   const {
     register: registerMfa,
     handleSubmit: handleSubmitMfa,
     reset: resetMfa,
     formState: { errors: mfaErrors, isSubmitting: isSubmittingMfa },
-  } = useForm<MfaCodeFormData>({
-    resolver: zodResolver(mfaCodeSchema),
+  } = useForm<EnableMfaFormData>({
+    resolver: zodResolver(enableMfaSchema),
+    mode: 'onBlur',
+  })
+
+  const {
+    register: registerDisable,
+    handleSubmit: handleSubmitDisable,
+    reset: resetDisable,
+    formState: { errors: disableErrors, isSubmitting: isSubmittingDisable },
+  } = useForm<DisableMfaFormData>({
+    resolver: zodResolver(disableMfaSchema),
     mode: 'onBlur',
   })
 
@@ -56,17 +80,23 @@ export default function SecurityPage(): React.ReactElement {
     mode: 'onBlur',
   })
 
-  useEffect(() => {
-    const loadMfaStatus = async (): Promise<void> => {
-      try {
-        const status = await mfaApi.status()
-        setMfaStatus(status)
-      } catch {
-        // Ignore errors, user might not have MFA set up
-      }
+  const loadMfaStatus = useCallback(async (): Promise<void> => {
+    try {
+      const status = await mfaApi.status()
+      setMfaStatus(status)
+    } catch {
+      setStatusFailed(true)
     }
-    loadMfaStatus()
   }, [])
+
+  useEffect(() => {
+    void loadMfaStatus()
+  }, [loadMfaStatus])
+
+  const handleRetryStatus = (): void => {
+    setStatusFailed(false)
+    void loadMfaStatus()
+  }
 
   const handleStartSetup = async (): Promise<void> => {
     try {
@@ -75,23 +105,18 @@ export default function SecurityPage(): React.ReactElement {
       setSetupData(data)
       setShowSetup(true)
     } catch (err) {
-      if (err instanceof ApiError) {
-        setError(err.message)
-      } else {
-        setError(t('security.failedStartMfaSetup'))
-      }
+      setError(getErrorMessage(err, t('security.failedStartMfaSetup')))
     }
   }
 
-  const handleEnableMfa = async (data: MfaCodeFormData): Promise<void> => {
+  const handleEnableMfa = async (data: EnableMfaFormData): Promise<void> => {
     if (!setupData) return
 
     try {
       setError(null)
       await mfaApi.enable({
         code: data.code,
-        secret: setupData.secret,
-        backupCodes: setupData.backupCodes,
+        ...(data.currentPassword ? { currentPassword: data.currentPassword } : {}),
       })
       await refreshUser()
       setMfaStatus({ mfaEnabled: true, backupCodesRemaining: setupData.backupCodes.length })
@@ -100,57 +125,74 @@ export default function SecurityPage(): React.ReactElement {
       resetMfa()
       toast.success(t('security.mfaEnabledSuccess'))
     } catch (err) {
-      if (err instanceof ApiError) {
-        setError(err.message)
-      } else {
-        setError(t('security.failedEnableMfa'))
-      }
+      setError(getErrorMessage(err, t('security.failedEnableMfa')))
     }
   }
 
-  const handleDisableMfa = async (data: MfaCodeFormData): Promise<void> => {
+  const handleDisableMfa = async (data: DisableMfaFormData): Promise<void> => {
     try {
       setError(null)
       await mfaApi.disable(data.code)
       await refreshUser()
       setMfaStatus({ mfaEnabled: false, backupCodesRemaining: 0 })
       setShowDisable(false)
-      resetMfa()
+      resetDisable()
       toast.success(t('security.mfaDisabledSuccess'))
     } catch (err) {
-      if (err instanceof ApiError) {
-        setError(err.message)
-      } else {
-        setError(t('security.failedDisableMfa'))
-      }
+      setError(getErrorMessage(err, t('security.failedDisableMfa')))
     }
   }
 
   const handleChangePassword = async (data: ChangePasswordFormData): Promise<void> => {
     try {
       setPasswordError(null)
+      setPasswordLinkSent(false)
       await authApi.changePassword({
         currentPassword: data.currentPassword,
         newPassword: data.newPassword,
         newPasswordConfirmation: data.newPasswordConfirmation,
+        ...(data.mfaCode ? { mfaCode: data.mfaCode } : {}),
       })
+      setPasswordNeedsCode(false)
       resetPassword()
       toast.success(t('security.passwordChangedSuccess'))
     } catch (err) {
-      if (err instanceof ApiError) {
-        setPasswordError(err.message)
-      } else {
-        setPasswordError(t('security.failedChangePassword'))
+      if (err instanceof ApiError && err.error === 'PasswordNotSet') {
+        resetPassword()
+        setPasswordLinkSent(true)
+        return
       }
+      if (err instanceof ApiError && err.error === 'InvalidCode') {
+        setPasswordNeedsCode(true)
+      }
+      setPasswordError(getErrorMessage(err, t('security.failedChangePassword')))
     }
   }
 
-  const copyBackupCodes = (): void => {
-    if (setupData) {
-      navigator.clipboard.writeText(setupData.backupCodes.join('\n'))
+  const copyBackupCodes = async (): Promise<void> => {
+    if (!setupData) return
+
+    try {
+      await navigator.clipboard.writeText(setupData.backupCodes.join('\n'))
       setCopiedCodes(true)
       setTimeout(() => setCopiedCodes(false), 2000)
       toast.success(t('security.backupCodesCopied'))
+    } catch {
+      toast.error(t('security.copyFailed'))
+    }
+  }
+
+  const handleLogoutEverywhere = async (): Promise<void> => {
+    try {
+      await logoutEverywhere().catch((err: unknown) => {
+        // Already signed out, for example from another device
+        if (!(err instanceof ApiError && err.statusCode === 401)) throw err
+      })
+      // The session is gone: this clears what the browser still shows of it
+      await logout()
+      router.push('/login')
+    } catch (err) {
+      toastApiError(err, t('security.logoutEverywhereError'))
     }
   }
 
@@ -183,7 +225,20 @@ export default function SecurityPage(): React.ReactElement {
             </Alert>
           )}
 
-          {mfaStatus?.mfaEnabled ? (
+          {statusFailed ? (
+            <div className="space-y-4">
+              <Alert variant="destructive">
+                <AlertDescription>{t('common.unexpectedError')}</AlertDescription>
+              </Alert>
+              <Button variant="outline" onClick={handleRetryStatus}>
+                {t('common.tryAgain')}
+              </Button>
+            </div>
+          ) : !mfaStatus ? (
+            <div role="status" aria-label={t('common.loading')}>
+              <Loader2 className="h-5 w-5 animate-spin" />
+            </div>
+          ) : mfaStatus.mfaEnabled ? (
             <div className="space-y-4">
               <div className="flex items-center gap-2 text-green-600">
                 <ShieldCheck className="h-5 w-5" />
@@ -194,26 +249,24 @@ export default function SecurityPage(): React.ReactElement {
               </p>
 
               {showDisable ? (
-                <form onSubmit={handleSubmitMfa(handleDisableMfa)} className="space-y-4 max-w-sm">
+                <form onSubmit={handleSubmitDisable(handleDisableMfa)} className="space-y-4 max-w-sm">
                   <div>
                     <Label htmlFor="disableCode">{t('security.disableCodeLabel')}</Label>
                     <Input
                       id="disableCode"
                       type="text"
-                      inputMode="numeric"
-                      pattern="[0-9]*"
-                      maxLength={6}
+                      maxLength={11}
                       placeholder={t('security.mfaCodePlaceholder')}
-                      {...registerMfa('code')}
+                      {...registerDisable('code')}
                       className="mt-1"
                     />
-                    {mfaErrors.code && (
-                      <p className="mt-1 text-sm text-destructive">{mfaErrors.code.message}</p>
+                    {disableErrors.code && (
+                      <p className="mt-1 text-sm text-destructive">{disableErrors.code.message}</p>
                     )}
                   </div>
                   <div className="flex gap-2">
-                    <Button type="submit" variant="destructive" disabled={isSubmittingMfa}>
-                      {isSubmittingMfa ? <Loader2 className="h-4 w-4 animate-spin" /> : t('security.disable')}
+                    <Button type="submit" variant="destructive" disabled={isSubmittingDisable}>
+                      {isSubmittingDisable ? <Loader2 className="h-4 w-4 animate-spin" /> : t('security.disable')}
                     </Button>
                     <Button type="button" variant="outline" onClick={() => setShowDisable(false)}>
                       {t('security.cancel')}
@@ -235,7 +288,7 @@ export default function SecurityPage(): React.ReactElement {
                   {t('security.step1Description')}
                 </p>
                 <div className="bg-card p-4 rounded-lg border inline-block">
-                  <Image src={setupData.qrCode} alt={t('security.qrCodeAlt')} className="w-48 h-48" />
+                  <Image src={setupData.qrCode} alt={t('security.qrCodeAlt')} width={192} height={192} className="w-48 h-48" />
                 </div>
               </div>
 
@@ -254,7 +307,7 @@ export default function SecurityPage(): React.ReactElement {
                     type="button"
                     variant="outline"
                     size="sm"
-                    onClick={copyBackupCodes}
+                    onClick={() => void copyBackupCodes()}
                     className="mt-4"
                   >
                     {copiedCodes ? (
@@ -288,6 +341,20 @@ export default function SecurityPage(): React.ReactElement {
                   {mfaErrors.code && (
                     <p className="mt-1 text-sm text-destructive">{mfaErrors.code.message}</p>
                   )}
+                </div>
+                <div>
+                  <Label htmlFor="enablePassword">{t('security.currentPassword')}</Label>
+                  <Input
+                    id="enablePassword"
+                    type="password"
+                    autoComplete="current-password"
+                    aria-describedby="enablePasswordHint"
+                    {...registerMfa('currentPassword')}
+                    className="mt-1"
+                  />
+                  <p id="enablePasswordHint" className="mt-1 text-sm text-muted-foreground">
+                    {t('security.enablePasswordHint')}
+                  </p>
                 </div>
                 <div className="flex gap-2">
                   <Button type="submit" disabled={isSubmittingMfa}>
@@ -337,6 +404,12 @@ export default function SecurityPage(): React.ReactElement {
             </Alert>
           )}
 
+          {passwordLinkSent && (
+            <Alert className="mb-4">
+              <AlertDescription>{t('security.passwordLinkSent')}</AlertDescription>
+            </Alert>
+          )}
+
           <form onSubmit={handleSubmitPassword(handleChangePassword)} className="space-y-4 max-w-sm">
             <div>
               <Label htmlFor="currentPassword">{t('security.currentPassword')}</Label>
@@ -377,6 +450,23 @@ export default function SecurityPage(): React.ReactElement {
               )}
             </div>
 
+            {passwordNeedsCode && (
+              <div>
+                <Label htmlFor="passwordMfaCode">{t('security.passwordCodeLabel')}</Label>
+                <Input
+                  id="passwordMfaCode"
+                  type="text"
+                  maxLength={11}
+                  autoComplete="one-time-code"
+                  {...registerPassword('mfaCode')}
+                  className="mt-1"
+                />
+                {passwordErrors.mfaCode && (
+                  <p className="mt-1 text-sm text-destructive">{passwordErrors.mfaCode.message}</p>
+                )}
+              </div>
+            )}
+
             <Button type="submit" disabled={isSubmittingPassword}>
               {isSubmittingPassword ? (
                 <>
@@ -390,6 +480,28 @@ export default function SecurityPage(): React.ReactElement {
           </form>
         </CardContent>
       </Card>
+
+      {/* Active Sessions */}
+      <Card className="mt-6">
+        <CardHeader>
+          <CardTitle>{t('security.logoutEverywhereTitle')}</CardTitle>
+          <CardDescription>{t('security.logoutEverywhereDescription')}</CardDescription>
+        </CardHeader>
+        <CardContent>
+          <Button variant="outline" onClick={() => setConfirmLogoutEverywhere(true)}>
+            {t('security.logoutEverywhere')}
+          </Button>
+        </CardContent>
+      </Card>
+
+      <ConfirmDialog
+        open={confirmLogoutEverywhere}
+        title={t('security.logoutEverywhereConfirmTitle')}
+        description={t('security.logoutEverywhereConfirmDescription')}
+        confirmLabel={t('security.logoutEverywhere')}
+        onConfirm={() => void handleLogoutEverywhere()}
+        onClose={() => setConfirmLogoutEverywhere(false)}
+      />
     </div>
   )
 }

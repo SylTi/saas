@@ -18,82 +18,18 @@
  */
 
 import { notFound } from 'next/navigation'
-import { loadClientPluginManifest, hasClientEntrypoint, clientPluginLoaders } from '@saas/config/plugins/client'
-import { registerPluginTranslations, type PluginTranslations } from '@saas/plugins-core'
+import { loadClientPluginManifest, hasClientEntrypoint } from '@saas/config/plugins/client'
 import Link from 'next/link'
 import { Suspense } from 'react'
 import { getServerI18n } from '@/lib/i18n/server'
+import { loadPluginModule } from '@/lib/server/load-plugin-module'
+import { isSafeMode } from '@/lib/server/safe-mode'
 
 interface PluginPageProps {
   params: Promise<{
     pluginId: string
     path?: string[]
   }>
-}
-
-/**
- * Check if safe mode is enabled.
- * Safe mode disables all non-core plugins per spec section 7.1.
- */
-function isSafeMode(): boolean {
-  return process.env.SAFE_MODE === '1' || process.env.SAFE_MODE === 'true'
-}
-
-/**
- * Result of loading a plugin module.
- * Either success with a component, or error details.
- */
-type PluginLoadResult =
-  | { status: 'success'; component: React.ComponentType<{ path: string }> }
-  | { status: 'success-matcher'; matchPage: (pathname: string) => PageMatch | null }
-  | { status: 'no-component' }
-  | { status: 'error'; errorId: string }
-
-interface PageMatch {
-  component: React.ComponentType<{ params: Record<string, string> }>
-  params: Record<string, string>
-}
-
-/**
- * Attempt to load a plugin module and extract its component.
- * Performs async loading outside of JSX construction.
- */
-async function loadPluginModule(pluginId: string): Promise<PluginLoadResult> {
-  const loader = clientPluginLoaders[pluginId]
-  if (!loader) {
-    return { status: 'error', errorId: `err_no_loader_${pluginId}` }
-  }
-
-  try {
-    const pluginModule = await loader()
-    const translations = (pluginModule as { translations?: unknown }).translations
-    if (translations && typeof translations === 'object') {
-      registerPluginTranslations(pluginId, translations as PluginTranslations)
-    }
-
-    // Look for default export (plugin app component)
-    const PluginApp = (pluginModule as { default?: React.ComponentType<{ path: string }> }).default
-
-    if (PluginApp && typeof PluginApp === 'function') {
-      return { status: 'success', component: PluginApp }
-    }
-
-    // Page registry / dispatcher contract (main-app plugins)
-    const matchPage = (pluginModule as { matchPage?: (pathname: string) => PageMatch | null }).matchPage
-    if (matchPage && typeof matchPage === 'function') {
-      return { status: 'success-matcher', matchPage }
-    }
-
-    return { status: 'no-component' }
-  } catch (error) {
-    // Generate traceable error ID
-    const errorId = `err_${crypto.randomUUID().slice(0, 12)}`
-
-    // Log full error details server-side with error ID for traceability
-    console.error(`[PluginPage] Failed to load plugin "${pluginId}" [${errorId}]:`, error)
-
-    return { status: 'error', errorId }
-  }
 }
 
 /**
@@ -166,29 +102,31 @@ export default async function PluginPage({ params }: PluginPageProps): Promise<R
   }
 
   // Load plugin module (async work done outside JSX construction)
-  const loadResult = await loadPluginModule(pluginId)
+  const loadResult = await loadPluginModule(pluginId, 'PluginPage')
 
-  // Render based on load result
-  if (loadResult.status === 'success') {
-    const PluginApp = loadResult.component
-    return <PluginApp path={fullPath} />
-  }
+  if (loadResult.status === 'loaded') {
+    // A default export is the plugin app component; matchPage is the page registry
+    // contract of main-app plugins
+    const { default: PluginApp, matchPage } = loadResult.module
 
-  if (loadResult.status === 'success-matcher') {
-    const pageMatch = loadResult.matchPage(fullPath)
-    if (!pageMatch) {
-      notFound()
+    if (PluginApp && typeof PluginApp === 'function') {
+      return <PluginApp path={fullPath} />
     }
 
-    const MatchedPage = pageMatch.component
-    return (
-      <Suspense fallback={<div className="container mx-auto py-8">{t('plugin.loading')}</div>}>
-        <MatchedPage params={pageMatch.params} />
-      </Suspense>
-    )
-  }
+    if (matchPage && typeof matchPage === 'function') {
+      const pageMatch = matchPage(fullPath)
+      if (!pageMatch) {
+        notFound()
+      }
 
-  if (loadResult.status === 'no-component') {
+      const MatchedPage = pageMatch.component
+      return (
+        <Suspense fallback={<div className="container mx-auto py-8">{t('plugin.loading')}</div>}>
+          <MatchedPage params={pageMatch.params} />
+        </Suspense>
+      )
+    }
+
     // Plugin loaded but doesn't export a UI component
     // This is expected for current plugins - they export hooks/filters, not UI
     return (

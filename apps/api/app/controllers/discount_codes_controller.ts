@@ -1,14 +1,50 @@
 import type { HttpContext } from '@adonisjs/core/http'
 import { DateTime } from 'luxon'
-import DiscountCode from '#models/discount_code'
+import DiscountCode, { type DiscountType } from '#models/discount_code'
 import DiscountCodeUsage from '#models/discount_code_usage'
 import DiscountCodeService from '#services/discount_code_service'
-import db from '@adonisjs/lucid/services/db'
 import {
   createDiscountCodeValidator,
   updateDiscountCodeValidator,
   validateDiscountCodeValidator,
 } from '#validators/discount_code'
+import { setSystemRlsContext } from '#utils/rls_context'
+import { runInRlsTransaction } from '#utils/rls_transaction'
+
+/** Check the fields that only make sense together; returns what is wrong with them */
+function findDiscountProblem(discount: {
+  discountType: DiscountType
+  discountValue: number
+  currency?: string | null
+}): string | null {
+  // PostgreSQL returns numeric columns as strings
+  if (discount.discountType === 'percent' && Number(discount.discountValue) > 100) {
+    return 'Percentage discount must be between 0 and 100'
+  }
+  if (discount.discountType === 'fixed' && !discount.currency) {
+    return 'A fixed discount needs a currency'
+  }
+  return null
+}
+
+function serializeDiscountCode(discountCode: DiscountCode): Record<string, unknown> {
+  return {
+    id: discountCode.id,
+    code: discountCode.code,
+    description: discountCode.description,
+    discountType: discountCode.discountType,
+    discountValue: discountCode.discountValue,
+    currency: discountCode.currency,
+    minAmount: discountCode.minAmount,
+    maxUses: discountCode.maxUses,
+    maxUsesPerTenant: discountCode.maxUsesPerTenant,
+    timesUsed: discountCode.timesUsed,
+    expiresAt: discountCode.expiresAt?.toISO() ?? null,
+    isActive: discountCode.isActive,
+    createdAt: discountCode.createdAt.toISO(),
+    updatedAt: discountCode.updatedAt?.toISO() ?? null,
+  }
+}
 
 export default class DiscountCodesController {
   /**
@@ -19,22 +55,7 @@ export default class DiscountCodesController {
     const discountCodes = await DiscountCode.query().orderBy('createdAt', 'desc')
 
     response.json({
-      data: discountCodes.map((code) => ({
-        id: code.id,
-        code: code.code,
-        description: code.description,
-        discountType: code.discountType,
-        discountValue: code.discountValue,
-        currency: code.currency,
-        minAmount: code.minAmount,
-        maxUses: code.maxUses,
-        maxUsesPerTenant: code.maxUsesPerTenant,
-        timesUsed: code.timesUsed,
-        expiresAt: code.expiresAt?.toISO() ?? null,
-        isActive: code.isActive,
-        createdAt: code.createdAt.toISO(),
-        updatedAt: code.updatedAt?.toISO() ?? null,
-      })),
+      data: discountCodes.map(serializeDiscountCode),
     })
   }
 
@@ -52,20 +73,7 @@ export default class DiscountCodesController {
 
     response.json({
       data: {
-        id: discountCode.id,
-        code: discountCode.code,
-        description: discountCode.description,
-        discountType: discountCode.discountType,
-        discountValue: discountCode.discountValue,
-        currency: discountCode.currency,
-        minAmount: discountCode.minAmount,
-        maxUses: discountCode.maxUses,
-        maxUsesPerTenant: discountCode.maxUsesPerTenant,
-        timesUsed: discountCode.timesUsed,
-        expiresAt: discountCode.expiresAt?.toISO() ?? null,
-        isActive: discountCode.isActive,
-        createdAt: discountCode.createdAt.toISO(),
-        updatedAt: discountCode.updatedAt?.toISO() ?? null,
+        ...serializeDiscountCode(discountCode),
         usages: usages.map((usage) => ({
           id: usage.id,
           tenantId: usage.tenantId,
@@ -86,16 +94,13 @@ export default class DiscountCodesController {
   async store({ request, response }: HttpContext): Promise<void> {
     const data = await request.validateUsing(createDiscountCodeValidator)
 
-    // Validate percentage range
-    if (data.discountType === 'percent' && data.discountValue > 100) {
-      return response.badRequest({
-        error: 'ValidationError',
-        message: 'Percentage discount must be between 0 and 100',
-      })
+    const problem = findDiscountProblem(data)
+    if (problem) {
+      return response.badRequest({ error: 'ValidationError', message: problem })
     }
 
     // Use transaction to prevent race conditions
-    const discountCode = await db.transaction(async (trx) => {
+    const discountCode = await runInRlsTransaction(setSystemRlsContext, async (trx) => {
       const existingCode = await DiscountCode.query({ client: trx })
         .where('code', data.code)
         .first()
@@ -130,22 +135,7 @@ export default class DiscountCodesController {
     }
 
     response.created({
-      data: {
-        id: discountCode.id,
-        code: discountCode.code,
-        description: discountCode.description,
-        discountType: discountCode.discountType,
-        discountValue: discountCode.discountValue,
-        currency: discountCode.currency,
-        minAmount: discountCode.minAmount,
-        maxUses: discountCode.maxUses,
-        maxUsesPerTenant: discountCode.maxUsesPerTenant,
-        timesUsed: discountCode.timesUsed,
-        expiresAt: discountCode.expiresAt?.toISO() ?? null,
-        isActive: discountCode.isActive,
-        createdAt: discountCode.createdAt.toISO(),
-        updatedAt: discountCode.updatedAt?.toISO() ?? null,
-      },
+      data: serializeDiscountCode(discountCode),
       message: 'Discount code created successfully',
     })
   }
@@ -181,25 +171,20 @@ export default class DiscountCodesController {
     }
     if (data.isActive !== undefined) discountCode.isActive = data.isActive
 
+    // An older code that breaks these rules can still be deactivated
+    const changesDiscount =
+      data.discountType !== undefined ||
+      data.discountValue !== undefined ||
+      data.currency !== undefined
+    const problem = changesDiscount ? findDiscountProblem(discountCode) : null
+    if (problem) {
+      return response.badRequest({ error: 'ValidationError', message: problem })
+    }
+
     await discountCode.save()
 
     response.json({
-      data: {
-        id: discountCode.id,
-        code: discountCode.code,
-        description: discountCode.description,
-        discountType: discountCode.discountType,
-        discountValue: discountCode.discountValue,
-        currency: discountCode.currency,
-        minAmount: discountCode.minAmount,
-        maxUses: discountCode.maxUses,
-        maxUsesPerTenant: discountCode.maxUsesPerTenant,
-        timesUsed: discountCode.timesUsed,
-        expiresAt: discountCode.expiresAt?.toISO() ?? null,
-        isActive: discountCode.isActive,
-        createdAt: discountCode.createdAt.toISO(),
-        updatedAt: discountCode.updatedAt?.toISO() ?? null,
-      },
+      data: serializeDiscountCode(discountCode),
       message: 'Discount code updated successfully',
     })
   }

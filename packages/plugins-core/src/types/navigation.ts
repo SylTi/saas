@@ -68,6 +68,16 @@ export interface NavItemRequires {
 }
 
 /**
+ * Where to find the translation of a navigation label.
+ */
+export interface NavLabelKey {
+  /** Translation namespace: the ID of the plugin that owns the catalog (e.g., 'main-app') */
+  namespace: string
+  /** Key in that catalog (e.g., 'nav.dashboard') */
+  key: string
+}
+
+/**
  * Navigation item - a single navigable element.
  */
 export interface NavItem {
@@ -76,6 +86,12 @@ export interface NavItem {
 
   /** Display label */
   label: string
+
+  /**
+   * Translation of the label. Resolve it with translateNavLabel();
+   * consumers that ignore it show the label.
+   */
+  labelKey?: NavLabelKey
 
   /** Navigation target URL or path */
   href: string
@@ -135,6 +151,9 @@ export interface NavSection {
 
   /** Section display label (required per spec) */
   label: string
+
+  /** Translation of the label, see NavItem.labelKey */
+  labelKey?: NavLabelKey
 
   /**
    * @deprecated Use label instead. Kept for backwards compatibility.

@@ -4,8 +4,8 @@
  * Provides the default design for the SaaS application.
  */
 
-import type { AppDesign, ThemeTokens, NavModel, NavContext, NavSection, ShellProps } from '@saas/plugins-core'
-import { mainAppText } from './translations.js'
+import type { AppDesign, ThemeTokens, NavModel, NavContext, NavItem, NavSection, ShellProps } from '@saas/plugins-core'
+import { mainAppText, type MainAppTranslationKey } from './translations.js'
 
 /**
  * Server-side AppShell placeholder.
@@ -83,6 +83,13 @@ function getAppTokens(): ThemeTokens {
 }
 
 /**
+ * English label plus the key the web app uses to translate it.
+ */
+function navLabel(key: MainAppTranslationKey): Pick<NavItem, 'label' | 'labelKey'> {
+  return { label: mainAppText(key), labelKey: { namespace: 'main-app', key } }
+}
+
+/**
  * Build baseline navigation based on context.
  */
 function getNavBaseline(context: NavContext): NavModel {
@@ -97,12 +104,12 @@ function getNavBaseline(context: NavContext): NavModel {
     // Dashboard - always shown
     mainSections.push({
       id: 'core.dashboard.section',
-      label: mainAppText('nav.dashboard'),
+      ...navLabel('nav.dashboard'),
       order: 100,
       items: [
         {
           id: 'core.dashboard',
-          label: mainAppText('nav.dashboard'),
+          ...navLabel('nav.dashboard'),
           href: '/dashboard',
           icon: 'LayoutDashboard',
           order: 100,
@@ -115,12 +122,12 @@ function getNavBaseline(context: NavContext): NavModel {
     if (context.tenantId) {
       mainSections.push({
         id: 'core.notes.section',
-        label: mainAppText('nav.notes'),
+        ...navLabel('nav.notes'),
         order: 200,
         items: [
           {
             id: 'core.notes',
-            label: mainAppText('nav.notes'),
+            ...navLabel('nav.notes'),
             href: '/apps/notes',
             icon: 'FileText',
             order: 100,
@@ -133,12 +140,12 @@ function getNavBaseline(context: NavContext): NavModel {
     if (context.userRole === 'admin') {
       mainSections.push({
         id: 'core.admin.link.section',
-        label: mainAppText('nav.admin'),
+        ...navLabel('nav.admin'),
         order: 900,
         items: [
           {
             id: 'core.admin.link',
-            label: mainAppText('nav.admin'),
+            ...navLabel('nav.admin'),
             href: '/admin/dashboard',
             icon: 'Shield',
             order: 100,
@@ -152,54 +159,54 @@ function getNavBaseline(context: NavContext): NavModel {
   if (context.userRole === 'admin') {
     adminSections.push({
       id: 'core.admin.main',
-      label: mainAppText('nav.administration'),
+      ...navLabel('nav.administration'),
       order: 100,
       items: [
         {
           id: 'core.admin.dashboard',
-          label: mainAppText('nav.dashboard'),
+          ...navLabel('nav.dashboard'),
           href: '/admin/dashboard',
           icon: 'LayoutDashboard',
           order: 100,
         },
         {
           id: 'core.admin.users',
-          label: mainAppText('nav.users'),
+          ...navLabel('nav.users'),
           href: '/admin/users',
           icon: 'Users',
           order: 200,
         },
         {
           id: 'core.admin.tenants',
-          label: mainAppText('nav.tenants'),
+          ...navLabel('nav.tenants'),
           href: '/admin/tenants',
           icon: 'UsersRound',
           order: 300,
         },
         {
           id: 'core.admin.tiers',
-          label: mainAppText('nav.tiers'),
+          ...navLabel('nav.tiers'),
           href: '/admin/tiers',
           icon: 'Layers',
           order: 400,
         },
         {
           id: 'core.admin.stripe',
-          label: mainAppText('nav.stripe'),
+          ...navLabel('nav.stripe'),
           href: '/admin/stripe',
           icon: 'CreditCard',
           order: 500,
         },
         {
           id: 'core.admin.discounts',
-          label: mainAppText('nav.discountCodes'),
+          ...navLabel('nav.discountCodes'),
           href: '/admin/discount-codes',
           icon: 'Tag',
           order: 600,
         },
         {
           id: 'core.admin.coupons',
-          label: mainAppText('nav.coupons'),
+          ...navLabel('nav.coupons'),
           href: '/admin/coupons',
           icon: 'Ticket',
           order: 700,
@@ -211,31 +218,31 @@ function getNavBaseline(context: NavContext): NavModel {
   // User menu for authenticated users
   if (context.userRole) {
     // Account section
-    const accountItems = [
+    const accountItems: NavItem[] = [
       {
         id: 'core.dashboard.menu',
-        label: mainAppText('nav.dashboard'),
+        ...navLabel('nav.dashboard'),
         href: '/dashboard',
         icon: 'LayoutDashboard',
         order: 50,
       },
       {
         id: 'core.profile',
-        label: mainAppText('nav.profile'),
+        ...navLabel('nav.profile'),
         href: '/profile',
         icon: 'User',
         order: 100,
       },
       {
         id: 'core.security',
-        label: mainAppText('nav.security'),
+        ...navLabel('nav.security'),
         href: '/profile/security',
         icon: 'Shield',
         order: 200,
       },
       {
         id: 'core.settings',
-        label: mainAppText('nav.settings'),
+        ...navLabel('nav.settings'),
         href: '/profile/settings',
         icon: 'Settings',
         order: 300,
@@ -246,16 +253,36 @@ function getNavBaseline(context: NavContext): NavModel {
     if (context.tenantId && context.tierLevel > 0) {
       accountItems.push({
         id: 'core.team',
-        label: mainAppText('nav.team'),
+        ...navLabel('nav.team'),
         href: '/team',
         icon: 'UsersRound',
         order: 400,
       })
     }
 
+    // Mandatory items: ensureMandatoryItems() restores them and logs an incident when missing
+    if (context.hasMultipleTenants) {
+      accountItems.push({
+        id: 'core.switchTenant',
+        ...navLabel('nav.switchTenant'),
+        href: '#',
+        icon: 'Building2',
+        order: 8990,
+        onClick: 'switchTenant',
+      })
+    }
+    accountItems.push({
+      id: 'core.logout',
+      ...navLabel('nav.logout'),
+      href: '#',
+      icon: 'LogOut',
+      order: 9999,
+      onClick: 'logout',
+    })
+
     userMenuSections.push({
       id: 'core.account',
-      label: mainAppText('nav.account'),
+      ...navLabel('nav.account'),
       order: 100,
       items: accountItems,
     })
@@ -264,12 +291,12 @@ function getNavBaseline(context: NavContext): NavModel {
     if (context.userRole === 'admin') {
       userMenuSections.push({
         id: 'core.admin.menu',
-        label: mainAppText('nav.admin'),
+        ...navLabel('nav.admin'),
         order: 800,
         items: [
           {
-            id: 'core.admin.panel',
-            label: mainAppText('nav.adminPanel'),
+            id: 'core.adminDashboard',
+            ...navLabel('nav.adminPanel'),
             href: '/admin/dashboard',
             icon: 'Users',
             order: 100,
@@ -277,8 +304,6 @@ function getNavBaseline(context: NavContext): NavModel {
         ],
       })
     }
-
-    // Logout is added automatically by ensureMandatoryItems
   }
 
   return {

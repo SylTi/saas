@@ -5,6 +5,7 @@
  */
 
 import type { CapabilityRequirement } from './capabilities.js'
+import { getRequiredHookCapability } from './capabilities.js'
 import type { HookRegistration } from './hooks.js'
 
 /**
@@ -134,7 +135,7 @@ export interface PluginPurchasableDefinition {
  * This is the source of truth for plugin metadata.
  */
 export interface PluginManifest {
-  /** Unique plugin identifier (e.g., 'motion', 'notes') */
+  /** Unique plugin identifier (e.g., 'motion', 'notes'): lowercase letters/numbers with single - or _ separators */
   pluginId: string
 
   /** Package name (e.g., '@plugins/motion-boards') */
@@ -199,7 +200,7 @@ export interface PluginManifest {
   /** Migration configuration (Tier B only, if plugin has DB) */
   migrations?: PluginMigrationConfig
 
-  /** Authorization namespace (Tier B only, e.g., 'notes.') */
+  /** Authorization namespace (Tier B and main-app only): always "{pluginId}.", e.g. 'notes.' */
   authzNamespace?: string
 
   /** Tier C: deployment requires enterprise core support */
@@ -208,10 +209,10 @@ export interface PluginManifest {
   /** Tier C: enterprise features required by this plugin */
   requiredEnterpriseFeatures?: string[]
 
-  /** Minimum required app version (semver) */
+  /** Minimum required app version (semver). Informational: not enforced at boot. */
   minAppVersion?: string
 
-  /** Plugin dependencies (other plugin IDs) */
+  /** Plugin dependencies (other plugin IDs). Informational: not enforced at boot. */
   dependencies?: string[]
 
   /**
@@ -228,10 +229,101 @@ export interface PluginManifest {
   authTokens?: PluginAuthTokensConfig
 }
 
+// The id ends up in route patterns, table prefixes and authorization namespaces.
+const PLUGIN_ID_PATTERN = /^[a-z0-9]+(?:[-_][a-z0-9]+)*$/
 const HOOK_NAMESPACE_PATTERN = /^[a-z0-9-]+:[a-z0-9]+(?:[._-][a-z0-9]+)*$/i
 const FEATURE_ID_PATTERN = /^[a-z0-9]+(?:[._-][a-z0-9]+)*$/i
 export const PURCHASABLE_SKU_PATTERN = /^[a-z0-9]+(?:[._-][a-z0-9]+)*$/
 export const PURCHASABLE_SKU_MAX_LENGTH = 64
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0
+}
+
+/**
+ * Requested capability ids, ignoring malformed entries (reported separately).
+ */
+function getRequestedCapabilityIds(manifest: PluginManifest): string[] {
+  if (!Array.isArray(manifest.requestedCapabilities)) return []
+
+  return manifest.requestedCapabilities
+    .filter((entry) => isRecord(entry) && isNonEmptyString(entry.capability))
+    .map((entry) => entry.capability)
+}
+
+function validateRequestedCapabilities(
+  manifest: PluginManifest,
+  capabilityIds: string[],
+  errors: string[]
+): void {
+  if (!Array.isArray(manifest.requestedCapabilities)) {
+    errors.push('requestedCapabilities must be an array')
+  } else if (capabilityIds.length !== manifest.requestedCapabilities.length) {
+    errors.push('requestedCapabilities entries must be objects with a "capability" string')
+  }
+}
+
+function validateAuthzNamespace(manifest: PluginManifest, errors: string[]): void {
+  if (manifest.authzNamespace === undefined) return
+
+  const expectedNamespace = `${manifest.pluginId}.`
+  if (manifest.authzNamespace !== expectedNamespace) {
+    errors.push(
+      `authzNamespace must be "${expectedNamespace}" (got "${String(manifest.authzNamespace)}"). ` +
+        'Plugins cannot authorize abilities outside their namespace.'
+    )
+  }
+}
+
+/**
+ * Validate hook declarations. A missing handler or capability is only a warning,
+ * because plugins released before these checks existed must keep booting.
+ */
+function validateHooks(
+  manifest: PluginManifest,
+  capabilityIds: string[],
+  errors: string[],
+  warnings: string[]
+): void {
+  if (manifest.hooks === undefined) return
+
+  if (!Array.isArray(manifest.hooks)) {
+    errors.push('hooks must be an array')
+    return
+  }
+
+  for (const entry of manifest.hooks) {
+    if (!isRecord(entry) || !isNonEmptyString(entry.hook)) {
+      errors.push('hooks entries must be objects with a "hook" string')
+      continue
+    }
+
+    if (entry.handler === undefined) {
+      warnings.push(`hooks["${entry.hook}"] has no handler and will not run`)
+    } else if (!isNonEmptyString(entry.handler)) {
+      errors.push(`hooks["${entry.hook}"].handler must be a non-empty string`)
+    }
+
+    if (entry.priority !== undefined && !Number.isFinite(entry.priority)) {
+      errors.push(`hooks["${entry.hook}"].priority must be a finite number if provided`)
+    }
+
+    if (entry.tenantless !== undefined && typeof entry.tenantless !== 'boolean') {
+      errors.push(`hooks["${entry.hook}"].tenantless must be a boolean if provided`)
+    }
+
+    const requiredCapability = getRequiredHookCapability(entry.hook)
+    if (requiredCapability && !capabilityIds.includes(requiredCapability)) {
+      warnings.push(
+        `hooks["${entry.hook}"] should request the "${requiredCapability}" capability in requestedCapabilities`
+      )
+    }
+  }
+}
 
 function validateRoutePrefix(pluginId: string, routePrefix: string, errors: string[]): void {
   const expectedPrefix = `/api/v1/apps/${pluginId}`
@@ -251,9 +343,21 @@ function validatePluginTables(
   errors: string[],
   globalTables?: string[]
 ): void {
+  if (globalTables !== undefined && !Array.isArray(globalTables)) {
+    errors.push('globalTables must be an array of table names')
+    return
+  }
   if (!tables) return
+  if (!Array.isArray(tables)) {
+    errors.push('tables must be an array')
+    return
+  }
 
   for (const table of tables) {
+    if (!isRecord(table) || !isNonEmptyString(table.name)) {
+      errors.push('tables entries must be objects with a "name" string')
+      continue
+    }
     if (!table.name.startsWith(`plugin_${pluginId}_`)) {
       errors.push(`Table "${table.name}" must be prefixed with "plugin_${pluginId}_"`)
     }
@@ -266,11 +370,13 @@ function validatePluginTables(
 function validateMigrations(migrations: PluginMigrationConfig | undefined, errors: string[]): void {
   if (!migrations) return
 
-  if (typeof migrations.schemaVersion !== 'number' || migrations.schemaVersion < 0) {
+  if (!Number.isInteger(migrations.schemaVersion) || migrations.schemaVersion < 0) {
     errors.push('migrations.schemaVersion must be a non-negative integer')
   }
   if (!migrations.dir || typeof migrations.dir !== 'string') {
     errors.push('migrations.dir is required when migrations is specified')
+  } else if (/^(?:[\\/]|[a-z]:)/i.test(migrations.dir) || /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(migrations.dir)) {
+    errors.push('migrations.dir must be a relative path inside the plugin package')
   }
 }
 
@@ -281,6 +387,10 @@ function validateDefinedHookNames(
   errors: string[]
 ): void {
   if (!hookNames) return
+  if (!Array.isArray(hookNames)) {
+    errors.push(`${fieldName} must be an array`)
+    return
+  }
 
   for (const hookName of hookNames) {
     if (typeof hookName !== 'string' || hookName.length === 0) {
@@ -363,7 +473,11 @@ function validatePurchasableEntry(
   }
 }
 
-function validatePurchasables(manifest: PluginManifest, errors: string[]): void {
+function validatePurchasables(
+  manifest: PluginManifest,
+  capabilityIds: string[],
+  errors: string[]
+): void {
   const { purchasables } = manifest
   if (purchasables === undefined) {
     return
@@ -384,28 +498,296 @@ function validatePurchasables(manifest: PluginManifest, errors: string[]): void 
     validatePurchasableEntry(entry, seenSkus, errors)
   }
 
-  const hasPurchaseCapability =
-    Array.isArray(manifest.requestedCapabilities) &&
-    manifest.requestedCapabilities.some((cap) => cap.capability === 'app:billing:purchase')
-  if (purchasables.length > 0 && !hasPurchaseCapability) {
+  if (purchasables.length > 0 && !capabilityIds.includes('app:billing:purchase')) {
     errors.push(
       'purchasables require the "app:billing:purchase" capability in requestedCapabilities.'
     )
   }
 }
 
+function validateAuthTokens(
+  authTokens: PluginAuthTokensConfig | undefined,
+  errors: string[]
+): void {
+  if (authTokens === undefined) return
+
+  if (!authTokens || !Array.isArray(authTokens.kinds) || authTokens.kinds.length === 0) {
+    errors.push('authTokens.kinds must be a non-empty array')
+  } else {
+    const kindIds = new Set<string>()
+
+    for (const kind of authTokens.kinds) {
+      if (!kind || typeof kind !== 'object') {
+        errors.push('authTokens.kinds entries must be objects')
+        continue
+      }
+
+      if (!kind.id || typeof kind.id !== 'string') {
+        errors.push('authTokens.kinds[].id is required and must be a string')
+      } else if (kindIds.has(kind.id)) {
+        errors.push(`authTokens.kinds contains duplicate id "${kind.id}"`)
+      } else {
+        kindIds.add(kind.id)
+      }
+
+      if (!kind.title || typeof kind.title !== 'string') {
+        errors.push('authTokens.kinds[].title is required and must be a string')
+      }
+
+      const optionalFields: Array<[keyof PluginAuthTokenKind, string]> = [
+        ['description', 'description'],
+        ['createTitle', 'createTitle'],
+        ['createDescription', 'createDescription'],
+        ['emptyMessage', 'emptyMessage'],
+        ['revokeMessage', 'revokeMessage'],
+      ]
+      for (const [fieldKey, fieldName] of optionalFields) {
+        const value = kind[fieldKey]
+        if (value !== undefined && typeof value !== 'string') {
+          errors.push(`authTokens.kinds[].${fieldName} must be a string if provided`)
+        }
+      }
+
+      if (!Array.isArray(kind.scopes) || kind.scopes.length === 0) {
+        errors.push(`authTokens.kinds["${kind.id ?? 'unknown'}"].scopes must be a non-empty array`)
+        continue
+      }
+
+      const scopeIds = new Set<string>()
+      for (const scope of kind.scopes) {
+        if (!scope || typeof scope !== 'object') {
+          errors.push(`authTokens.kinds["${kind.id ?? 'unknown'}"].scopes entries must be objects`)
+          continue
+        }
+
+        if (!scope.id || typeof scope.id !== 'string') {
+          errors.push('authTokens.kinds[].scopes[].id is required and must be a string')
+        } else if (scopeIds.has(scope.id)) {
+          errors.push(
+            `authTokens.kinds["${kind.id ?? 'unknown'}"].scopes contains duplicate id "${scope.id}"`
+          )
+        } else {
+          scopeIds.add(scope.id)
+        }
+
+        if (!scope.label || typeof scope.label !== 'string') {
+          errors.push('authTokens.kinds[].scopes[].label is required and must be a string')
+        }
+
+        if (scope.description !== undefined && typeof scope.description !== 'string') {
+          errors.push('authTokens.kinds[].scopes[].description must be a string if provided')
+        }
+
+        if (scope.defaultChecked !== undefined && typeof scope.defaultChecked !== 'boolean') {
+          errors.push('authTokens.kinds[].scopes[].defaultChecked must be a boolean if provided')
+        }
+      }
+    }
+  }
+}
+
+function validateAccessControl(
+  accessControl: PluginAccessControl | undefined,
+  errors: string[]
+): void {
+  if (accessControl === undefined) return
+
+  if (
+    typeof accessControl !== 'object' ||
+    accessControl === null ||
+    Array.isArray(accessControl)
+  ) {
+    errors.push('accessControl must be a plain object (not null or array)')
+  } else if (accessControl.requiredRole !== undefined) {
+    if (!VALID_REQUIRED_ROLES.includes(accessControl.requiredRole as PluginRequiredRole)) {
+      errors.push(
+        `accessControl.requiredRole must be one of: ${VALID_REQUIRED_ROLES.join(', ')} ` +
+          `(got "${accessControl.requiredRole}")`
+      )
+    }
+  }
+}
+
+function rejectTierCFields(label: string, manifest: PluginManifest, errors: string[]): void {
+  if (manifest.definedHooks && manifest.definedHooks.length > 0) {
+    errors.push(`${label} plugins cannot declare definedHooks (Tier C only)`)
+  }
+  if (manifest.definedFilters && manifest.definedFilters.length > 0) {
+    errors.push(`${label} plugins cannot declare definedFilters (Tier C only)`)
+  }
+  if (manifest.requiresEnterprise !== undefined) {
+    errors.push(`${label} plugins cannot declare requiresEnterprise`)
+  }
+  if (manifest.requiredEnterpriseFeatures !== undefined) {
+    errors.push(`${label} plugins cannot declare requiredEnterpriseFeatures`)
+  }
+}
+
+/** Routes, tables and migrations of a Tier B or Tier C plugin. */
+function validateServerFeatures(manifest: PluginManifest, errors: string[]): void {
+  if (manifest.routePrefix) {
+    validateRoutePrefix(manifest.pluginId, manifest.routePrefix, errors)
+  }
+
+  validatePluginTables(manifest.pluginId, manifest.tables, errors)
+  validateMigrations(manifest.migrations, errors)
+}
+
+function validateTierB(
+  manifest: PluginManifest,
+  capabilityIds: string[],
+  errors: string[]
+): void {
+  validateServerFeatures(manifest, errors)
+
+  validateAuthzNamespace(manifest, errors)
+
+  // Authz namespace requires app:authz capability
+  if (
+    manifest.authzNamespace &&
+    Array.isArray(manifest.requestedCapabilities) &&
+    !capabilityIds.includes('app:authz')
+  ) {
+    errors.push(
+      'authzNamespace requires the "app:authz" capability. ' +
+        'Add { capability: "app:authz", reason: "..." } to requestedCapabilities.'
+    )
+  }
+
+  rejectTierCFields('Tier B', manifest, errors)
+}
+
+function validateTierC(
+  manifest: PluginManifest,
+  capabilityIds: string[],
+  errors: string[]
+): void {
+  validateServerFeatures(manifest, errors)
+
+  if (manifest.authzNamespace !== undefined) {
+    errors.push('Tier C plugins cannot set authzNamespace (it is derived as "{pluginId}.")')
+  }
+
+  validateDefinedHookNames(manifest.pluginId, manifest.definedHooks, 'definedHooks', errors)
+  validateDefinedHookNames(manifest.pluginId, manifest.definedFilters, 'definedFilters', errors)
+
+  const hasDefinedHooks = (manifest.definedHooks?.length ?? 0) > 0
+  const hasDefinedFilters = (manifest.definedFilters?.length ?? 0) > 0
+  if (
+    (hasDefinedHooks || hasDefinedFilters) &&
+    Array.isArray(manifest.requestedCapabilities) &&
+    !capabilityIds.includes('core:hooks:define')
+  ) {
+    errors.push(
+      'definedHooks/definedFilters require the "core:hooks:define" capability in requestedCapabilities.'
+    )
+  }
+
+  if (
+    manifest.requiresEnterprise !== undefined &&
+    typeof manifest.requiresEnterprise !== 'boolean'
+  ) {
+    errors.push('requiresEnterprise must be a boolean if provided')
+  }
+
+  if (manifest.requiredEnterpriseFeatures !== undefined) {
+    if (
+      !Array.isArray(manifest.requiredEnterpriseFeatures) ||
+      manifest.requiredEnterpriseFeatures.some(
+        (featureId) => typeof featureId !== 'string' || featureId.trim().length === 0
+      )
+    ) {
+      errors.push('requiredEnterpriseFeatures must be an array of non-empty strings')
+    }
+  }
+
+  if (
+    manifest.requiresEnterprise !== true &&
+    (manifest.requiredEnterpriseFeatures?.length ?? 0) > 0
+  ) {
+    errors.push('requiredEnterpriseFeatures can only be declared when requiresEnterprise is true')
+  }
+}
+
+/** Tier A plugins are UI only: they cannot have Tier B features. */
+function validateTierA(manifest: PluginManifest, errors: string[]): void {
+  if (manifest.routePrefix) {
+    errors.push('Tier A plugins cannot have routePrefix (they have no server routes)')
+  }
+  if (manifest.tables && manifest.tables.length > 0) {
+    errors.push('Tier A plugins cannot have database tables')
+  }
+  if (manifest.migrations) {
+    errors.push('Tier A plugins cannot have migrations')
+  }
+  if (manifest.authzNamespace) {
+    errors.push('Tier A plugins cannot have authzNamespace')
+  }
+  rejectTierCFields('Tier A', manifest, errors)
+  if (manifest.features !== undefined) {
+    errors.push('Tier A plugins cannot declare features (no server/runtime feature gates)')
+  }
+}
+
+/**
+ * Main-app tier: design ownership + optional Tier B features.
+ * Per spec §1.3: Main App may contain a design module (always) + optional Tier B server module
+ */
+function validateMainApp(
+  manifest: PluginManifest,
+  capabilityIds: string[],
+  errors: string[]
+): void {
+  // Main-app cannot have routePrefix (routes go through standard plugin mount)
+  if (manifest.routePrefix) {
+    errors.push('main-app tier cannot have routePrefix (routes are mounted at app level)')
+  }
+
+  // Main-app CAN have tables, migrations, and authzNamespace (like Tier B)
+  validatePluginTables(manifest.pluginId, manifest.tables, errors, manifest.globalTables)
+  validateMigrations(manifest.migrations, errors)
+
+  validateAuthzNamespace(manifest, errors)
+
+  // Main-app must request design capabilities
+  if (
+    Array.isArray(manifest.requestedCapabilities) &&
+    !capabilityIds.includes('ui:design:global')
+  ) {
+    errors.push(
+      'main-app tier must request "ui:design:global" capability. ' +
+        'Add { capability: "ui:design:global", reason: "..." } to requestedCapabilities.'
+    )
+  }
+
+  rejectTierCFields('main-app', manifest, errors)
+}
+
 /**
  * Validate a plugin manifest.
+ * Never throws: malformed input is reported in `errors`.
  */
 export function validatePluginManifest(manifest: PluginManifest): {
   valid: boolean
   errors: string[]
+  warnings: string[]
 } {
   const errors: string[] = []
+  const warnings: string[] = []
+
+  if (!isRecord(manifest)) {
+    return { valid: false, errors: ['manifest must be an object'], warnings }
+  }
+
+  const requestedCapabilityIds = getRequestedCapabilityIds(manifest)
 
   // Required fields
   if (!manifest.pluginId || typeof manifest.pluginId !== 'string') {
     errors.push('pluginId is required and must be a string')
+  } else if (!PLUGIN_ID_PATTERN.test(manifest.pluginId)) {
+    errors.push(
+      `pluginId "${manifest.pluginId}" is invalid. Expected lowercase letters/numbers with single - or _ separators.`
+    )
   }
 
   if (!manifest.packageName || typeof manifest.packageName !== 'string') {
@@ -420,307 +802,49 @@ export function validatePluginManifest(manifest: PluginManifest): {
     errors.push('tier must be "A", "B", "C", or "main-app"')
   }
 
-  if (!Array.isArray(manifest.requestedCapabilities)) {
-    errors.push('requestedCapabilities must be an array')
-  }
+  validateRequestedCapabilities(manifest, requestedCapabilityIds, errors)
+  validateHooks(manifest, requestedCapabilityIds, errors, warnings)
 
-  // Auth token configuration validation
-  if (manifest.authTokens !== undefined) {
-    const authTokens = manifest.authTokens
-    if (!authTokens || !Array.isArray(authTokens.kinds) || authTokens.kinds.length === 0) {
-      errors.push('authTokens.kinds must be a non-empty array')
-    } else {
-      const kindIds = new Set<string>()
+  validateAuthTokens(manifest.authTokens, errors)
 
-      for (const kind of authTokens.kinds) {
-        if (!kind || typeof kind !== 'object') {
-          errors.push('authTokens.kinds entries must be objects')
-          continue
-        }
-
-        if (!kind.id || typeof kind.id !== 'string') {
-          errors.push('authTokens.kinds[].id is required and must be a string')
-        } else if (kindIds.has(kind.id)) {
-          errors.push(`authTokens.kinds contains duplicate id "${kind.id}"`)
-        } else {
-          kindIds.add(kind.id)
-        }
-
-        if (!kind.title || typeof kind.title !== 'string') {
-          errors.push('authTokens.kinds[].title is required and must be a string')
-        }
-
-        const optionalFields: Array<[keyof PluginAuthTokenKind, string]> = [
-          ['description', 'description'],
-          ['createTitle', 'createTitle'],
-          ['createDescription', 'createDescription'],
-          ['emptyMessage', 'emptyMessage'],
-          ['revokeMessage', 'revokeMessage'],
-        ]
-        for (const [fieldKey, fieldName] of optionalFields) {
-          const value = kind[fieldKey]
-          if (value !== undefined && typeof value !== 'string') {
-            errors.push(`authTokens.kinds[].${fieldName} must be a string if provided`)
-          }
-        }
-
-        if (!Array.isArray(kind.scopes) || kind.scopes.length === 0) {
-          errors.push(`authTokens.kinds["${kind.id ?? 'unknown'}"].scopes must be a non-empty array`)
-          continue
-        }
-
-        const scopeIds = new Set<string>()
-        for (const scope of kind.scopes) {
-          if (!scope || typeof scope !== 'object') {
-            errors.push(`authTokens.kinds["${kind.id ?? 'unknown'}"].scopes entries must be objects`)
-            continue
-          }
-
-          if (!scope.id || typeof scope.id !== 'string') {
-            errors.push('authTokens.kinds[].scopes[].id is required and must be a string')
-          } else if (scopeIds.has(scope.id)) {
-            errors.push(
-              `authTokens.kinds["${kind.id ?? 'unknown'}"].scopes contains duplicate id "${scope.id}"`
-            )
-          } else {
-            scopeIds.add(scope.id)
-          }
-
-          if (!scope.label || typeof scope.label !== 'string') {
-            errors.push('authTokens.kinds[].scopes[].label is required and must be a string')
-          }
-
-          if (scope.description !== undefined && typeof scope.description !== 'string') {
-            errors.push('authTokens.kinds[].scopes[].description must be a string if provided')
-          }
-
-          if (scope.defaultChecked !== undefined && typeof scope.defaultChecked !== 'boolean') {
-            errors.push('authTokens.kinds[].scopes[].defaultChecked must be a boolean if provided')
-          }
-        }
-      }
-    }
-  }
-
-  if (Array.isArray(manifest.requestedCapabilities)) {
-    const requestedCapabilityIds = manifest.requestedCapabilities.map((cap) => cap.capability)
-
-    for (const capabilityId of requestedCapabilityIds) {
-      if (capabilityId.startsWith('core:') && capabilityId.includes('.')) {
-        errors.push(
-          `Capability "${capabilityId}" is invalid. core:* capabilities must use ":" separators, not "."`
-        )
-      }
-    }
-
-    if (manifest.tier !== 'C') {
-      const coreCapabilities = requestedCapabilityIds.filter((capabilityId) =>
-        capabilityId.startsWith('core:')
+  for (const capabilityId of requestedCapabilityIds) {
+    if (capabilityId.startsWith('core:') && capabilityId.includes('.')) {
+      errors.push(
+        `Capability "${capabilityId}" is invalid. core:* capabilities must use ":" separators, not "."`
       )
-      if (coreCapabilities.length > 0) {
-        errors.push(
-          `Only Tier C plugins can request core:* capabilities. Found: ${coreCapabilities.join(', ')}`
-        )
-      }
+    }
+  }
+
+  if (manifest.tier !== 'C') {
+    const coreCapabilities = requestedCapabilityIds.filter((capabilityId) =>
+      capabilityId.startsWith('core:')
+    )
+    if (coreCapabilities.length > 0) {
+      errors.push(
+        `Only Tier C plugins can request core:* capabilities. Found: ${coreCapabilities.join(', ')}`
+      )
     }
   }
 
   validateFeatures(manifest.features, errors)
-  validatePurchasables(manifest, errors)
+  validatePurchasables(manifest, requestedCapabilityIds, errors)
 
-  // Tier B specific validations
-  if (manifest.tier === 'B') {
-    if (manifest.routePrefix) {
-      validateRoutePrefix(manifest.pluginId, manifest.routePrefix, errors)
-    }
-
-    validatePluginTables(manifest.pluginId, manifest.tables, errors)
-    validateMigrations(manifest.migrations, errors)
-
-    // Authz namespace must end with dot
-    if (manifest.authzNamespace && !manifest.authzNamespace.endsWith('.')) {
-      errors.push('authzNamespace must end with a dot (e.g., "notes.")')
-    }
-
-    // Authz namespace requires app:authz capability
-    // Guard with Array.isArray to avoid crash if requestedCapabilities is invalid
-    if (manifest.authzNamespace && Array.isArray(manifest.requestedCapabilities)) {
-      const hasAuthzCapability = manifest.requestedCapabilities.some(
-        (cap) => cap.capability === 'app:authz'
-      )
-      if (!hasAuthzCapability) {
-        errors.push(
-          'authzNamespace requires the "app:authz" capability. ' +
-            'Add { capability: "app:authz", reason: "..." } to requestedCapabilities.'
-        )
-      }
-    }
-
-    if (manifest.definedHooks && manifest.definedHooks.length > 0) {
-      errors.push('Tier B plugins cannot declare definedHooks (Tier C only)')
-    }
-    if (manifest.definedFilters && manifest.definedFilters.length > 0) {
-      errors.push('Tier B plugins cannot declare definedFilters (Tier C only)')
-    }
-    if (manifest.requiresEnterprise !== undefined) {
-      errors.push('Tier B plugins cannot declare requiresEnterprise')
-    }
-    if (manifest.requiredEnterpriseFeatures !== undefined) {
-      errors.push('Tier B plugins cannot declare requiredEnterpriseFeatures')
-    }
-  }
-
-  // Tier C specific validations
-  if (manifest.tier === 'C') {
-    if (manifest.routePrefix) {
-      validateRoutePrefix(manifest.pluginId, manifest.routePrefix, errors)
-    }
-
-    validatePluginTables(manifest.pluginId, manifest.tables, errors)
-    validateMigrations(manifest.migrations, errors)
-
-    if (manifest.authzNamespace !== undefined) {
-      errors.push('Tier C plugins cannot set authzNamespace (it is derived as "{pluginId}.")')
-    }
-
-    validateDefinedHookNames(manifest.pluginId, manifest.definedHooks, 'definedHooks', errors)
-    validateDefinedHookNames(manifest.pluginId, manifest.definedFilters, 'definedFilters', errors)
-
-    const hasDefinedHooks = (manifest.definedHooks?.length ?? 0) > 0
-    const hasDefinedFilters = (manifest.definedFilters?.length ?? 0) > 0
-    if ((hasDefinedHooks || hasDefinedFilters) && Array.isArray(manifest.requestedCapabilities)) {
-      const hasHooksDefineCapability = manifest.requestedCapabilities.some(
-        (cap) => cap.capability === 'core:hooks:define'
-      )
-      if (!hasHooksDefineCapability) {
-        errors.push(
-          'definedHooks/definedFilters require the "core:hooks:define" capability in requestedCapabilities.'
-        )
-      }
-    }
-
-    if (
-      manifest.requiresEnterprise !== undefined &&
-      typeof manifest.requiresEnterprise !== 'boolean'
-    ) {
-      errors.push('requiresEnterprise must be a boolean if provided')
-    }
-
-    if (manifest.requiredEnterpriseFeatures !== undefined) {
-      if (
-        !Array.isArray(manifest.requiredEnterpriseFeatures) ||
-        manifest.requiredEnterpriseFeatures.some(
-          (featureId) => typeof featureId !== 'string' || featureId.trim().length === 0
-        )
-      ) {
-        errors.push('requiredEnterpriseFeatures must be an array of non-empty strings')
-      }
-    }
-
-    if (
-      manifest.requiresEnterprise !== true &&
-      (manifest.requiredEnterpriseFeatures?.length ?? 0) > 0
-    ) {
-      errors.push('requiredEnterpriseFeatures can only be declared when requiresEnterprise is true')
-    }
-  }
-
-  // Tier A cannot have Tier B features
   if (manifest.tier === 'A') {
-    if (manifest.routePrefix) {
-      errors.push('Tier A plugins cannot have routePrefix (they have no server routes)')
-    }
-    if (manifest.tables && manifest.tables.length > 0) {
-      errors.push('Tier A plugins cannot have database tables')
-    }
-    if (manifest.migrations) {
-      errors.push('Tier A plugins cannot have migrations')
-    }
-    if (manifest.authzNamespace) {
-      errors.push('Tier A plugins cannot have authzNamespace')
-    }
-    if (manifest.definedHooks && manifest.definedHooks.length > 0) {
-      errors.push('Tier A plugins cannot declare definedHooks (Tier C only)')
-    }
-    if (manifest.definedFilters && manifest.definedFilters.length > 0) {
-      errors.push('Tier A plugins cannot declare definedFilters (Tier C only)')
-    }
-    if (manifest.requiresEnterprise !== undefined) {
-      errors.push('Tier A plugins cannot declare requiresEnterprise')
-    }
-    if (manifest.requiredEnterpriseFeatures !== undefined) {
-      errors.push('Tier A plugins cannot declare requiredEnterpriseFeatures')
-    }
-    if (manifest.features !== undefined) {
-      errors.push('Tier A plugins cannot declare features (no server/runtime feature gates)')
-    }
+    validateTierA(manifest, errors)
+  } else if (manifest.tier === 'B') {
+    validateTierB(manifest, requestedCapabilityIds, errors)
+  } else if (manifest.tier === 'C') {
+    validateTierC(manifest, requestedCapabilityIds, errors)
+  } else if (manifest.tier === 'main-app') {
+    validateMainApp(manifest, requestedCapabilityIds, errors)
   }
 
-  // Main-app tier: design ownership + optional Tier B features
-  // Per spec §1.3: Main App may contain a design module (always) + optional Tier B server module
-  if (manifest.tier === 'main-app') {
-    // Main-app cannot have routePrefix (routes go through standard plugin mount)
-    if (manifest.routePrefix) {
-      errors.push('main-app tier cannot have routePrefix (routes are mounted at app level)')
-    }
-
-    // Main-app CAN have tables, migrations, and authzNamespace (like Tier B)
-    validatePluginTables(manifest.pluginId, manifest.tables, errors, manifest.globalTables)
-    validateMigrations(manifest.migrations, errors)
-
-    // Validate authzNamespace if present
-    if (manifest.authzNamespace && !manifest.authzNamespace.endsWith('.')) {
-      errors.push('authzNamespace must end with a dot (e.g., "example-app.")')
-    }
-
-    // Main-app must request design capabilities
-    if (Array.isArray(manifest.requestedCapabilities)) {
-      const hasDesignCapability = manifest.requestedCapabilities.some(
-        (cap) => cap.capability === 'ui:design:global'
-      )
-      if (!hasDesignCapability) {
-        errors.push(
-          'main-app tier must request "ui:design:global" capability. ' +
-            'Add { capability: "ui:design:global", reason: "..." } to requestedCapabilities.'
-        )
-      }
-    }
-
-    if (manifest.definedHooks && manifest.definedHooks.length > 0) {
-      errors.push('main-app plugins cannot declare definedHooks (Tier C only)')
-    }
-    if (manifest.definedFilters && manifest.definedFilters.length > 0) {
-      errors.push('main-app plugins cannot declare definedFilters (Tier C only)')
-    }
-    if (manifest.requiresEnterprise !== undefined) {
-      errors.push('main-app plugins cannot declare requiresEnterprise')
-    }
-    if (manifest.requiredEnterpriseFeatures !== undefined) {
-      errors.push('main-app plugins cannot declare requiredEnterpriseFeatures')
-    }
-  }
-
-  // Validate accessControl if present
-  if (manifest.accessControl !== undefined) {
-    if (
-      typeof manifest.accessControl !== 'object' ||
-      manifest.accessControl === null ||
-      Array.isArray(manifest.accessControl)
-    ) {
-      errors.push('accessControl must be a plain object (not null or array)')
-    } else if (manifest.accessControl.requiredRole !== undefined) {
-      if (!VALID_REQUIRED_ROLES.includes(manifest.accessControl.requiredRole as PluginRequiredRole)) {
-        errors.push(
-          `accessControl.requiredRole must be one of: ${VALID_REQUIRED_ROLES.join(', ')} ` +
-            `(got "${manifest.accessControl.requiredRole}")`
-        )
-      }
-    }
-  }
+  validateAccessControl(manifest.accessControl, errors)
 
   return {
     valid: errors.length === 0,
     errors,
+    warnings,
   }
 }
 

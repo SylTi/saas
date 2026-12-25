@@ -10,13 +10,7 @@
 import * as Icons from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import type { NavItem, NavSection, NavModel, NavContext } from '@saas/plugins-core'
-import {
-  ensureMandatoryItems,
-  applyPermissionFilter,
-  applySorting,
-  assertNoIdCollisions,
-  createEmptyNavModel,
-} from '@saas/plugins-core'
+import { translateNavLabel } from '@saas/plugins-core'
 import type { NavItemWithIcon, NavSectionWithIcons, NavModelWithIcons } from './types'
 
 /**
@@ -71,9 +65,24 @@ export function toNavModelWithIcons(
 }
 
 /**
- * Re-export createEmptyNavModel for convenience.
+ * Resolve navigation labels in the reader's locale.
  */
-export { createEmptyNavModel }
+export function translateNavModel(model: NavModelWithIcons, locale: string): NavModelWithIcons {
+  const translateSection = (section: NavSectionWithIcons): NavSectionWithIcons => ({
+    ...section,
+    label: section.label && translateNavLabel({ ...section, label: section.label }, locale),
+    items: section.items.map((item) => ({
+      ...item,
+      label: translateNavLabel(item, locale),
+    })),
+  })
+
+  return {
+    main: model.main.map(translateSection),
+    admin: model.admin.map(translateSection),
+    userMenu: model.userMenu.map(translateSection),
+  }
+}
 
 /**
  * Create a minimal, auth-neutral navigation model.
@@ -121,67 +130,6 @@ export function createMinimalNavModel(): NavModel {
         ],
       },
     ],
-  }
-}
-
-/**
- * Options for building client-side nav model.
- */
-export interface ClientNavBuildOptions {
-  /** Base navigation model (from main-app design) */
-  baseNav: NavModel
-
-  /** Navigation context */
-  context: NavContext
-
-  /** Click handlers for onClick items (e.g., logout, switchTenant) */
-  onClickHandlers?: Record<string, () => void | Promise<void>>
-
-  /** Whether to skip permission filtering */
-  skipPermissionFilter?: boolean
-}
-
-/**
- * Build client-side navigation model with icons.
- *
- * Build order (per spec):
- * mandatory restore → sort → collision check → permission filter → convert to icons
- *
- * Note: On client side, collision check logs an error but doesn't throw.
- * The server-side builder is the authority for fatal validation.
- *
- * Uses shared functions from @saas/plugins-core to avoid duplication.
- */
-export function buildClientNavModel(options: ClientNavBuildOptions): NavModelWithIcons {
-  const { baseNav, context, onClickHandlers, skipPermissionFilter = false } = options
-
-  try {
-    // 1. Apply mandatory items (from @saas/plugins-core)
-    let nav = ensureMandatoryItems(baseNav, context)
-
-    // 2. Apply sorting (from @saas/plugins-core)
-    nav = applySorting(nav)
-
-    // 3. Collision check (log error but don't throw on client)
-    // Server-side builder is authoritative for fatal validation
-    try {
-      assertNoIdCollisions(nav)
-    } catch (collisionError) {
-      console.error('[buildClientNavModel] Navigation ID collision detected:', collisionError)
-      // Continue anyway - server should have caught this at boot time
-    }
-
-    // 4. Apply permission filtering (from @saas/plugins-core)
-    if (!skipPermissionFilter) {
-      nav = applyPermissionFilter(nav, context.entitlements, context.abilities)
-    }
-
-    // 5. Convert to React components
-    return toNavModelWithIcons(nav, onClickHandlers)
-  } catch (error) {
-    console.error('[buildClientNavModel] Error building nav model:', error)
-    // Return empty model as fallback
-    return toNavModelWithIcons(createEmptyNavModel(), onClickHandlers)
   }
 }
 
@@ -252,6 +200,7 @@ export function createDefaultNavModel(context: NavContext): NavModel {
         { id: 'core.profile', label: 'Profile', href: '/profile', icon: 'User', order: 100 },
         { id: 'core.security', label: 'Security', href: '/profile/security', icon: 'Shield', order: 200 },
         { id: 'core.settings', label: 'Settings', href: '/profile/settings', icon: 'Settings', order: 300 },
+        { id: 'core.logout', label: 'Log out', href: '#', icon: 'LogOut', order: 9999, onClick: 'logout' },
       ],
     })
 
@@ -273,7 +222,7 @@ export function createDefaultNavModel(context: NavContext): NavModel {
         label: 'Admin',
         order: 800,
         items: [
-          { id: 'core.admin.panel', label: 'Admin Panel', href: '/admin/dashboard', icon: 'Users', order: 100 },
+          { id: 'core.adminDashboard', label: 'Admin Panel', href: '/admin/dashboard', icon: 'Users', order: 100 },
         ],
       })
     }

@@ -11,9 +11,10 @@
  *
  * WHY THIS MATTERS:
  * -----------------
- * Our BaseModel hooks only cover find/fetch operations. Query builder .update()
- * and .delete() bypass the automatic RLS binding, potentially executing without
- * proper tenant/user context.
+ * Model.query() joins the RLS transaction of the running code when there is one: the
+ * request, or a systemOps call. Outside of both (commands, detached work, public routes)
+ * a query builder .update() or .delete() runs without any tenant/user context. Passing
+ * the client makes the context explicit.
  *
  * This rule helps catch these issues at lint time rather than runtime.
  */

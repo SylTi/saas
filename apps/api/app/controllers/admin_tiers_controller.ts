@@ -1,6 +1,85 @@
 import type { HttpContext } from '@adonisjs/core/http'
+import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
+import Product from '#models/product'
+import Subscription from '#models/subscription'
 import SubscriptionTier from '#models/subscription_tier'
+import { serializeTier } from '#services/subscription_tier_serializer'
+import { systemOps } from '#services/system_operation_service'
+import { isForeignKeyViolation } from '#utils/database_errors'
 import { createTierValidator, updateTierValidator } from '#validators/admin'
+
+/**
+ * Describe the rows that reference a tier: "2 subscriptions (past ones included) and 1 product".
+ * Past subscriptions count: they are the billing history of their tenant.
+ */
+async function describeTierUsage(
+  tierId: number,
+  trx: TransactionClientContract
+): Promise<string | null> {
+  const subscriptions = await Subscription.query({ client: trx })
+    .where('tierId', tierId)
+    .count('* as total')
+  const products = await Product.query({ client: trx }).where('tierId', tierId).count('* as total')
+
+  const usage = [
+    {
+      name: 'subscription',
+      total: Number(subscriptions[0].$extras.total),
+      note: ' (past ones included)',
+    },
+    { name: 'product', total: Number(products[0].$extras.total), note: '' },
+  ]
+    .filter(({ total }) => total > 0)
+    .map(({ name, total, note }) => `${total} ${name}${total === 1 ? '' : 's'}${note}`)
+  return usage.join(' and ') || null
+}
+
+/** Why a tier is kept, and what to do instead */
+function tierInUse(usage: string, isActive: boolean): string {
+  const advice = isActive
+    ? 'Deactivate it instead, so that nobody can choose it.'
+    : 'It is already inactive, so nobody can choose it.'
+  return `This tier cannot be deleted, because it is used by ${usage}. ${advice}`
+}
+
+/**
+ * Delete a tier unless something needs it.
+ *
+ * @returns Why the tier is kept, or null when it was deleted
+ */
+async function deleteUnusedTier(id: number): Promise<string | null> {
+  try {
+    return await systemOps.withSystemContext(async (trx) => {
+      const tier = await SubscriptionTier.findForUpdateOrFail(id, trx)
+      const usage = await describeTierUsage(tier.id, trx)
+      if (usage) return tierInUse(usage, tier.isActive)
+      // No row references it for these tenants, so the counts above do not show them
+      if (tier.isFreeTier() && tier.isActive) {
+        return 'Deactivate the free tier before you delete it: tenants without a subscription use it.'
+      }
+      await tier.delete()
+      return null
+    })
+  } catch (error) {
+    // Referenced by a row that was added after the check
+    if (isForeignKeyViolation(error)) {
+      return 'This tier cannot be deleted, because it was used in the meantime. Deactivate it instead.'
+    }
+    throw error
+  }
+}
+
+const PRICED_AT_LEVEL_0 = {
+  error: 'ValidationError',
+  message:
+    'A tier with a price needs a level of 1 or more. Level 0 is for tenants that do not pay.',
+}
+
+/** Level 0 means "does not pay" to the API, the web app and the plugins */
+function isPricedAtLevel0(level: number, priceMonthly: number | null): boolean {
+  // PostgreSQL returns numeric columns as strings
+  return level === 0 && Number(priceMonthly) > 0
+}
 
 export default class AdminTiersController {
   /**
@@ -11,16 +90,7 @@ export default class AdminTiersController {
 
     response.json({
       data: tiers.map((tier) => ({
-        id: tier.id,
-        slug: tier.slug,
-        name: tier.name,
-        description: null,
-        level: tier.level,
-        maxTeamMembers: tier.maxTeamMembers,
-        priceMonthly: tier.priceMonthly,
-        yearlyDiscountPercent: tier.yearlyDiscountPercent,
-        features: tier.features,
-        isActive: tier.isActive,
+        ...serializeTier(tier),
         createdAt: tier.createdAt.toISO(),
         updatedAt: tier.updatedAt?.toISO() ?? null,
       })),
@@ -32,8 +102,14 @@ export default class AdminTiersController {
    */
   async store({ request, response }: HttpContext): Promise<void> {
     const data = await request.validateUsing(createTierValidator)
+    const level = data.level ?? 0
+    const priceMonthly = data.priceMonthly ?? null
+    if (isPricedAtLevel0(level, priceMonthly)) {
+      return response.badRequest(PRICED_AT_LEVEL_0)
+    }
 
-    const existing = await SubscriptionTier.findBySlug(data.slug)
+    const slug = data.slug.toLowerCase()
+    const existing = await SubscriptionTier.findBySlug(slug)
     if (existing) {
       return response.conflict({
         error: 'ConflictError',
@@ -42,29 +118,18 @@ export default class AdminTiersController {
     }
 
     const tier = await SubscriptionTier.create({
-      slug: data.slug,
+      slug,
       name: data.name,
-      level: data.level ?? 0,
+      level,
       maxTeamMembers: data.maxTeamMembers ?? null,
-      priceMonthly: data.priceMonthly ?? null,
+      priceMonthly,
       yearlyDiscountPercent: data.yearlyDiscountPercent ?? null,
       features: data.features ?? null,
       isActive: data.isActive ?? true,
     })
 
     response.created({
-      data: {
-        id: tier.id,
-        slug: tier.slug,
-        name: tier.name,
-        description: null,
-        level: tier.level,
-        maxTeamMembers: tier.maxTeamMembers,
-        priceMonthly: tier.priceMonthly,
-        yearlyDiscountPercent: tier.yearlyDiscountPercent,
-        features: tier.features,
-        isActive: tier.isActive,
-      },
+      data: serializeTier(tier),
       message: 'Tier created successfully',
     })
   }
@@ -73,33 +138,24 @@ export default class AdminTiersController {
    * Update a subscription tier
    */
   async update({ params, request, response }: HttpContext): Promise<void> {
-    const tier = await SubscriptionTier.findOrFail(params.id)
     const data = await request.validateUsing(updateTierValidator)
 
-    if (data.name !== undefined) tier.name = data.name
-    if (data.level !== undefined) tier.level = data.level
-    if (data.maxTeamMembers !== undefined) tier.maxTeamMembers = data.maxTeamMembers
-    if (data.priceMonthly !== undefined) tier.priceMonthly = data.priceMonthly
-    if (data.yearlyDiscountPercent !== undefined)
-      tier.yearlyDiscountPercent = data.yearlyDiscountPercent
-    if (data.features !== undefined) tier.features = data.features
-    if (data.isActive !== undefined) tier.isActive = data.isActive
-
-    await tier.save()
+    const tier = await systemOps.withSystemContext(async (trx) => {
+      const lockedTier = await SubscriptionTier.findForUpdateOrFail(params.id, trx)
+      const { level, priceMonthly } = lockedTier
+      lockedTier.merge(data)
+      // A tier that is already priced at level 0 can still be renamed or withdrawn
+      const isRepriced =
+        lockedTier.level !== level || Number(lockedTier.priceMonthly) !== Number(priceMonthly)
+      if (isRepriced && isPricedAtLevel0(lockedTier.level, lockedTier.priceMonthly)) return null
+      return lockedTier.save()
+    })
+    if (!tier) {
+      return response.badRequest(PRICED_AT_LEVEL_0)
+    }
 
     response.json({
-      data: {
-        id: tier.id,
-        slug: tier.slug,
-        name: tier.name,
-        description: null,
-        level: tier.level,
-        maxTeamMembers: tier.maxTeamMembers,
-        priceMonthly: tier.priceMonthly,
-        yearlyDiscountPercent: tier.yearlyDiscountPercent,
-        features: tier.features,
-        isActive: tier.isActive,
-      },
+      data: serializeTier(tier),
       message: 'Tier updated successfully',
     })
   }
@@ -108,8 +164,10 @@ export default class AdminTiersController {
    * Delete a subscription tier
    */
   async destroy({ params, response }: HttpContext): Promise<void> {
-    const tier = await SubscriptionTier.findOrFail(params.id)
-    await tier.delete()
+    const conflict = await deleteUnusedTier(params.id)
+    if (conflict) {
+      return response.conflict({ error: 'ConflictError', message: conflict })
+    }
 
     response.json({
       message: 'Tier deleted successfully',

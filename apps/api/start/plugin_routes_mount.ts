@@ -18,6 +18,7 @@
  * where requests could arrive before middleware is applied.
  */
 
+import logger from '@adonisjs/core/services/logger'
 import { pluginBootService } from '#services/plugins/plugin_boot_service'
 
 const nodeEnv = process.env.NODE_ENV ?? 'development'
@@ -29,8 +30,8 @@ if (nodeEnv !== 'test' || bootInTests) {
   const { mounted, warnings } = await pluginBootService.mountRoutes()
 
   if (warnings.length > 0) {
-    console.warn('[PluginRouteMount] Warnings:', warnings)
+    logger.warn({ warnings }, '[PluginRouteMount] Warnings')
   }
 
-  console.log(`[PluginRouteMount] Successfully mounted routes for ${mounted} plugins`)
+  logger.info(`[PluginRouteMount] Successfully mounted routes for ${mounted} plugins`)
 }

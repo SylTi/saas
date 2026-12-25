@@ -2,8 +2,7 @@ import type { HttpContext } from '@adonisjs/core/http'
 import { DateTime } from 'luxon'
 import LoginHistory from '#models/login_history'
 import OAuthAccount from '#models/oauth_account'
-import Subscription from '#models/subscription'
-import { systemOps } from '#services/system_operation_service'
+import { resolveTenantSubscription } from '#services/tenant_subscription_resolver'
 
 export default class DashboardController {
   /**
@@ -41,14 +40,11 @@ export default class DashboardController {
       .count('* as total')
 
     // Get subscription info for user's current tenant (tenant is the billing unit)
-    // Uses system context because this endpoint doesn't have tenant RLS context
     let subscriptionTier = 'free'
     let subscriptionExpiresAt: string | null = null
     if (user.currentTenantId) {
-      const subscription = await systemOps.withSystemContext(async (trx) => {
-        return Subscription.getActiveForTenant(user.currentTenantId!, trx)
-      })
-      subscriptionTier = subscription?.tier?.slug ?? 'free'
+      const { tier, subscription } = await resolveTenantSubscription(user.currentTenantId, user.id)
+      subscriptionTier = tier.slug
       subscriptionExpiresAt = subscription?.expiresAt?.toISO() ?? null
     }
 

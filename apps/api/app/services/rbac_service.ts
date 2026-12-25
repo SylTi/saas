@@ -13,65 +13,44 @@
 import {
   ROLE_PERMISSIONS,
   SENSITIVE_ACTIONS,
-  ACTIONS,
+  ALL_ACTIONS,
   type TenantAction,
 } from '#constants/permissions'
 import type { TenantRole } from '#constants/roles'
+import { importOptional } from '#utils/optional_import'
 
 /**
- * SSO permissions (enterprise feature - optional)
- * Loaded dynamically to support public repo without SSO
+ * Contract of the optional `#services/rbac_extension` module, which must export an object of
+ * this type named `rbacExtension`. It can only define actions that ACTIONS does not have.
  */
-let ssoRolePermissions: Record<string, readonly string[]> | null = null
-let ssoSensitiveActions: readonly string[] = []
-
-try {
-  // @ts-ignore - Enterprise feature: module may not exist on public repo
-  const ssoModule = await import('#constants/permissions_sso')
-  ssoRolePermissions = ssoModule.SSO_ROLE_PERMISSIONS
-  ssoSensitiveActions = ssoModule.SSO_SENSITIVE_ACTIONS ?? []
-} catch {
-  // SSO module not available (public repo) - SSO actions will be denied by default
+export interface RbacExtension {
+  rolePermissions: Record<string, readonly string[]>
+  sensitiveActions: readonly string[]
 }
 
-/**
- * Actions that resource ownership can bypass.
- * These are safe, non-destructive actions where the resource owner
- * should have access regardless of their tenant role.
- *
- * SECURITY: Sensitive/destructive actions are intentionally excluded:
- * - TENANT_DELETE (could delete entire tenant)
- * - MEMBER_REMOVE (could remove other members)
- * - MEMBER_UPDATE_ROLE (could escalate privileges)
- * - SUBSCRIPTION_CANCEL (financial impact)
- * - BILLING_MANAGE (financial impact)
- */
-const OWNERSHIP_BYPASS_ACTIONS: readonly TenantAction[] = [
-  ACTIONS.TENANT_READ,
-  ACTIONS.TENANT_UPDATE,
-  ACTIONS.MEMBER_LIST,
-  ACTIONS.MEMBER_ADD,
-  ACTIONS.INVITATION_LIST,
-  ACTIONS.INVITATION_SEND,
-  ACTIONS.INVITATION_CANCEL,
-  ACTIONS.BILLING_VIEW,
-  ACTIONS.SUBSCRIPTION_VIEW,
-  ACTIONS.SUBSCRIPTION_UPGRADE,
-] as const
+const extensionModule = await importOptional(
+  // @ts-ignore - Optional module: not installed by default
+  () => import('#services/rbac_extension'),
+  'services/rbac_extension'
+)
+const extension: RbacExtension | null = extensionModule ? extensionModule.rbacExtension : null
+
+const CORE_ACTIONS: ReadonlySet<string> = new Set(ALL_ACTIONS)
 
 /**
- * Context for ownership-based permission checks.
+ * Look up the permissions of a role. Only the map's own keys count, so a role named after
+ * an inherited object property ('constructor', 'toString', ...) is unknown.
  */
-export interface ResourceContext {
-  /** The ID of the user who owns the resource */
-  ownerId: number
-  /** The ID of the user making the request */
-  userId: number
+function lookupRolePermissions<T extends string>(
+  rolePermissions: Record<string, readonly T[]>,
+  role: string
+): readonly T[] {
+  return Object.hasOwn(rolePermissions, role) ? rolePermissions[role] : []
 }
 
 /**
  * Check if a role has permission to perform an action.
- * Supports both core tenant actions and SSO actions (enterprise feature).
+ * An action that is not a core one is looked up in the optional extension.
  *
  * @param role - The tenant role to check
  * @param action - The action to verify
@@ -82,78 +61,30 @@ export interface ResourceContext {
  * can('owner', ACTIONS.TENANT_DELETE) // true
  * can('member', ACTIONS.TENANT_DELETE) // false
  * can('unknown', ACTIONS.TENANT_READ) // false (deny by default)
- * can('owner', 'sso:manage') // true (if SSO module loaded)
  * ```
  */
 export function can(role: TenantRole | string, action: TenantAction | string): boolean {
-  // Check SSO permissions for sso: prefixed actions (enterprise feature)
-  if (typeof action === 'string' && action.startsWith('sso:')) {
-    if (!ssoRolePermissions) {
-      return false // SSO module not available - deny by default
-    }
-    const ssoPermissions = ssoRolePermissions[role]
-    return ssoPermissions?.includes(action) ?? false
+  if (!CORE_ACTIONS.has(action)) {
+    // Deny by default when no extension defines it
+    return extension
+      ? lookupRolePermissions(extension.rolePermissions, role).includes(action)
+      : false
   }
 
   // Deny by default for unknown roles
-  const permissions = ROLE_PERMISSIONS[role as TenantRole]
-  if (!permissions) {
-    return false
-  }
-
-  return permissions.includes(action as TenantAction)
-}
-
-/**
- * Check if a role has permission to perform an action, considering resource ownership.
- * Ownership only grants access to safe, non-destructive actions defined in OWNERSHIP_BYPASS_ACTIONS.
- *
- * SECURITY: This function intentionally limits ownership bypass to prevent privilege escalation.
- * Sensitive actions (delete, remove, role changes, billing management) require proper RBAC roles.
- *
- * @param context - The resource ownership context
- * @param role - The tenant role to check
- * @param action - The action to verify
- * @returns true if allowed (either by role or ownership for safe actions)
- *
- * @example
- * ```typescript
- * // User owns the resource - safe action allowed
- * canWithOwnership({ ownerId: 1, userId: 1 }, 'member', ACTIONS.TENANT_READ) // true
- *
- * // User owns the resource - sensitive action NOT allowed by ownership alone
- * canWithOwnership({ ownerId: 1, userId: 1 }, 'member', ACTIONS.MEMBER_UPDATE_ROLE) // false
- *
- * // User does not own, check role
- * canWithOwnership({ ownerId: 2, userId: 1 }, 'admin', ACTIONS.MEMBER_REMOVE) // true
- * canWithOwnership({ ownerId: 2, userId: 1 }, 'member', ACTIONS.MEMBER_REMOVE) // false
- * ```
- */
-export function canWithOwnership(
-  context: ResourceContext,
-  role: TenantRole | string,
-  action: TenantAction
-): boolean {
-  // Owner of the resource has permission ONLY for safe, non-destructive actions
-  if (context.ownerId === context.userId && OWNERSHIP_BYPASS_ACTIONS.includes(action)) {
-    return true
-  }
-
-  // Otherwise, check role permissions
-  return can(role, action)
+  return getPermissionsForRole(role).includes(action as TenantAction)
 }
 
 /**
  * Check if an action is considered sensitive and should be logged.
- * Supports both core tenant actions and SSO actions (enterprise feature).
+ * An action that is not a core one is looked up in the optional extension.
  *
  * @param action - The action to check
  * @returns true if the action is sensitive
  */
 export function isSensitiveAction(action: TenantAction | string): boolean {
-  // Check SSO sensitive actions for sso: prefixed actions
-  if (typeof action === 'string' && action.startsWith('sso:')) {
-    return ssoSensitiveActions.includes(action)
+  if (!CORE_ACTIONS.has(action)) {
+    return extension?.sensitiveActions.includes(action) ?? false
   }
 
   return SENSITIVE_ACTIONS.includes(action as TenantAction)
@@ -172,8 +103,7 @@ export function isSensitiveAction(action: TenantAction | string): boolean {
  * ```
  */
 export function getPermissionsForRole(role: TenantRole | string): readonly TenantAction[] {
-  const permissions = ROLE_PERMISSIONS[role as TenantRole]
-  return permissions ?? []
+  return lookupRolePermissions(ROLE_PERMISSIONS, role)
 }
 
 /**

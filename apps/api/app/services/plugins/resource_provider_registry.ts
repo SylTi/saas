@@ -1,6 +1,7 @@
 import type {
   ResourceMeta,
   ResourceProvider,
+  ResourceProviderRegistry as ResourceProviderRegistrar,
   ResourceResolverContext,
   ResourceTypeDefinition,
 } from '@saas/plugins-core'
@@ -13,8 +14,9 @@ import type {
 export default class ResourceProviderRegistry {
   private providersByType: Map<string, ResourceProvider> = new Map()
   private definitionsByType: Map<string, ResourceTypeDefinition> = new Map()
+  private pluginIdByType: Map<string, string> = new Map()
 
-  register(provider: ResourceProvider): void {
+  register(provider: ResourceProvider, pluginId?: string): void {
     const definitions = provider.types()
     for (const definition of definitions) {
       const existing = this.definitionsByType.get(definition.type)
@@ -27,6 +29,32 @@ export default class ResourceProviderRegistry {
 
       this.definitionsByType.set(definition.type, definition)
       this.providersByType.set(definition.type, provider)
+      if (pluginId) {
+        this.pluginIdByType.set(definition.type, pluginId)
+      }
+    }
+  }
+
+  /**
+   * Registry handed to one plugin, so that everything it registers can be removed.
+   */
+  forPlugin(pluginId: string): ResourceProviderRegistrar {
+    return {
+      register: (provider) => this.register(provider, pluginId),
+      getRegisteredTypes: () => this.getRegisteredTypes(),
+    }
+  }
+
+  /**
+   * Remove every resource type a plugin registered.
+   */
+  unregisterPlugin(pluginId: string): void {
+    for (const [type, ownerId] of this.pluginIdByType) {
+      if (ownerId === pluginId) {
+        this.providersByType.delete(type)
+        this.definitionsByType.delete(type)
+        this.pluginIdByType.delete(type)
+      }
     }
   }
 
@@ -67,6 +95,7 @@ export default class ResourceProviderRegistry {
   clear(): void {
     this.providersByType.clear()
     this.definitionsByType.clear()
+    this.pluginIdByType.clear()
   }
 }
 

@@ -2,7 +2,7 @@
 
 import { useEffect, useState, useCallback } from 'react'
 import { notesApi } from '../api'
-import type { NoteDTO } from '../../types'
+import type { NoteListItemDTO } from '../../types'
 import { useNotesI18n } from '../../use_notes_i18n'
 import { Button } from '@saas/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@saas/ui/card'
@@ -25,25 +25,37 @@ interface NotesListPageProps {
 
 export function NotesListPage({ onNavigate }: NotesListPageProps): React.ReactElement {
   const { locale, t } = useNotesI18n()
-  const [notes, setNotes] = useState<NoteDTO[]>([])
+  const [notes, setNotes] = useState<NoteListItemDTO[]>([])
+  const [page, setPage] = useState(1)
+  const [lastPage, setLastPage] = useState(1)
   const [isLoading, setIsLoading] = useState(true)
-  const [deleteNote, setDeleteNote] = useState<NoteDTO | null>(null)
+  const [deleteNote, setDeleteNote] = useState<NoteListItemDTO | null>(null)
   const [isDeleting, setIsDeleting] = useState(false)
 
   const fetchNotes = useCallback(async (): Promise<void> => {
     try {
-      const data = await notesApi.list()
+      const { data, meta } = await notesApi.list(page)
       setNotes(data)
+      setLastPage(meta.lastPage)
+      // The last note of the last page was deleted
+      if (page > meta.lastPage) {
+        setPage(meta.lastPage)
+      }
     } catch {
       toast.error(t('ui.list.loadErrorToast'))
     } finally {
       setIsLoading(false)
     }
-  }, [t])
+  }, [page, t])
 
   useEffect(() => {
     fetchNotes()
   }, [fetchNotes])
+
+  const goToPage = (nextPage: number): void => {
+    setIsLoading(true)
+    setPage(nextPage)
+  }
 
   const handleDelete = async (): Promise<void> => {
     if (!deleteNote) return
@@ -51,8 +63,8 @@ export function NotesListPage({ onNavigate }: NotesListPageProps): React.ReactEl
     setIsDeleting(true)
     try {
       await notesApi.delete(deleteNote.id)
-      setNotes((prev) => prev.filter((n) => n.id !== deleteNote.id))
       toast.success(t('ui.list.deleteSuccessToast'))
+      await fetchNotes()
     } catch {
       toast.error(t('ui.list.deleteErrorToast'))
     } finally {
@@ -143,6 +155,30 @@ export function NotesListPage({ onNavigate }: NotesListPageProps): React.ReactEl
               </CardContent>
             </Card>
           ))}
+        </div>
+      )}
+
+      {lastPage > 1 && (
+        <div className="flex items-center justify-center gap-4 mt-8">
+          <Button
+            variant="outline"
+            disabled={page <= 1}
+            onClick={() => goToPage(page - 1)}
+            data-testid="notes-previous-page"
+          >
+            {t('ui.list.previousPage')}
+          </Button>
+          <span className="text-sm text-muted-foreground">
+            {t('ui.list.pageStatus', { page, lastPage })}
+          </span>
+          <Button
+            variant="outline"
+            disabled={page >= lastPage}
+            onClick={() => goToPage(page + 1)}
+            data-testid="notes-next-page"
+          >
+            {t('ui.list.nextPage')}
+          </Button>
         </div>
       )}
 

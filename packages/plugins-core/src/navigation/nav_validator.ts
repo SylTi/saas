@@ -21,6 +21,10 @@ export interface NavValidationResult {
  * Validate a navigation item.
  */
 export function validateNavItem(item: NavItem): NavValidationResult {
+  if (!item || typeof item !== 'object') {
+    return { valid: false, errors: ['NavItem must be an object'], warnings: [] }
+  }
+
   const errors: string[] = []
   const warnings: string[] = []
 
@@ -53,6 +57,10 @@ export function validateNavItem(item: NavItem): NavValidationResult {
  * Validate a navigation section.
  */
 export function validateNavSection(section: NavSection): NavValidationResult {
+  if (!section || typeof section !== 'object') {
+    return { valid: false, errors: ['NavSection must be an object'], warnings: [] }
+  }
+
   const errors: string[] = []
   const warnings: string[] = []
 

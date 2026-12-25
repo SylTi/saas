@@ -18,6 +18,7 @@ import {
   getMainAppPluginId,
   importMainAppServer,
 } from './plugins.config.js'
+import { createPluginMap } from './plugins.client.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 
@@ -30,12 +31,34 @@ function getMonorepoRoot(): string {
 }
 
 /**
+ * Ensure a manifest belongs to the plugin it was loaded for.
+ * Everything after loading trusts manifest.pluginId, so a copied manifest would
+ * otherwise run one plugin's code under another plugin's identity.
+ *
+ * @throws Error if the manifest declares another plugin or package
+ */
+export function assertManifestIdentity(
+  manifest: { pluginId?: unknown; packageName?: unknown } | null,
+  pluginId: string,
+  packageName: string
+): void {
+  if (manifest?.pluginId !== pluginId || manifest.packageName !== packageName) {
+    throw new Error(
+      `Manifest identity mismatch: expected plugin "${pluginId}" (${packageName}), ` +
+        `got "${String(manifest?.pluginId)}" (${String(manifest?.packageName)})`
+    )
+  }
+}
+
+/**
  * Load JSON manifest by reading the file directly.
  */
-function loadJsonManifest(pluginId: string): PluginManifest {
+function loadJsonManifest(pluginId: string, packageName: string): PluginManifest {
   const manifestPath = join(getMonorepoRoot(), 'plugins', pluginId, 'plugin.meta.json')
   const content = readFileSync(manifestPath, 'utf-8')
-  return JSON.parse(content) as PluginManifest
+  const manifest = JSON.parse(content) as PluginManifest
+  assertManifestIdentity(manifest, pluginId, packageName)
+  return manifest
 }
 
 /**
@@ -75,10 +98,10 @@ export const serverPluginPackages: Record<string, string> = Object.fromEntries(
  * Static map of plugin manifests.
  * Keys are plugin IDs, values are loaders for plugin.meta.json.
  */
-export const serverPluginManifests: Record<string, ManifestLoader> = Object.fromEntries(
-  Object.entries(ALL_PLUGINS).map(([id]) => [
+export const serverPluginManifests: Record<string, ManifestLoader> = createPluginMap(
+  Object.entries(ALL_PLUGINS).map(([id, config]) => [
     id,
-    async () => loadJsonManifest(id),
+    async () => loadJsonManifest(id, config.packageName),
   ])
 )
 
@@ -86,15 +109,13 @@ export const serverPluginManifests: Record<string, ManifestLoader> = Object.from
  * Static map of plugin server entrypoints.
  * Keys are plugin IDs, values are dynamic imports of server.js.
  */
-export const serverPluginLoaders: Record<string, ServerPluginLoader> = {
-  [getMainAppPluginId()]: importMainAppServer,
-  ...Object.fromEntries(
-    Object.entries(ADDITIONAL_PLUGINS).map(([id, config]) => [
-      id,
-      async () => importServerEntrypoint(config.serverEntrypoint ?? config.packageName),
-    ])
-  ),
-}
+export const serverPluginLoaders: Record<string, ServerPluginLoader> = createPluginMap<ServerPluginLoader>([
+  [getMainAppPluginId(), importMainAppServer],
+  ...Object.entries(ADDITIONAL_PLUGINS).map(([id, config]): [string, ServerPluginLoader] => [
+    id,
+    async () => importServerEntrypoint(config.serverEntrypoint ?? config.packageName),
+  ]),
+])
 
 /**
  * Get all registered plugin IDs.

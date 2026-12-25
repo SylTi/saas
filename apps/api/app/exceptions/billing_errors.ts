@@ -26,35 +26,6 @@ export function isCurrencyMismatchError(error: unknown): error is CurrencyMismat
 }
 
 /**
- * Thrown when a discount code has reached its usage limit
- */
-export class DiscountCodeLimitReachedError extends Error {
-  readonly code = 'DISCOUNT_CODE_LIMIT_REACHED' as const
-  readonly discountCodeId: number
-  readonly reason: 'global_limit' | 'tenant_limit'
-
-  constructor(discountCodeId: number, reason: 'global_limit' | 'tenant_limit') {
-    const message =
-      reason === 'global_limit'
-        ? 'Discount code has reached its maximum number of uses'
-        : 'You have already used this discount code the maximum number of times'
-    super(message)
-    this.name = 'DiscountCodeLimitReachedError'
-    this.discountCodeId = discountCodeId
-    this.reason = reason
-  }
-}
-
-/**
- * Type guard to check if error is DiscountCodeLimitReachedError
- */
-export function isDiscountCodeLimitReachedError(
-  error: unknown
-): error is DiscountCodeLimitReachedError {
-  return error instanceof DiscountCodeLimitReachedError
-}
-
-/**
  * Thrown when a payment provider is not properly configured (missing env vars)
  */
 export class PaymentProviderConfigError extends Error {
@@ -71,13 +42,6 @@ export class PaymentProviderConfigError extends Error {
 }
 
 /**
- * Type guard to check if error is PaymentProviderConfigError
- */
-export function isPaymentProviderConfigError(error: unknown): error is PaymentProviderConfigError {
-  return error instanceof PaymentProviderConfigError
-}
-
-/**
  * Thrown when a webhook signature verification fails
  */
 export class WebhookVerificationError extends Error {
@@ -89,11 +53,4 @@ export class WebhookVerificationError extends Error {
     this.name = 'WebhookVerificationError'
     this.provider = provider
   }
-}
-
-/**
- * Type guard to check if error is WebhookVerificationError
- */
-export function isWebhookVerificationError(error: unknown): error is WebhookVerificationError {
-  return error instanceof WebhookVerificationError
 }

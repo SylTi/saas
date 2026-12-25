@@ -11,7 +11,8 @@ services:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
     ports:
-      - "5433:5432"  # Port 5433 pour éviter conflits avec PostgreSQL local
+      # Loopback uniquement : le compte postgres/postgres est superuser
+      - "127.0.0.1:5433:5432"  # Port 5433 pour éviter conflits avec PostgreSQL local
     volumes:
       - postgres_test_data:/var/lib/postgresql/data
       - ./infra/postgres/init-test-db.sql:/docker-entrypoint-initdb.d/init-test-db.sql:ro
@@ -33,7 +34,8 @@ services:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
     ports:
-      - "5432:5432"
+      # Loopback uniquement : le compte postgres/postgres est superuser
+      - "127.0.0.1:5432:5432"
     volumes:
       - postgres_dev_data:/var/lib/postgresql/data
       - ./infra/postgres/init-dev-db.sql:/docker-entrypoint-initdb.d/init-dev-db.sql:ro

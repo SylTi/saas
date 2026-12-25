@@ -102,28 +102,6 @@ export default class PluginSchemaChecker {
       })
     }
   }
-
-  /**
-   * Check all plugins and return results without throwing.
-   */
-  async checkAll(plugins: PluginManifest[]): Promise<SchemaCheckResult[]> {
-    const results: SchemaCheckResult[] = []
-
-    for (const manifest of plugins) {
-      const result = await this.checkPlugin(manifest)
-      results.push(result)
-    }
-
-    return results
-  }
-
-  /**
-   * Get plugins that have schema mismatches.
-   */
-  async getMismatchedPlugins(plugins: PluginManifest[]): Promise<SchemaCheckResult[]> {
-    const results = await this.checkAll(plugins)
-    return results.filter((r) => !r.valid)
-  }
 }
 
 /**

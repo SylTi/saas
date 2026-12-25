@@ -50,6 +50,10 @@
       "hasTenantId": true
     },
     {
+      "name": "plugin_notes_role_resource_grants",
+      "hasTenantId": true
+    },
+    {
       "name": "plugin_notes_credit_balances",
       "hasTenantId": true
     }

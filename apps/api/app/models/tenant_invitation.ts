@@ -4,7 +4,7 @@ import BaseModel from '#models/base_model'
 import type { BelongsTo } from '@adonisjs/lucid/types/relations'
 import Tenant from '#models/tenant'
 import User from '#models/user'
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 
 export type InvitationStatus = 'pending' | 'accepted' | 'declined' | 'expired'
 export type InvitationRole = 'admin' | 'member' | 'viewer'
@@ -24,7 +24,11 @@ export default class TenantInvitation extends BaseModel {
   @column()
   declare email: string
 
-  @column()
+  /**
+   * Stores the SHA-256 hash of the token, not the plaintext.
+   * The plaintext only exists when the invitation is created, for its link.
+   */
+  @column({ serializeAs: null })
   declare token: string
 
   @column()
@@ -49,10 +53,18 @@ export default class TenantInvitation extends BaseModel {
   declare invitedBy: BelongsTo<typeof User>
 
   /**
-   * Generate a unique invitation token
+   * Generate a unique invitation token (plaintext, see hashToken)
    */
   static generateToken(): string {
     return randomBytes(32).toString('hex')
+  }
+
+  /**
+   * Hash a token using SHA-256, to store it or to look it up.
+   * Migration 1769470000001 computes the same digest in SQL.
+   */
+  static hashToken(plainToken: string): string {
+    return createHash('sha256').update(plainToken).digest('hex')
   }
 
   /**
@@ -60,12 +72,5 @@ export default class TenantInvitation extends BaseModel {
    */
   isExpired(): boolean {
     return DateTime.now() > this.expiresAt
-  }
-
-  /**
-   * Check if invitation is still valid (pending and not expired)
-   */
-  isValid(): boolean {
-    return this.status === 'pending' && !this.isExpired()
   }
 }

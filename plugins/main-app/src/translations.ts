@@ -18,9 +18,11 @@ const MAIN_APP_EN_CATALOG = {
   'nav.team': 'Team',
   'nav.account': 'Account',
   'nav.adminPanel': 'Admin Panel',
+  'nav.switchTenant': 'Switch Organization',
+  'nav.logout': 'Log out',
 } as const
 
-type MainAppTranslationKey = keyof typeof MAIN_APP_EN_CATALOG
+export type MainAppTranslationKey = keyof typeof MAIN_APP_EN_CATALOG
 
 const MAIN_APP_FR_CATALOG: Partial<Record<MainAppTranslationKey, string>> = {
   'design.displayName': "Design de l'application principale",
@@ -40,6 +42,8 @@ const MAIN_APP_FR_CATALOG: Partial<Record<MainAppTranslationKey, string>> = {
   'nav.team': 'Équipe',
   'nav.account': 'Compte',
   'nav.adminPanel': 'Panneau admin',
+  'nav.switchTenant': "Changer d'organisation",
+  'nav.logout': 'Se déconnecter',
 }
 
 export const translations: PluginTranslations = {

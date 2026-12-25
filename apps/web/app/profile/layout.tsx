@@ -6,6 +6,7 @@ import { usePathname } from 'next/navigation'
 import { User, Shield, Settings, Loader2 } from 'lucide-react'
 import { cn } from '@saas/ui/utils'
 import { useAuth } from '@/contexts/auth-context'
+import { useI18n } from '@/contexts/i18n-context'
 import { NavigationContext } from '@/contexts/navigation-context'
 import type { NavItemWithIcon, NavSectionWithIcons } from '@/lib/nav/types'
 
@@ -14,9 +15,9 @@ import type { NavItemWithIcon, NavSectionWithIcons } from '@/lib/nav/types'
  * These items are always present and cannot be removed by plugins (per spec §5.2).
  */
 const coreNavigation = [
-  { id: 'core.profile', name: 'Profile', href: '/profile', icon: User },
-  { id: 'core.security', name: 'Security', href: '/profile/security', icon: Shield },
-  { id: 'core.settings', name: 'Settings', href: '/profile/settings', icon: Settings },
+  { id: 'core.profile', labelKey: 'user.profile', href: '/profile', icon: User },
+  { id: 'core.security', labelKey: 'user.security', href: '/profile/security', icon: Shield },
+  { id: 'core.settings', labelKey: 'user.settings', href: '/profile/settings', icon: Settings },
 ]
 
 /**
@@ -47,6 +48,7 @@ function getPluginSettingsItems(userMenuSections: NavSectionWithIcons[]): NavIte
  * - Items are sorted by order then id for deterministic display
  */
 export default function ProfileLayout({ children }: { children: ReactNode }): React.ReactElement {
+  const { t } = useI18n('skeleton')
   const pathname = usePathname()
   const { user, isLoading } = useAuth()
   const navigation = useContext(NavigationContext)
@@ -89,7 +91,7 @@ export default function ProfileLayout({ children }: { children: ReactNode }): Re
                         )}
                       >
                         <item.icon className="h-5 w-5" />
-                        {item.name}
+                        {t(item.labelKey)}
                       </Link>
                     </li>
                   )
@@ -101,7 +103,7 @@ export default function ProfileLayout({ children }: { children: ReactNode }): Re
                 <>
                   <div className="my-3 border-t border-border" />
                   <div className="px-3 py-1.5 text-xs font-semibold text-muted-foreground uppercase tracking-wide">
-                    App Settings
+                    {t('profile.appSettings')}
                   </div>
                   <ul className="space-y-1">
                     {pluginItems.map((item) => {

@@ -11,6 +11,7 @@
  */
 
 import { test } from '@japa/runner'
+import env from '#start/env'
 import { EncryptionService } from '#services/encryption_service'
 
 // Test keys (must be at least 32 characters)
@@ -182,6 +183,21 @@ test.group('EncryptionService - AAD (Additional Authenticated Data)', () => {
 })
 
 test.group('EncryptionService - Key Rotation', () => {
+  test('isEncryptedWithPrimaryKey only accepts values tagged with the primary key', ({
+    assert,
+  }) => {
+    const service = new EncryptionService(undefined, [
+      { id: 'new', key: TEST_KEY },
+      { id: 'old', key: ALT_KEY },
+    ])
+    const oldService = new EncryptionService(undefined, [{ id: 'old', key: ALT_KEY }])
+
+    assert.isTrue(service.isEncryptedWithPrimaryKey(service.encrypt('secret')))
+    assert.isFalse(service.isEncryptedWithPrimaryKey(oldService.encrypt('secret')))
+    assert.isFalse(service.isEncryptedWithPrimaryKey('plaintext'))
+    assert.isFalse(service.isEncryptedWithPrimaryKey('enc:v1:new:not-a-valid-payload'))
+  })
+
   test('encrypts with primary key', ({ assert }) => {
     const service = new EncryptionService(undefined, [
       { id: 'new', key: TEST_KEY },
@@ -490,5 +506,86 @@ test.group('EncryptionService - Edge Cases', () => {
     const decrypted = service.decrypt(encrypted, longAad)
 
     assert.equal(decrypted, 'secret')
+  })
+})
+
+/**
+ * Build a service the way production does: keys read from ENCRYPTION_MASTER_KEY.
+ */
+function serviceFromEnv(masterKey: string): EncryptionService {
+  const previous = env.get('ENCRYPTION_MASTER_KEY')
+  env.set('ENCRYPTION_MASTER_KEY', masterKey)
+  try {
+    const service = new EncryptionService()
+    service.getKeyIds() // Keys load lazily: read them while the variable is set
+    return service
+  } finally {
+    env.set('ENCRYPTION_MASTER_KEY', previous)
+    if (previous === undefined) {
+      delete process.env.ENCRYPTION_MASTER_KEY
+    }
+  }
+}
+
+test.group('EncryptionService - Rotation with environment keys', () => {
+  const OLD_KEY = TEST_KEY
+  const NEW_KEY = ALT_KEY
+
+  // 'legacy-secret' encrypted under OLD_KEY when key IDs were assigned by position
+  const LEGACY_K1_VALUE =
+    'enc:v1:k1:68NVuxas/DBGfMwOkDRBzQ==:/4CB1hxhRk4jBYj4:wnU4emmzojP7es76wVtDaA==:1FF+wXxWEzEt+10gVw=='
+
+  test('rotates a value from the old key to the new key', ({ assert }) => {
+    const encrypted = serviceFromEnv(OLD_KEY).encrypt('secret')
+
+    const rotating = serviceFromEnv(`${NEW_KEY},${OLD_KEY}`)
+    assert.equal(rotating.decrypt(encrypted), 'secret')
+
+    const reencrypted = rotating.reencrypt(encrypted)
+    assert.equal(reencrypted.split(':')[2], rotating.getPrimaryKeyId())
+    assert.notEqual(reencrypted.split(':')[2], encrypted.split(':')[2])
+
+    assert.equal(serviceFromEnv(NEW_KEY).decrypt(reencrypted), 'secret')
+    assert.throws(() => serviceFromEnv(OLD_KEY).decrypt(reencrypted), /Failed to decrypt/)
+  })
+
+  test('key IDs follow the key when the list is reordered', ({ assert }) => {
+    const [oldId] = serviceFromEnv(OLD_KEY).getKeyIds()
+    const [newId] = serviceFromEnv(NEW_KEY).getKeyIds()
+
+    assert.notEqual(oldId, newId)
+    assert.deepEqual(serviceFromEnv(`${NEW_KEY},${OLD_KEY}`).getKeyIds(), [newId, oldId])
+    assert.deepEqual(serviceFromEnv(`${OLD_KEY},${NEW_KEY}`).getKeyIds(), [oldId, newId])
+  })
+
+  test('values encrypted with a derived key ID are detected as encrypted', ({ assert }) => {
+    const service = serviceFromEnv(OLD_KEY)
+
+    assert.isTrue(service.isEncrypted(service.encrypt('secret')))
+  })
+
+  test('decrypts a legacy k1 value with a single configured key', ({ assert }) => {
+    assert.equal(serviceFromEnv(OLD_KEY).decrypt(LEGACY_K1_VALUE), 'legacy-secret')
+  })
+
+  test('decrypts and rotates a legacy k1 value after a new key is prepended', ({ assert }) => {
+    const rotating = serviceFromEnv(`${NEW_KEY},${OLD_KEY}`)
+    assert.equal(rotating.decrypt(LEGACY_K1_VALUE), 'legacy-secret')
+
+    const reencrypted = rotating.reencrypt(LEGACY_K1_VALUE)
+    assert.equal(reencrypted.split(':')[2], rotating.getPrimaryKeyId())
+    assert.equal(serviceFromEnv(NEW_KEY).decrypt(reencrypted), 'legacy-secret')
+  })
+
+  test('still enforces AAD on legacy values when several keys are tried', ({ assert }) => {
+    const legacy = new EncryptionService(OLD_KEY).encrypt('secret', 'tenant:1')
+    const rotating = serviceFromEnv(`${NEW_KEY},${OLD_KEY}`)
+
+    assert.equal(rotating.decrypt(legacy, 'tenant:1'), 'secret')
+    assert.throws(() => rotating.decrypt(legacy, 'tenant:2'), /Failed to decrypt/)
+  })
+
+  test('throws for a legacy value when no configured key matches', ({ assert }) => {
+    assert.throws(() => serviceFromEnv(NEW_KEY).decrypt(LEGACY_K1_VALUE), /unknown key ID/)
   })
 })

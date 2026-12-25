@@ -10,6 +10,13 @@ export interface RedeemCouponResult {
   message?: string
 }
 
+/** One answer for every unusable code, so that codes cannot be probed */
+const INVALID_COUPON_MESSAGE = 'This coupon code is not valid'
+
+function refuse(currency: string, message = INVALID_COUPON_MESSAGE): RedeemCouponResult {
+  return { success: false, creditAmount: 0, currency, newBalance: 0, message }
+}
+
 export default class CouponService {
   /**
    * Redeem a coupon for a tenant (tenant is the billing unit)
@@ -21,61 +28,29 @@ export default class CouponService {
    * @param code - Coupon code
    * @param tenantId - Which tenant receives the credit (billing context)
    * @param userId - Who is performing the redemption (audit trail)
-   * @param trx - Optional transaction with RLS context (strongly recommended)
+   * @param trx - Transaction with RLS context
    */
   async redeemCouponForTenant(
     code: string,
     tenantId: number,
     userId: number,
-    trx?: TransactionClientContract
+    trx: TransactionClientContract
   ): Promise<RedeemCouponResult> {
     // Pre-flight checks (without locking - fast fail for invalid requests)
-    const coupon = trx
-      ? await Coupon.query({ client: trx }).where('code', code.toUpperCase()).first()
-      : await Coupon.findByCode(code)
-
-    if (!coupon) {
-      return {
-        success: false,
-        creditAmount: 0,
-        currency: 'usd',
-        newBalance: 0,
-        message: 'Coupon not found',
-      }
-    }
+    const coupon = await Coupon.query({ client: trx }).where('code', code.toUpperCase()).first()
 
     // Quick check before expensive transaction (actual check happens inside transaction)
-    if (!coupon.isRedeemable()) {
-      const reason = !coupon.isActive
-        ? 'Coupon is inactive'
-        : coupon.isExpired()
-          ? 'Coupon has expired'
-          : 'Coupon has already been redeemed'
-      return {
-        success: false,
-        creditAmount: 0,
-        currency: coupon.currency,
-        newBalance: 0,
-        message: reason,
-      }
+    if (!coupon?.isRedeemable()) {
+      return refuse(coupon?.currency ?? 'usd')
     }
 
-    const tenant = trx
-      ? await Tenant.query({ client: trx }).where('id', tenantId).first()
-      : await Tenant.find(tenantId)
+    const tenant = await Tenant.query({ client: trx }).where('id', tenantId).first()
     if (!tenant) {
-      return {
-        success: false,
-        creditAmount: 0,
-        currency: coupon.currency,
-        newBalance: 0,
-        message: 'Tenant not found',
-      }
+      return refuse(coupon.currency, 'Tenant not found')
     }
 
     // Redeem the coupon with transaction + row locking (prevents race conditions)
     // The actual redeemable check is done again inside the transaction with a lock
-    // Pass the existing transaction if provided (for RLS context)
     try {
       const newBalance = await coupon.redeemForTenant(tenantId, userId, trx)
 
@@ -88,13 +63,7 @@ export default class CouponService {
     } catch (error) {
       // Handle race condition where coupon was redeemed between pre-check and transaction
       if (error instanceof Error && error.message === 'Coupon is not redeemable') {
-        return {
-          success: false,
-          creditAmount: 0,
-          currency: coupon.currency,
-          newBalance: 0,
-          message: 'Coupon has already been redeemed',
-        }
+        return refuse(coupon.currency)
       }
       throw error
     }

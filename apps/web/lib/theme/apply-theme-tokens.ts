@@ -43,21 +43,6 @@ export function applyThemeTokens(tokens: ThemeTokens): void {
 }
 
 /**
- * Remove all theme tokens from document.documentElement.
- */
-export function clearThemeTokens(): void {
-  if (typeof document === 'undefined') {
-    return
-  }
-
-  const root = document.documentElement
-
-  for (const cssVar of Object.values(TOKEN_TO_CSS_VAR)) {
-    root.style.removeProperty(cssVar)
-  }
-}
-
-/**
  * Get default theme tokens.
  * Includes required cssVars per spec §2.1.
  */

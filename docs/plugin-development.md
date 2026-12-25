@@ -70,6 +70,12 @@ This is the most important file - it declares your plugin's metadata and capabil
 }
 ```
 
+Rules checked when the manifest is loaded:
+
+- `pluginId` uses lowercase letters and digits, with single `-` or `_` separators.
+- `pluginId` and `packageName` match the entry in `packages/config`. Otherwise the plugin is skipped and its migrations do not run.
+- `authzNamespace` of a Tier B plugin is exactly `{pluginId}.`.
+
 ### Auth Tokens (Integrations)
 
 If your plugin needs user-generated integration tokens (e.g., MCP, browser extensions),
@@ -101,12 +107,12 @@ these allowlists for `kind` and `scopes`.
 **Consuming tokens in your plugin (server-side):**
 
 ```typescript
-import type { PluginContext } from '@saas/plugins-core'
+import type { ServerPluginContext } from '@saas/plugins-core'
 
-export function register({ routes, authTokens }: PluginContext): void {
+export function register({ routes, authTokens }: ServerPluginContext): void {
   routes.post('/mcp/search', async (ctx) => {
     const token = ctx.request.header('authorization')?.replace('Bearer ', '')
-    if (!token || !authTokens) {
+    if (!token) {
       return ctx.response.status(401).send({ error: 'Unauthorized', message: 'Missing token' })
     }
 
@@ -128,6 +134,19 @@ export function register({ routes, authTokens }: PluginContext): void {
 
 ## Plugin Capabilities
 
+Plugins are trusted code: they run in the API process and can reach anything it can. Capabilities are guard rails that catch mistakes, not a sandbox. Review the code of a plugin before you install it.
+
+The host refuses these uses when the capability is not declared:
+
+- Listening to `notification:deliver` without `app:db:read`.
+- Listening to a navigation or dashboard UI hook without its `ui:filter:*` capability.
+- Registering a job without `app:jobs`.
+- Sending a request through `http` without `app:http`.
+- Using the request database client (`ctx.tenantDb`) without `app:db:read` or `app:db:write`. The two are not told apart.
+- Listening to a server action hook from a Tier A plugin.
+
+A refusal during boot quarantines the plugin (see [Quarantine](#quarantine)).
+
 ### Tier A Capabilities (UI Only)
 
 | Capability | Description |
@@ -145,7 +164,8 @@ export function register({ routes, authTokens }: PluginContext): void {
 | `app:routes` | Register API routes |
 | `app:db:read` | Read from plugin tables |
 | `app:db:write` | Write to plugin tables |
-| `app:jobs` | Register background jobs |
+| `app:jobs` | Register background jobs (see [Background Jobs](#background-jobs-appjobs)) |
+| `app:http` | Send requests to external URLs (see [Outbound HTTP Requests](#outbound-http-requests-apphttp)) |
 | `app:authz` | Register authorization resolver |
 | `app:billing:read` | Read the current tenant's subscription tier (`billing.getSubscription`) |
 | `app:billing:purchase` | Sell declared one-off purchasables, fulfil them and claw back refunds (`billing.*Purchase*`) |
@@ -230,14 +250,9 @@ export default class extends BaseSchema {
 Create `src/server.ts` with a `register` function:
 
 ```typescript
-import type { RoutesRegistrar } from '@saas/plugins-core'
+import type { ServerPluginContext } from '@saas/plugins-core'
 
-interface PluginContext {
-  routes: RoutesRegistrar
-  pluginId: string
-}
-
-export function register(context: PluginContext): void {
+export function register(context: ServerPluginContext): void {
   const { routes } = context
 
   routes.get('/items', async (ctx) => {
@@ -251,6 +266,148 @@ export function register(context: PluginContext): void {
   })
 }
 ```
+
+Register every route during `register()`. Routes are mounted once it succeeds, and a later registration is refused.
+
+### Route Options
+
+The third argument of `routes.get()` and the other methods accepts:
+
+| Option | Effect |
+|--------|--------|
+| `requiredFeatures: string[]` | The route answers `403` when one of these plugin features is disabled for the tenant |
+| `public: true` | Reachable without signing in. The request must name a valid tenant, or it gets `400` `TenantRequired`. If that tenant has not enabled the plugin, it gets `403` `PluginDisabled`. The checked tenant is `ctx.plugin.tenantId`. See [Public Tenant Routes](#public-tenant-routes) |
+| `public: true, tenantless: true` | Public route that serves no tenant. The handler gets neither a tenant nor a `tenantDb`, and must check by itself any tenant it looks up, with [`pluginState.isEnabledForTenant()`](#tenantless-listeners) |
+
+Private routes accept 300 requests per minute per user, and public routes 20 per minute per IP address. Above that the caller gets `429`.
+
+### Uploaded Files
+
+A `multipart/form-data` request is read before your handler runs, and before the checks that may refuse it. Its files are in the temporary folder of the system, and `file.tmpPath` is the path of each one. The core removes them when the request ends, whether it succeeds, fails or the client leaves. To keep a file, move it with `file.move()` or store its content before the handler ends. A background job cannot read `tmpPath`.
+
+### Public Tenant Routes
+
+A `public: true` route runs like a private one, in a transaction bound to the tenant that is rolled back when the handler throws. The visitor is unknown, even when signed in: `ctx.tenant` is absent and there is no acting user.
+
+Without a user, `tenantDb` only reaches rows that belong to the tenant. In the core tables this also hides the rows that depend on who is asking: `tenants`, the tenant's own row included, and `login_history`. Use `app_get_tenant_public(id)` to read the name and slug of a tenant. The same applies to the `tenantDb` of [background jobs](#background-jobs-appjobs). Do not set `app.user_id` to `0` yourself: that is the identity of the system, and it opens these tables for every tenant.
+
+Keep the handler short. It holds a database connection until it ends, and one API process runs at most five public tenant routes at a time: the others wait. Do not await `http.request()`, `http.assertUrlAllowed()` or any other slow call in it. Store the work, and do it in a [background job](#background-jobs-appjobs).
+
+| Available | Refused with `PluginActorRequiredError` |
+|-----------|------------------------------------------|
+| `ctx.tenantDb`: the request transaction. Do not open your own: the request would hold two connections | `core.forRequest(ctx).users` |
+| `core.forRequest(ctx).hooks` | `core.forRequest(ctx).permissions` |
+| `core.forRequest(ctx).notifications`: the recipient must be a member of the tenant | `core.forRequest(ctx).resources` (`getRegisteredTypes()` works) |
+| `audit.record(ctx, ...)`: the actor is the plugin | `authTokens` |
+| `featurePolicy`, `entitlements` | |
+
+The usual capabilities still apply: a facade without its capability is `null`, and `ctx.tenantDb` needs `app:db:read` or `app:db:write`. `billing` refuses public routes with `E_BILLING_UNTRUSTED_CONTEXT`. If you let a `PluginActorRequiredError` propagate, the host answers `403` with `E_PLUGIN_ACTOR_REQUIRED`.
+
+On a `tenantless` route every facade is `null` and `audit` throws.
+
+### Quarantine
+
+A plugin that fails to boot (invalid manifest, error thrown by `register()`, refused capability, navigation or resource type collision) is quarantined. The API starts without it, removes what it had registered, and answers `503` `PluginQuarantined` when its public or private routes are called. The reason is in the startup logs.
+
+Navigation is checked for collisions in a limited number of plan, role and plugin combinations. `PLUGIN_NAV_VALIDATION_MAX_CONTEXTS` raises that limit; when it is reached, the API logs a warning and starts.
+
+## Outbound HTTP Requests (`app:http`)
+
+`register()` receives an `http` service (`PluginHttpService` from `@saas/plugins-core`). Use it instead of `fetch` for every URL that a tenant or a user can choose: a check made before a separate `fetch` can be bypassed by a host name whose address changes in between.
+
+```typescript
+import { OutboundRequestError, type ServerPluginContext } from '@saas/plugins-core'
+
+export function register({ http }: ServerPluginContext): void {
+  async function deliver(url: string, payload: string): Promise<'done' | 'retry' | 'give-up'> {
+    try {
+      const response = await http.request(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: payload,
+        timeoutMs: 5000,
+      })
+      return response.ok ? 'done' : 'retry'
+    } catch (error) {
+      if (error instanceof OutboundRequestError && error.code === 'E_OUTBOUND_REFUSED') {
+        return 'give-up'
+      }
+      return 'retry'
+    }
+  }
+}
+```
+
+The service:
+
+- accepts `http:` and `https:` URLs without credentials. A plugin that only wants `https:` checks that itself.
+- refuses the ports 21, 22, 23, 25, 465, 587, 6379 and 11211 (FTP, SSH, Telnet, SMTP, Redis, Memcached).
+- resolves the name once, refuses it if any address is not public (loopback, private, link-local, carrier-grade NAT, multicast, reserved, cloud metadata), and connects to the addresses it checked. Outside production, `http://localhost`, `http://127.0.0.1` and `http://[::1]` are accepted.
+- waits 5 seconds at most for the name to resolve, then fails with `E_OUTBOUND_NETWORK`.
+- does not follow redirects: you get the 3xx response.
+- limits the whole exchange to `timeoutMs` (10 seconds by default, 60 at most).
+- reads at most `maxResponseBytes` of the body (1 MiB by default, 10 MiB at most). A longer body is cut and `truncated` is `true`.
+- ignores the headers that frame the connection, such as `Host`, `Content-Length` and `Transfer-Encoding`, and asks for an uncompressed body.
+
+`response` has `status`, `ok` (2xx), `headers` (lower-case names), `body` (text) and `truncated`. Any status is a response, not an error. Without a response, the call rejects with an `OutboundRequestError`:
+
+| `code` | Meaning |
+|--------|---------|
+| `E_OUTBOUND_REFUSED` | The rules above refuse the request. Retrying the same request does not help |
+| `E_OUTBOUND_TIMEOUT` | No complete response in time |
+| `E_OUTBOUND_NETWORK` | Name resolution, connection or TLS failure |
+
+`http.assertUrlAllowed(url)` makes the same checks without sending anything, to validate a URL when it is saved. Send with `http.request()` afterwards all the same: the address can change.
+
+## Background Jobs (`app:jobs`)
+
+Register jobs in `register()`:
+
+```typescript
+export function register({ jobs }: ServerPluginContext): void {
+  jobs.register('my-plugin:cleanup', async (job) => {
+    const db = job.tenantDb as TransactionClientContract
+    const { rows } = await db.rawQuery(
+      `DELETE FROM plugin_my_plugin_items WHERE tenant_id = ? AND expires_at < NOW() RETURNING id`,
+      [job.tenant.id]
+    )
+    job.logger.info({ deleted: rows.length }, 'Expired items deleted')
+  })
+}
+```
+
+A run calls the handler once for each tenant that has the plugin enabled, for up to 4 tenants at the same time. The handler receives a `PluginJobContext`:
+
+| Property | Content |
+|----------|---------|
+| `jobName` | The name of the job |
+| `tenant.id` | The tenant of this call |
+| `tenantDb` | Transaction bound to that tenant. Needs `app:db:read` or `app:db:write` |
+| `plugin.state.config` | The configuration of the plugin for that tenant |
+| `logger` | `info`, `warn` and `error`. Every line names the plugin, the job and the tenant |
+
+`core.forRequest(job)`, `featurePolicy` and `audit` accept the job context like a route context. `billing` and `authTokens` refuse it, because no user is signed in.
+
+- Make the handler idempotent: **the same work can run more than once**. The database work of a call is only kept when the handler returns and its transaction commits. After an error, the time limit, a crash or a deploy it is rolled back, the count of attempts included, but a request already sent stays sent, and the next run sends it again. Give each request an identifier that stays the same when it is repeated, so that the receiver can recognise it, and keep batches small.
+- Calls for different tenants run in parallel in the same process, in random order. Do not keep the state of a call in a module variable, and do not count on another tenant having run before.
+- Let errors propagate. The host rolls back the work for that tenant, logs the error and goes on with the next tenant. If you catch a database error, the transaction is lost without a trace.
+- Two runs of a job do not overlap, even with several servers. There are two rare exceptions: a handler that passed its time limit can still be executing, and a run that loses the database connection of its lock does not interrupt the tenants in progress. It can run at any time and more than once a day, so select the work that is due instead of assuming a schedule.
+- Keep each call short: it holds a database connection and a transaction. The host turns off `idle_in_transaction_session_timeout` for that transaction, so it can wait for an outbound request.
+- One call may take 2 minutes. After that it counts as failed for that tenant, and the host stops waiting for the handler, closes the connection of its `tenantDb` (its work is rolled back) and goes on with the next tenant. Process large amounts in small batches. JavaScript cannot stop the handler's own code: whatever else it does, such as sending requests, goes on until the command exits. A handler that never gives control back, such as an endless loop, blocks the command itself, and no limit applies.
+- The host waits for the hooks and audit events that a handler starts, within the same limit, even if the handler does not await them. It cannot see other promises: await them.
+- A name can be registered once per plugin. A second registration quarantines the plugin.
+- Like the rest of `register()`, jobs need `app:routes` to be granted: the host does not call `register()` without it.
+
+The API process does not run jobs. The operator starts them with a command, from a scheduler (see "Tâches planifiées des plugins" in the README). Document how often yours should run:
+
+```bash
+cd apps/api
+node ace plugins:run-jobs                                # Every job of every plugin
+node ace plugins:run-jobs my-plugin                      # Every job of one plugin
+node ace plugins:run-jobs my-plugin my-plugin:cleanup    # One job
+```
+
+The command loads the plugins and calls `register()`, but does not fire `app:boot`, `app:ready` or `app:shutdown`.
 
 ## Billing (Subscription Tier and One-off Purchases)
 
@@ -267,7 +424,7 @@ routes.get('/limits', async (ctx) => {
 })
 ```
 
-`source: 'default'` means the tenant has no active, unexpired subscription and is on the host free tier. Map tier slugs (or `level`) to your plugin's plans in your own config.
+`source: 'default'` means the tenant has no active, unexpired subscription and is on the host free tier, or on "No plan" (also `isFree: true`, slug `free`, level 0) when the administrator removed the free tier. Map tier slugs (or `level`) to your plugin's plans in your own config.
 
 ### Selling one-off purchases (`app:billing:purchase`)
 
@@ -321,7 +478,7 @@ routes.get('/limits', async (ctx) => {
    })
    ```
 
-   The handler runs inside the payment webhook's transaction, with RLS bound to `purchase.tenantId`. Write through `tenantDb` and let errors propagate. If the handler throws (or no handler is registered), the purchase is not recorded, the webhook fails, and the provider retries. Each payment is fulfilled at most once (unique on provider + payment ID). Do not call external services from the handler, because it can run again after a rollback.
+   The handler runs inside the payment webhook's transaction, with RLS bound to `purchase.tenantId`. There is no acting user, so `tenantDb` has the same limits as on a [public route](#public-tenant-routes). Write through `tenantDb` and let errors propagate. If the handler throws (or no handler is registered), the purchase is not recorded, the webhook fails, and the provider retries. Each payment is fulfilled at most once (unique on provider + payment ID). Do not call external services from the handler, because it can run again after a rollback.
 
 5. Claw back refunds:
 
@@ -453,7 +610,12 @@ export const translations: PluginTranslations = {
 export function navItemsFilter(items: NavItem[]): NavItem[] {
   return [
     ...items,
-    { id: 'my-plugin', label: text('nav_label', 'My Plugin'), href: '/my-plugin' },
+    {
+      id: 'my-plugin',
+      label: text('nav_label', 'My Plugin'),
+      labelKey: { namespace: 'my-plugin', key: 'nav_label' },
+      href: '/my-plugin',
+    },
   ]
 }
 
@@ -461,6 +623,8 @@ export function register(context: { config?: unknown }): void {
   console.log('[my-plugin] Client registered')
 }
 ```
+
+`labelKey` lets the web app translate the label to the language of the user. `label` is the fallback. The filter needs the `ui:filter:nav` capability.
 
 ## Internationalization (Required)
 
@@ -478,26 +642,119 @@ Optional language packs can be delivered as separate Tier A plugins that add or 
 
 Action hooks let plugins react to core events (fire-and-forget, side effects only).
 
+Handlers of core events run after the transaction of the request commits. They do not run when the request is rolled back. An error in a handler is logged and does not affect the request.
+
+### Database access in a listener
+
+Every listener, of an action or a filter, of the core or of another plugin, gets one more argument after those of the hook: its context, `{ tenantDb }`.
+
+```typescript
+import type { HookListenerContext, ServerPluginContext } from '@saas/plugins-core'
+
+export function register({ hooks }: ServerPluginContext): void {
+  hooks.registerAction('chatbot:conversation.escalated', async (payload, context) => {
+    const { tenantDb } = context as HookListenerContext
+    await createTicket(tenantDb as TenantDbClient, payload)
+  })
+}
+```
+
+**Use this client for every query, and never open a transaction of your own** (`db.transaction()`, `db.connection()`). The caller holds a database connection while it waits for you. If you take a second one, as many parallel requests as the pool has connections (10) wait for each other, and the API stops answering, for every tenant, for about a minute.
+
+- The client is bound to the tenant of the event. You do not set `app.tenant_id` or `app.user_id`, and must not change them.
+- **What you write is kept when you return, and undone when you throw.** Each listener has its own savepoint, so a failure touches neither the caller nor the other listeners. If you catch the error of a failed query, PostgreSQL refuses the next ones: you count as failed and your work is undone. To go on after an error, run the query in `tenantDb.transaction(async (trx) => { ... })`, a savepoint on the same connection.
+- For a filter this includes a result that is refused: its writes are undone.
+- Listeners of a hook run one after the other. Be quick, and do not wait for another service: the caller waits, and keeps its connection.
+
+| Hook | `tenantDb` | Acting user |
+|------|------------|-------------|
+| Dispatched by a plugin route or job | Connection of the caller. Your work is committed or rolled back with it | The one of the caller; nobody on public routes and in jobs |
+| Core event (table below) | One short transaction, shared by the listeners of the event. It commits after the last one | Nobody |
+| Navigation filters | Connection of the request | The signed-in user |
+
+`tenantDb` is `undefined`:
+
+- without `app:db:read` or `app:db:write`. The two are not told apart;
+- for an event without a tenant;
+- for a [tenantless listener](#tenantless-listeners), which works for another tenant than the one of the event. It still opens its own transaction, so keep that for events of the core, which no request waits for;
+- for a hook fired through the shared `hookRegistry` for another tenant than the one of the request. Dispatch with `core.forRequest(ctx).hooks` instead.
+
+`app:resources.register` runs at boot and has no such argument.
+
+### Features in a listener
+
+A listener has no request context, but it sees the same feature switches as a route. Give `featurePolicy` the tenant of the event:
+
+```typescript
+export function register({ hooks, featurePolicy }: ServerPluginContext): void {
+  hooks.registerFilter('notification:deliver', async (deliver, { tenantId }) => {
+    if (!(await featurePolicy.has('preferences', { tenant: { id: tenantId } }))) return deliver
+    // ...
+  })
+}
+```
+
+The core then reads the stored configuration of your plugin for this tenant (`features.preferences`), on the connection of the caller. A feature that the configuration does not mention has its `defaultEnabled` value. Each call is one query, so ask only when the answer matters. This needs no database capability.
+
+### Which tenants a handler runs for
+
+A hook dispatched for a tenant only reaches the plugins enabled for that tenant. The tenant is the `tenantId` of the payload, or the tenant of the request for hooks dispatched by a plugin. This applies to actions and to filters: a disabled plugin must neither act on the data of the tenant nor change what it sees, navigation items included. If the check itself fails, no plugin handler runs.
+
+- Without a tenant (`app:*`, `auth:logged_out`, `auth:mfa_verified`, `auth:password_reset`, a `null` `tenantId`), every handler runs.
+- `team:deleted` reaches every plugin, because the plugin states are deleted with the tenant.
+- No plugin is enabled yet for a new tenant, so `team:created` and the `auth:registered` of its owner only reach [tenantless listeners](#tenantless-listeners).
+
+### Tenantless listeners
+
+A plugin that acts on another tenant than the one of the event, such as the tenant that referred a new customer, opts out of this check for one listener with `tenantless: true`:
+
+```typescript
+export function register({ hooks, pluginState }: ServerPluginContext): void {
+  hooks.registerAction(
+    'auth:registered',
+    async (data) => {
+      const referrerTenantId = await findReferrer(data)
+      if (!referrerTenantId || !(await pluginState.isEnabledForTenant(referrerTenantId))) {
+        return
+      }
+      await creditReferral(referrerTenantId)
+    },
+    { tenantless: true }
+  )
+}
+```
+
+```json
+{ "hook": "auth:registered", "handler": "onRegistered", "tenantless": true }
+```
+
+The core does not check the tenant: the handler receives the events of every tenant, those that disabled the plugin included, and must check by itself that the plugin is enabled for the tenant it ends up acting on. `pluginState.isEnabledForTenant(tenantId)` answers for your own plugin only. It is part of the `register()` context, so keep a reference to it when the handler is declared in the manifest. It is also meant for `tenantless` routes. Always await it. For another tenant than the one of the request it uses one of two connections kept for this, so do not call it in a loop.
+
+The option works for actions and filters, and only for the listener that declares it. For `team:deleted` you do not need it, and `isEnabledForTenant` is `false` by then.
+
 ### Subscribing to hooks
 
 **Programmatic (in `register()`):**
 
 ```typescript
-import type { PluginContext } from '@saas/plugins-core'
-import { hookRegistry } from '@saas/plugins-core'
+import type { ServerPluginContext } from '@saas/plugins-core'
 
-export function register(context: PluginContext): void {
-  hookRegistry.addAction('auth:logged_in', context.pluginId, async (data) => {
+export function register({ hooks }: ServerPluginContext): void {
+  hooks.registerAction('auth:logged_in', async (data) => {
     // Track DAU/MAU
     await recordActiveUser(data.userId, data.tenantId)
   })
 
-  hookRegistry.addAction('billing:subscription_created', context.pluginId, async (data) => {
+  hooks.registerAction('billing:subscription_created', async (data) => {
     // Track MRR
     await recordMrr(data.tenantId, data.amount, data.currency, data.interval)
   })
 }
 ```
+
+The third argument is a priority (`50` by default, lower runs first) or options: `{ priority, tenantless }`.
+
+Register through the `hooks` argument: the shared `hookRegistry` skips the capability checks and the isolation described above.
 
 **Declarative (in `plugin.meta.json`):**
 
@@ -536,7 +793,7 @@ export function register(context: PluginContext): void {
 |------|---------|-------|
 | `team:created` | `{ tenantId, ownerId, type }` | `type`: `'personal'` \| `'team'`. |
 | `team:updated` | `{ tenantId, updatedFields }` | `updatedFields`: array of changed field names. |
-| `team:deleted` | `{ tenantId, tenantName }` | Fired before deletion. |
+| `team:deleted` | `{ tenantId, tenantName }` | Fired after deletion. |
 | `team:member_added` | `{ tenantId, userId, role }` | Member added to team. |
 | `team:member_removed` | `{ tenantId, userId, role }` | Member removed by admin. |
 | `team:member_left` | `{ tenantId, userId, role }` | Member voluntarily left. |
@@ -548,7 +805,7 @@ export function register(context: PluginContext): void {
 |------|---------|-------|
 | `billing:customer_created` | `{ tenantId, customerId }` | Stripe customer created for tenant. |
 | `billing:subscription_created` | `{ tenantId, subscriptionId, tierId, providerSubscriptionId, amount, currency, interval }` | `amount` in cents, `interval`: `'month'` \| `'year'`. |
-| `billing:subscription_updated` | `{ tenantId, subscriptionId, status, previousStatus, tierId, amount, currency, interval }` | Status or plan changed. |
+| `billing:subscription_updated` | `{ tenantId, subscriptionId, status, previousStatus, tierId, amount, currency, interval }` | Status or plan changed. `status` and `previousStatus`: `'active'` \| `'expired'` \| `'cancelled'`. |
 | `billing:subscription_cancelled` | `{ tenantId, subscriptionId, tierId }` | Subscription cancelled. |
 | `billing:invoice_paid` | `{ tenantId, subscriptionId, amountPaid, currency, invoiceId }` | Invoice payment succeeded. |
 | `billing:payment_failed` | `{ tenantId, subscriptionId, invoiceId }` | Invoice payment failed. |
@@ -561,36 +818,83 @@ export function register(context: PluginContext): void {
 |------|---------|-------|
 | `audit:record` | `{ type, tenantId, actor, resource, meta }` | Mirrors every audit event. Observe only. |
 
+#### Notifications (filter)
+
+| Hook | Value | Argument | Notes |
+|------|-------|----------|-------|
+| `notification:deliver` | `boolean`, initially `true` | `{ tenantId, recipientId, type }` | Runs once per notification, right before it is created. Return `false` to suppress it. Needs `app:db:read`. |
+
+```typescript
+hooks.registerFilter('notification:deliver', async (deliver, { recipientId, type }, { tenantDb }) => {
+  const db = tenantDb as TenantDbClient
+  const { rows } = await db.rawQuery<{ enabled: boolean }>(
+    `SELECT enabled FROM plugin_myplugin_preferences
+      WHERE user_id = ? AND notification_type = ?`,
+    [recipientId, type]
+  )
+  return deliver && (rows[0]?.enabled ?? true)
+})
+```
+
+- Only the plugins enabled for the tenant of the notification are asked. Return `deliver` when you have no opinion: it holds the answer of the listeners that ran before yours.
+- A listener that throws, or returns something else than a boolean, is logged and ignored: the notification is delivered unless another listener refuses it.
+- Query through [`tenantDb`](#database-access-in-a-listener). The acting user is the sender's, if there is one, not the recipient.
+- The sender waits for the answer: keep it to one query.
+- Every notification passes through the filter, none is mandatory. The core creates none by itself, and sends security and billing messages by e-mail.
+
+`notifications.send()` resolves to `{ status: 'delivered' }` or `{ status: 'suppressed' }`, and `sendBatch()` to one such result per notification, in the same order. A suppressed notification is not an error, and is not in the audit events. Await these calls before you run other queries.
+
 ### Example: Analytics plugin
 
 ```typescript
-import { hookRegistry } from '@saas/plugins-core'
+import type { ServerPluginContext } from '@saas/plugins-core'
 
-export function register({ pluginId }: { pluginId: string }): void {
+export function register({ hooks }: ServerPluginContext): void {
   // DAU/MAU tracking
-  hookRegistry.addAction('auth:logged_in', pluginId, async ({ userId, tenantId }) => {
-    await db.query('INSERT INTO plugin_analytics_active_users ...')
+  hooks.registerAction('auth:logged_in', async ({ userId, tenantId }, { tenantDb }) => {
+    await tenantDb.rawQuery('INSERT INTO plugin_analytics_active_users ...')
   })
 
   // MRR tracking
-  hookRegistry.addAction('billing:subscription_created', pluginId, async (data) => {
+  hooks.registerAction('billing:subscription_created', async (data, { tenantDb }) => {
     const mrr = data.interval === 'year'
       ? (data.amount ?? 0) / 12
       : (data.amount ?? 0)
-    await db.query('INSERT INTO plugin_analytics_mrr ...')
+    await tenantDb.rawQuery('INSERT INTO plugin_analytics_mrr ...')
   })
 
   // Churn tracking
-  hookRegistry.addAction('billing:subscription_cancelled', pluginId, async ({ tenantId }) => {
-    await db.query('UPDATE plugin_analytics_mrr SET churned_at = NOW() ...')
+  hooks.registerAction('billing:subscription_cancelled', async ({ tenantId }, { tenantDb }) => {
+    await tenantDb.rawQuery('UPDATE plugin_analytics_mrr SET churned_at = NOW() ...')
   })
 
   // LTV tracking
-  hookRegistry.addAction('billing:invoice_paid', pluginId, async ({ tenantId, amountPaid }) => {
-    await db.query('UPDATE plugin_analytics_ltv SET total = total + $1 ...')
+  hooks.registerAction('billing:invoice_paid', async ({ tenantId, amountPaid }, { tenantDb }) => {
+    await tenantDb.rawQuery('UPDATE plugin_analytics_ltv SET total = total + ? ...')
   })
 }
 ```
+
+## Dispatching Your Own Hooks
+
+A Tier C plugin granted `core:hooks:define` can define hooks for other plugins. Declare them in `definedHooks` (actions) or `definedFilters`, prefixed with your plugin ID, and dispatch them from a route handler:
+
+```typescript
+const { hooks } = core.forRequest(ctx)
+const outcome = await hooks?.dispatchAction('chatbot:conversation.escalated', payload)
+
+if (outcome && outcome.succeeded > 0) {
+  // At least one plugin handled the escalation
+}
+```
+
+`dispatchAction` resolves to `{ succeeded, failed }`, the number of handlers that ran and that threw. Both are `0` when no plugin enabled for the tenant listens and there is no [tenantless listener](#tenantless-listeners). It never rejects because of a handler, and does not tell which plugins ran or why one failed.
+
+**Await the dispatch before you run other queries.** The listeners use your `tenantDb`, each in a savepoint: a query you run at the same time is undone with a listener that fails. The host waits for a dispatch you did not await before it commits, also inside a nested transaction opened with a callback. Pass the same number of arguments each time, because the context of a listener comes right after them.
+
+If you dispatch or call a facade inside a nested transaction, open it with a callback, `ctx.tenantDb.transaction(async (trx) => { ... })`. With `const trx = await ctx.tenantDb.transaction()` the core cannot see it, and the two wait for each other forever.
+
+A handler that catches its own error counts as succeeded, unless that error came from a query on its `tenantDb`. When you listen to a hook of another plugin, let the error propagate if the work was not done: it is logged, and the other handlers still run.
 
 ## Registering Your Plugin
 
