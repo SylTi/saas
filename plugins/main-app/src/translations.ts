@@ -24,17 +24,17 @@ const MAIN_APP_EN_CATALOG = {
 
 export type MainAppTranslationKey = keyof typeof MAIN_APP_EN_CATALOG
 
-const MAIN_APP_FR_CATALOG: Partial<Record<MainAppTranslationKey, string>> = {
+const MAIN_APP_FR_CATALOG: Record<MainAppTranslationKey, string> = {
   'design.displayName': "Design de l'application principale",
   'nav.dashboard': 'Tableau de bord',
   'nav.notes': 'Notes',
   'nav.admin': 'Admin',
   'nav.administration': 'Administration',
   'nav.users': 'Utilisateurs',
-  'nav.tenants': 'Tenants',
-  'nav.tiers': 'Offres',
+  'nav.tenants': 'Espaces de travail',
+  'nav.tiers': 'Formules',
   'nav.stripe': 'Stripe',
-  'nav.discountCodes': 'Codes promo',
+  'nav.discountCodes': 'Codes de réduction',
   'nav.coupons': 'Coupons',
   'nav.profile': 'Profil',
   'nav.security': 'Sécurité',
@@ -42,7 +42,7 @@ const MAIN_APP_FR_CATALOG: Partial<Record<MainAppTranslationKey, string>> = {
   'nav.team': 'Équipe',
   'nav.account': 'Compte',
   'nav.adminPanel': 'Panneau admin',
-  'nav.switchTenant': "Changer d'organisation",
+  'nav.switchTenant': "Changer d'espace de travail",
   'nav.logout': 'Se déconnecter',
 }
 
