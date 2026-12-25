@@ -591,7 +591,7 @@ function MyComponent() {
   async function rename(name: string) {
     try {
       await api.put('/api/v1/auth/profile', { fullName: name })
-      await refreshUser()
+      const refreshed = await refreshUser() // null: no signed-in account
     } catch (error) {
       if (isPluginApiError(error) && error.statusCode === 422) {
         // error.errors holds the validation errors
@@ -602,8 +602,8 @@ function MyComponent() {
 }
 ```
 
-- `user`: `{ id, email, fullName, role, currentTenantId }`, or `null` when signed out or still loading.
-- `refreshUser()`: reloads the user from the server, for example after a change to the profile or the workspace.
+- `user`: `{ id, email, fullName, role, currentTenantId, currentTenant, effectiveSubscriptionTier }`, or `null` when signed out or still loading. `currentTenant` is `{ id, name, type: 'personal' | 'team' }` or `null`. `effectiveSubscriptionTier` is `{ slug, level }`, the tier that applies in that workspace: gate features on `level`.
+- `refreshUser()`: reloads the user from the server, for example after a change to the profile or the workspace. It resolves with the reloaded `user`, or `null` when there is no signed-in account (or the server could not answer).
 - `logout()`: ends the session. Navigate afterwards with `useFramework()?.router`.
 - `api`: the host's own API client (`get`, `post`, `put`, `delete`), with the same session cookie, XSRF token and tenant header as the host's pages. A failed request rejects with the host's API error: narrow it with `isPluginApiError()` to read `statusCode`, `error`, `message` and `errors`.
 - Outside the host's `FrameworkProvider` (standalone rendering), `usePluginAuth()` stays loading with no user, and its functions reject with an `Error` that says there is no host session.
@@ -655,7 +655,22 @@ All plugins must be i18n-ready by default.
 - `src/client.ts` must export a `translations` object so the plugin loader can register catalogs.
 - Use plugin-scoped keys with `translatePlugin('<plugin-id>')` to avoid key collisions.
 
-To change the language, call `setActiveLocale(locale)` from `@saas/plugins-core`. The host applies it and saves it in its locale cookie, as when the user picks a language in the settings, so the next server render uses it. Read the language with `getActiveLocale()` and follow changes with `subscribeToLocale(listener)`.
+Read and change the language with `usePluginLocale()` from `@saas/plugins-core/framework`:
+
+```typescript
+import { translatePlugin } from '@saas/plugins-core'
+import { usePluginLocale } from '@saas/plugins-core/framework'
+
+function MyComponent() {
+  const { locale, setLocale } = usePluginLocale()
+  const title = translatePlugin('my-plugin', 'title', { locale })
+  // setLocale('fr') switches the whole app to French
+}
+```
+
+`locale` is the page's language from the first render on, during the server render too, and it updates on every change. `setLocale()` changes the language: the host applies it and saves it in its locale cookie, as when the user picks a language in the settings, so the next server render uses it. Outside the host's `FrameworkProvider`, `usePluginLocale()` falls back to `getActiveLocale()` / `setActiveLocale()` and still re-renders on a change.
+
+`setActiveLocale(locale)` from `@saas/plugins-core` also works and is saved the same way. Avoid reading `getActiveLocale()` during render: the host sets it in an effect, so on the server and on the first client render it is still the default locale.
 
 Optional language packs can be delivered as separate Tier A plugins that add or override locales for one or many plugins (for example, `@plugins/lang-fr`).
 

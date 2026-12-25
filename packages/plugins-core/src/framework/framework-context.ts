@@ -9,7 +9,8 @@
  * AppProviders component.
  */
 
-import { createContext, useContext, type ComponentType, type ReactNode } from 'react'
+import { createContext, useContext, useMemo, useSyncExternalStore, type ComponentType, type ReactNode } from 'react'
+import { getActiveLocale, setActiveLocale, subscribeToLocale } from '../i18n/index.js'
 
 /**
  * Router adapter interface.
@@ -113,17 +114,35 @@ export interface AuthBridge {
     role: string
     /** Workspace (tenant) the user is working in, or null if none */
     currentTenantId: number | null
+    /** That workspace, or null if none */
+    currentTenant: { id: number; name: string; type: 'personal' | 'team' } | null
+    /** Subscription tier that applies in that workspace; gate features on `level` */
+    effectiveSubscriptionTier: { slug: string; level: number }
   } | null
   /** Whether the auth state is still being resolved. */
   isLoading: boolean
   /** Convenience flag: true when user is non-null. */
   isAuthenticated: boolean
-  /** Reload the user from the server (e.g. after changing their profile or workspace). */
-  refreshUser: () => Promise<void>
+  /**
+   * Reload the user from the server (e.g. after changing their profile or workspace).
+   * Resolves with the reloaded user, or null when there is no signed-in account or no answer.
+   */
+  refreshUser: () => Promise<AuthBridge['user']>
   /** End the session. The host updates its auth state; navigating afterwards is up to the caller. */
   logout: () => Promise<void>
   /** Authenticated requester bound to this session. */
   api: PluginApiClient
+}
+
+/**
+ * Locale bridge interface.
+ * The page's language for the current render, the same value the host's own components use.
+ */
+export interface LocaleBridge {
+  /** Active locale (e.g. 'en', 'fr'), correct during the server render and the first client render */
+  locale: string
+  /** Change the language. The host applies it and saves it for the next server render. */
+  setLocale: (locale: string) => void
 }
 
 /**
@@ -141,6 +160,8 @@ export interface FrameworkContextValue {
   theme: ThemeBridge
   /** Auth bridge adapter (optional — absent in standalone / safe-mode) */
   auth?: AuthBridge
+  /** Locale bridge adapter (optional — absent in standalone mode) */
+  locale?: LocaleBridge
 }
 
 /**
@@ -204,4 +225,17 @@ const NO_HOST_AUTH: AuthBridge = {
 export function usePluginAuth(): AuthBridge {
   const fw = useContext(FrameworkContext)
   return fw?.auth ?? NO_HOST_AUTH
+}
+
+/**
+ * Hook to read and change the page's language.
+ * Inside the host it follows the host's locale, so the server render and the first client render
+ * already use the page's language. Outside a FrameworkProvider it falls back to
+ * getActiveLocale() / setActiveLocale() and re-renders when that locale changes.
+ */
+export function usePluginLocale(): LocaleBridge {
+  const fw = useContext(FrameworkContext)
+  const activeLocale = useSyncExternalStore(subscribeToLocale, getActiveLocale, getActiveLocale)
+  const fallback = useMemo<LocaleBridge>(() => ({ locale: activeLocale, setLocale: setActiveLocale }), [activeLocale])
+  return fw?.locale ?? fallback
 }

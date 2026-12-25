@@ -293,6 +293,10 @@ export interface FrameworkContextValue {
   Image: React.ComponentType<ImageProps>
   /** Theme bridge adapter */
   theme: ThemeBridge
+  /** Signed-in session (read it with usePluginAuth()) */
+  auth?: AuthBridge
+  /** Page language (read and change it with usePluginLocale()) */
+  locale?: LocaleBridge
 }
 ```
 

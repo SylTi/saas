@@ -33,7 +33,15 @@ vi.mock('@/components/document-title', () => ({ DocumentTitle: () => null }))
 
 describe('Providers', () => {
   it('renders the plugin AppProviders where usePluginAuth sees the signed-in user', async () => {
-    me.mockResolvedValue({ id: 1, email: 'user@example.test', fullName: null, role: 'user', currentTenantId: null })
+    me.mockResolvedValue({
+      id: 1,
+      email: 'user@example.test',
+      fullName: null,
+      role: 'user',
+      currentTenantId: null,
+      currentTenant: null,
+      effectiveSubscriptionTier: { id: 1, slug: 'free', name: 'Free', level: 0 },
+    })
 
     render(
       <Providers siteTitle="Example" initialHasUserInfoCookie initialUserRole="user">

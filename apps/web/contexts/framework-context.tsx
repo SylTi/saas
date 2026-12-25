@@ -25,13 +25,15 @@ import {
   type FrameworkLinkProps,
   type FrameworkImageProps,
 } from '@saas/plugins-core/framework'
+import type { UserDTO } from '@saas/shared'
 import { THEME_COOKIE_NAME } from '@/lib/theme-config'
 import { useAuth } from '@/contexts/auth-context'
+import { useLocale } from '@/contexts/i18n-context'
 import { api } from '@/lib/api'
 
 // Re-export types and hooks from plugins-core/framework for convenience
-export type { RouterAdapter, FrameworkLinkProps, FrameworkImageProps, FrameworkContextValue, AuthBridge } from '@saas/plugins-core/framework'
-export { useFramework, useFrameworkRequired, usePluginAuth } from '@saas/plugins-core/framework'
+export type { RouterAdapter, FrameworkLinkProps, FrameworkImageProps, FrameworkContextValue, AuthBridge, LocaleBridge } from '@saas/plugins-core/framework'
+export { useFramework, useFrameworkRequired, usePluginAuth, usePluginLocale } from '@saas/plugins-core/framework'
 
 const DEFAULT_THEME = 'light'
 const DARK_THEME = 'dark'
@@ -130,11 +132,13 @@ interface FrameworkProviderProps {
 /**
  * Framework provider component.
  * Wraps the application to provide Next.js primitives to plugins.
+ * Must be rendered inside I18nProvider (it passes the locale on to plugins).
  */
 export function FrameworkProvider({ children }: FrameworkProviderProps): React.ReactElement {
   const nextRouter = useNextRouter()
   const pathname = usePathname()
   const searchParams = useSearchParams()
+  const { locale, setLocale } = useLocale()
   const currentThemeRef = useRef<string>(readThemeFromDocument())
   const themeListenersRef = useRef(new Set<(theme: string) => void>())
 
@@ -175,13 +179,27 @@ export function FrameworkProvider({ children }: FrameworkProviderProps): React.R
     Link: NextLinkAdapter,
     Image: NextImageAdapter,
     theme: themeBridge,
-  }), [nextRouter, pathname, searchParams, themeBridge])
+    locale: { locale, setLocale },
+  }), [nextRouter, pathname, searchParams, themeBridge, locale, setLocale])
 
   return (
     <FrameworkContext.Provider value={value}>
       {children}
     </FrameworkContext.Provider>
   )
+}
+
+function toBridgeUser(user: UserDTO): NonNullable<AuthBridge['user']> {
+  const { currentTenant, effectiveSubscriptionTier: tier } = user
+  return {
+    id: user.id,
+    email: user.email,
+    fullName: user.fullName,
+    role: user.role,
+    currentTenantId: user.currentTenantId,
+    currentTenant: currentTenant ? { id: currentTenant.id, name: currentTenant.name, type: currentTenant.type } : null,
+    effectiveSubscriptionTier: { slug: tier.slug, level: tier.level },
+  }
 }
 
 /**
@@ -196,13 +214,12 @@ export function FrameworkAuthSync({ children }: { children: ReactNode }): React.
   const { user, isLoading: authLoading, isAuthenticated, refreshUser, logout } = useAuth()
 
   const authBridge = useMemo<AuthBridge>(() => ({
-    user: user
-      ? { id: user.id, email: user.email, fullName: user.fullName, role: user.role, currentTenantId: user.currentTenantId }
-      : null,
+    user: user ? toBridgeUser(user) : null,
     isLoading: authLoading,
     isAuthenticated,
     refreshUser: async () => {
-      await refreshUser()
+      const refreshed = await refreshUser()
+      return refreshed ? toBridgeUser(refreshed) : null
     },
     logout,
     api,
