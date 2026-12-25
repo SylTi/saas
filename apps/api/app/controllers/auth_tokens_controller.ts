@@ -64,8 +64,12 @@ async function resolveAuthTokenConfig(
   return { kinds, kindConfig }
 }
 
-function areScopesAllowed(scopes: string[], allowedScopes: Set<string>): boolean {
-  return scopes.every((scope) => allowedScopes.has(scope))
+function areScopesAllowed(scopes: string[], kind: PluginAuthTokenKind): boolean {
+  const allowedScopes = new Set(kind.scopes.map((scope) => scope.id))
+  return (
+    scopes.every((scope) => allowedScopes.has(scope)) &&
+    kind.scopes.every((scope) => !scope.required || scopes.includes(scope.id))
+  )
 }
 
 /**
@@ -190,11 +194,10 @@ export default class AuthTokensController {
       })
     }
 
-    const allowedScopes = new Set(config.kindConfig.scopes.map((scope) => scope.id))
-    if (!areScopesAllowed(payload.scopes, allowedScopes)) {
+    if (!areScopesAllowed(payload.scopes, config.kindConfig)) {
       return response.badRequest({
         error: 'ValidationError',
-        message: 'One or more scopes are not allowed for this token kind',
+        message: 'A required scope is missing or a scope is not allowed for this token kind',
       })
     }
 

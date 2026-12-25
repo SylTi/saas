@@ -31,6 +31,14 @@ test.group('AuthTokensController', (group) => {
           title: 'Browser extension tokens',
           scopes: [{ id: 'browser:write', label: 'Write data' }],
         },
+        {
+          id: 'assistant',
+          title: 'Assistant tokens',
+          scopes: [
+            { id: 'assistant:read', label: 'Read', required: true },
+            { id: 'assistant:write', label: 'Write' },
+          ],
+        },
       ],
     },
   }
@@ -216,6 +224,26 @@ test.group('AuthTokensController', (group) => {
         kind: 'integration',
         name: 'Claude',
         scopes: ['mcp:unknown'],
+      },
+    })
+    stubQuotaChecksPass()
+    const controller = new AuthTokensController()
+
+    await controller.store(ctx as never)
+
+    assert.isTrue(ctx.response.badRequest.calledOnce)
+    assert.isTrue(createStub.notCalled)
+  })
+
+  test('store rejects a token without the required scopes of its kind', async ({ assert }) => {
+    const createStub = sandbox.stub(authTokenService, 'createToken')
+
+    const ctx = createMockContext({
+      body: {
+        pluginId: 'example-app',
+        kind: 'assistant',
+        name: 'Claude',
+        scopes: ['assistant:write'],
       },
     })
     stubQuotaChecksPass()

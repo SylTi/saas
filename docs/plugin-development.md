@@ -104,6 +104,13 @@ these allowlists for `kind` and `scopes`.
 }
 ```
 
+- A scope with `"required": true` is always granted: it is ticked and cannot be unticked in the
+  form, and `POST /api/v1/auth-tokens` rejects a token of that kind without it.
+- A kind managed by a page of your own sets `"page"` to that page's app path (it must start
+  with `/`), e.g. `"page": "/dashboard/integrations"`. **Profile → Integrations** lists the kinds
+  without `page` and links to the page of the others. Your page manages its tokens through the
+  same `/api/v1/auth-tokens` endpoints.
+
 **Consuming tokens in your plugin (server-side):**
 
 ```typescript
