@@ -46,9 +46,6 @@ import { buildAuthCookieHeader } from '@/lib/server/auth-cookies'
 import { isSafeMode } from '@/lib/server/safe-mode'
 
 /**
- * DEPRECATED: Client-supplied context is no longer trusted for auth fields.
- * Kept for backwards compatibility during transition.
- *
  * Auth-sensitive fields (entitlements, abilities, userRole) are now
  * verified server-side via verifyUserFromApi().
  */
@@ -56,15 +53,6 @@ export interface SerializableNavContext {
   // NON-AUTH fields that can still come from client (UI preferences only)
   tenantId?: string | null  // Used for UI hints only, re-verified server-side
   tenantPlanId?: string     // Used for UI hints only
-
-  // DEPRECATED: Auth fields below are ignored - verified server-side instead
-  userId?: string
-  entitlements?: string[]
-  userRole?: 'user' | 'admin' | 'guest' | null
-  isTenantAdmin?: boolean
-  hasMultipleTenants?: boolean
-  abilities?: Record<string, boolean>
-  tierLevel?: number
 }
 
 /**

@@ -11,7 +11,6 @@
  */
 
 import type { AuthzResolver } from '@saas/shared'
-import { parseNamespace as sharedParseNamespace } from '@saas/shared'
 import { NamespaceConflictError } from '#exceptions/authz_errors'
 
 /**
@@ -60,14 +59,6 @@ export class NamespaceRegistry {
   }
 
   /**
-   * Unregister a namespace.
-   * Returns true if the namespace was registered.
-   */
-  unregister(namespace: string): boolean {
-    return this.namespaces.delete(namespace)
-  }
-
-  /**
    * Unregister all namespaces for a plugin.
    */
   unregisterPlugin(pluginId: string): void {
@@ -97,25 +88,6 @@ export class NamespaceRegistry {
    */
   has(namespace: string): boolean {
     return this.namespaces.has(namespace)
-  }
-
-  /**
-   * Get the namespace from an ability string, including the trailing dot.
-   * Returns null if the ability has no namespace (core ability).
-   *
-   * Uses the shared parseNamespace and appends the dot for registry lookup.
-   *
-   * @example
-   * parseNamespace('notes.item.read') // 'notes.'
-   * parseNamespace('tenant:read') // null
-   */
-  parseNamespace(ability: string): string | null {
-    const namespace = sharedParseNamespace(ability)
-    if (namespace === null) {
-      return null
-    }
-    // Include the dot for registry lookup consistency
-    return `${namespace}.`
   }
 
   /**

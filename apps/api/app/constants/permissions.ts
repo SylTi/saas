@@ -127,10 +127,3 @@ export const SENSITIVE_ACTIONS: readonly TenantAction[] = [
   ACTIONS.BILLING_MANAGE,
   ACTIONS.SUBSCRIPTION_CANCEL,
 ] as const
-
-/**
- * Check if an action is considered sensitive.
- */
-export function isSensitiveAction(action: TenantAction): boolean {
-  return SENSITIVE_ACTIONS.includes(action)
-}

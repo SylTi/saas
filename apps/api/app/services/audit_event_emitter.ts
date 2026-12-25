@@ -152,20 +152,6 @@ class AuditEventEmitter {
   }
 
   /**
-   * Create an actor for system operations (e.g., cron jobs).
-   *
-   * @returns Actor object for audit events
-   */
-  createSystemActor(): AuditEventActor {
-    return {
-      type: 'system',
-      id: null,
-      ip: null,
-      userAgent: null,
-    }
-  }
-
-  /**
    * Client details without the full IPv6 address or user agent.
    */
   private describeClient(context?: RequestContext): Pick<AuditEventActor, 'ip' | 'userAgent'> {

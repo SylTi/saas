@@ -26,18 +26,6 @@ export class PluginSchemaMismatchError extends Error {
     this.actualVersion = details.actualVersion
     this.remediation = details.remediation
   }
-
-  /**
-   * Convert to DTO for API response.
-   */
-  toDTO(): PluginSchemaMismatchDTO {
-    return {
-      pluginId: this.pluginId,
-      expectedVersion: this.expectedVersion,
-      actualVersion: this.actualVersion,
-      remediation: this.remediation,
-    }
-  }
 }
 
 /**

@@ -10,7 +10,7 @@ import {
   type ReactNode,
 } from 'react'
 import type { NavContext } from '@saas/plugins-core'
-import type { NavModelWithIcons, NavSectionWithIcons } from '@/lib/nav/types'
+import type { NavModelWithIcons } from '@/lib/nav/types'
 import { createMinimalNavModel, toNavModelWithIcons, translateNavModel } from '@/lib/nav/build-nav-model'
 import { buildNavigationServerSide, type SerializableNavContext } from '@/lib/nav/actions'
 import { useAuth } from './auth-context'
@@ -224,12 +224,4 @@ export function useNavigation(): NavigationContextType {
     throw new Error('useNavigation must be used within a NavigationProvider')
   }
   return context
-}
-
-/**
- * Hook to get user menu sections.
- */
-export function useUserMenuNav(): NavSectionWithIcons[] {
-  const { nav } = useNavigation()
-  return nav.userMenu
 }
