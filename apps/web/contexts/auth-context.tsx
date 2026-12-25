@@ -3,7 +3,7 @@
 import { createContext, useContext, useEffect, useState, useCallback, useMemo, useRef, type ReactNode } from 'react'
 import type { UserDTO } from '@saas/shared'
 import { authApi } from '@/lib/auth'
-import { ApiError, setTenantId } from '@/lib/api'
+import { ApiError, setDisplayedAccount, setTenantId } from '@/lib/api'
 import { pendingVerification } from '@/lib/pending-verification'
 
 const SYNC_INTERVAL_MS = 60_000
@@ -49,6 +49,7 @@ export function AuthProvider({
     setSessionError(null)
     setHasUserInfoCookie(true)
     setUserRole(userData.role)
+    setDisplayedAccount({ userId: userData.id, tenantId: userData.currentTenantId ?? null })
 
     // Set tenant cookie for API requests
     if (userData.currentTenantId) {
@@ -63,6 +64,7 @@ export function AuthProvider({
     setSessionError(null)
     setHasUserInfoCookie(false)
     setUserRole(null)
+    setDisplayedAccount(null)
     setTenantId(null)
   }, [])
 

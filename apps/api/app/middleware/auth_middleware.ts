@@ -33,6 +33,15 @@ export default class AuthMiddleware {
       }
       throw error
     }
+    // The web client names the account its page shows: the session cookie may have changed in
+    // another tab since. This can only refuse a request, never choose its user.
+    const expectedUserId = ctx.request.qs().expectedUserId
+    if (expectedUserId !== undefined && expectedUserId !== String(ctx.auth.user?.id)) {
+      return ctx.response.forbidden({
+        error: 'AccountChanged',
+        message: 'Your signed-in account changed. Reload the page before continuing.',
+      })
+    }
     return next()
   }
 }
