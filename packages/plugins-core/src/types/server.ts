@@ -35,11 +35,28 @@ export interface PluginHttpContext {
       config?: Record<string, unknown> | null
     }
   }
+  /** Set when an auth token of a kind with `routes` authenticated the request instead of a session */
+  authToken?: PluginRequestAuthToken
   request?: unknown
 }
 
+/** The verified auth token behind a request */
+export type PluginRequestAuthToken = {
+  id: string
+  pluginId: string
+  kind: string
+  tenantId: number
+  userId: number
+  scopes: string[]
+}
+
+/** Role of a member in a tenant */
+export type TenantMemberRole = 'owner' | 'admin' | 'member' | 'viewer'
+
 export type RouteFeatureOptions = {
   requiredFeatures?: string[]
+  /** Private routes only: the caller's role in the tenant must be one of these, or the route answers 403 */
+  roles?: TenantMemberRole[]
   /** Reachable without signing in. The tenant comes from the request and must have the plugin enabled. */
   public?: boolean
   /** Public route that serves no tenant: the handler gets neither a tenant nor a tenantDb */

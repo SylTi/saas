@@ -77,6 +77,9 @@ export default class TenantContextMiddleware {
    * This is just a HINT - actual tenant is verified via membership check.
    */
   private resolveTenantIdHint(ctx: HttpContext): number | null {
+    // A token names its own tenant: the header and cookie never override it
+    if (ctx.authToken) return ctx.authToken.tenantId
+
     // Header first (API clients), then cookie (browser clients)
     return parseDatabaseId(ctx.request.header('X-Tenant-ID') || ctx.request.cookie('tenant_id'))
   }

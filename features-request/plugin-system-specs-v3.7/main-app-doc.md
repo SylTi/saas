@@ -70,31 +70,9 @@ If your app needs external integrations (MCP, browser extensions, etc.), declare
 token kinds + scopes in `plugin.meta.json` under `authTokens`. The core
 `/api/v1/auth-tokens` endpoints enforce these allowlists and handle issuance.
 
-To consume a token in your server routes, use the `authTokens` adapter from
-the plugin context:
-
-~~~ts
-export function register({ routes, authTokens }: PluginContext): void {
-  routes.post('/mcp/search', async (ctx) => {
-    const token = ctx.request.header('authorization')?.replace('Bearer ', '')
-    if (!token || !authTokens) {
-      return ctx.response.status(401).send({ error: 'Unauthorized', message: 'Missing token' })
-    }
-
-    const result = await authTokens.validateToken({
-      tokenValue: token,
-      kind: 'integration',
-      requiredScopes: ['my-app:read'],
-    })
-
-    if (!result.valid) {
-      return ctx.response.status(401).send({ error: 'Unauthorized', message: result.error })
-    }
-
-    // result.tenantId / result.userId available here
-  })
-}
-~~~
+To let machine callers use a token instead of a session, declare the API routes
+its kind may call in `routes` (see section 9 and "API access with tokens" in
+`docs/plugin-development.md`).
 
 ---
 
@@ -582,32 +560,25 @@ Use cases:
 - issue token from plugin route or host profile integrations UI
 - validate token on plugin API endpoints (MCP/browser extension/webhook-style calls)
 
-Example consume flow in plugin route:
-~~~ts
-const authHeader = ctx.request.header('authorization')
-const tokenValue = authHeader?.replace(/^Bearer\s+/i, '').trim()
-
-if (!tokenValue) {
-  ctx.response.status(401).json({ error: 'missing_token', message: 'Token is required' })
-  return
-}
-
-const result = await ctx.authTokens?.validateToken({
-  tokenValue,
-  kind: 'integration',
-  requiredScopes: ['mcp:read'],
-})
-
-if (!result?.valid) {
-  ctx.response.status(401).json({ error: 'invalid_token', message: result?.error ?? 'Unauthorized' })
-  return
-}
-
-if (result.tenantId !== ctx.tenant?.id) {
-  ctx.response.status(403).json({ error: 'tenant_mismatch', message: 'Token tenant mismatch' })
-  return
+Machine callers (AI assistant, desktop sync) authenticate with the token instead of a session.
+The kind declares the API routes its tokens may call; the host checks the token, the route, the
+scope and the tenant before the route runs (see "API access with tokens" in
+`docs/plugin-development.md`):
+~~~json
+{
+  "id": "integration",
+  "title": "Integration tokens",
+  "scopes": [{ "id": "mcp:read", "label": "Read" }],
+  "routes": [
+    { "method": "GET", "pattern": "/api/v1/apps/my-plugin/search", "scope": "mcp:read" }
+  ]
 }
 ~~~
+
+The client sends `Authorization: Bearer <tenantId>.<secret>` (the issued `tokenValue`); kinds with
+`basicAuth: true` also accept `Authorization: Basic base64(<any username>:<tokenValue>)`. The handler
+reads the verified token from `ctx.authToken` (`id`, `pluginId`, `kind`, `tenantId`, `userId`,
+`scopes`); `ctx.tenant` is the token's tenant.
 
 Guidelines:
 - keep scope names plugin-owned and stable (`mcp:*`, `browser:*`, etc.)
@@ -618,9 +589,8 @@ Guidelines:
 Quick checklist (plugin author):
 - [ ] choose stable `kind` values (for example `integration`, `browser_ext`)
 - [ ] define and document allowed scopes per kind
-- [ ] validate token with `ctx.authTokens.validateToken(...)` on every token-protected route
-- [ ] enforce tenant binding (`validatedToken.tenantId === currentTenantId`)
-- [ ] enforce required scopes per endpoint (least privilege)
+- [ ] declare every token-callable route in the kind's `routes`, with the scope it needs (least privilege)
+- [ ] set `tenantParam` on routes whose path names a tenant
 - [ ] emit audit events for token lifecycle and sensitive token-backed mutations
 
 ---
