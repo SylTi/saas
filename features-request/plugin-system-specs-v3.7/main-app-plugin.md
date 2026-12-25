@@ -942,8 +942,9 @@ A fresh checkout uses the starter main-app plugin. To develop a separate main-ap
 1. Put the plugin package in `plugins/<plugin-id>` and add that checkout to Git's local exclude file.
 2. Set its ID and package name in `MAIN_APP_PLUGIN` in `packages/config/plugins.config.ts`. Use literal imports for its client and manifest.
 3. In the same file, update the literal import in `importMainAppServer()`, for example `return import('@plugins/example/server')`. The API and Next.js load the same module. It must export `design`.
-4. Add its workspace dependency in `packages/config/package.json` and update `packages/config/main-app.css` to import its Tailwind sources.
-5. Run `pnpm install` and `pnpm run build` from the workspace root. Keep the deployment-specific config and lockfile changes in the local checkout.
+4. Update the static client import in `packages/config/plugins.main-app.client.ts`, for example `export * as mainAppClientModule from '@plugins/example/client'`. The web app renders this module's `clientDesign` (or `design`) from the first render. It lives outside `plugins.config.ts` because the API imports that file.
+5. Add its workspace dependency in `packages/config/package.json` and update `packages/config/main-app.css` to import its Tailwind sources.
+6. Run `pnpm install` and `pnpm run build` from the workspace root. Keep the deployment-specific config and lockfile changes in the local checkout.
 
 ### 9.2 What the main-app plugin provides
 
@@ -978,7 +979,7 @@ The skeleton uses these import paths (never direct plugin imports):
 | `@saas/config/main-app` | Server-side design |
 | `@saas/config/main-app/client` | Client-side design |
 
-The server helper uses `importMainAppServer()` directly so Next.js can resolve the selected plugin at build time. The client helper uses the client loader map.
+The server helper uses `importMainAppServer()` directly so Next.js can resolve the selected plugin at build time. The client helper imports the plugin's client module statically from `plugins.main-app.client.ts`, so `getMainAppClientDesign()` returns the design synchronously and the first render (server and client) already uses it.
 
 ---
 
