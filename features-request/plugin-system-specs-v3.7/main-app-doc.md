@@ -142,6 +142,7 @@ The skeleton will use:
 - `AppProviders` if provided (wraps entire app)
 - `adminOverride` and `authOverride` only if provided and valid
 - `headerOverride` only if provided and valid
+- `fullPagePaths` and `headerlessPaths` if provided (invalid patterns are ignored)
 
 Rules:
 - `appTokens()` and `navBaseline()` must be **pure**
@@ -433,6 +434,24 @@ Provider hierarchy:
 - Skeleton wraps `AppProviders` in an error boundary as fallback
 - If `AppProviders` crashes, app continues without it
 - Your app should work without `AppProviders` (test with `SAFE_MODE=1`)
+
+### 5.1.5 Pages that draw their own chrome (optional)
+By default every page gets the skeleton header and the area shell. List the pages that draw
+their own:
+
+~~~tsx
+export const design: AppDesign = {
+  // ...
+  fullPagePaths: ['/', '/workspace/*'], // no skeleton header, no area shell
+  headerlessPaths: ['/login'],          // area shell (e.g. authOverride.shell), no skeleton header
+}
+~~~
+
+- A pattern is an exact path (`/pricing`) or a subtree (`/workspace/*` matches `/workspace` and everything below it).
+- The skeleton reads both lists on the server, so the first render already has the right chrome (no flash).
+- Full-page paths keep every app-level provider (`AppProviders`, auth, design) but render outside
+  `NavigationProvider`.
+- Invalid patterns are ignored with a logged error. With `SAFE_MODE=1` both lists are ignored.
 
 ---
 

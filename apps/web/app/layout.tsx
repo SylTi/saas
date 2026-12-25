@@ -11,6 +11,7 @@ import { verifyUserCookie } from '@/lib/cookie-signing'
 import { type Theme, THEME_COOKIE_NAME, DEFAULT_THEME } from '@/lib/theme-config'
 import { getServerLocale } from '@/lib/i18n/server'
 import { isSafeMode } from '@/lib/server/safe-mode'
+import { loadPageChromePaths } from '@/lib/server/page-chrome'
 import { loadMainAppDesign } from '@saas/config/main-app'
 
 type AppBranding = {
@@ -73,6 +74,7 @@ export default async function RootLayout({
     ? themeCookie.value
     : DEFAULT_THEME
   const initialLocale = await getServerLocale()
+  const { fullPagePaths, headerlessPaths } = await loadPageChromePaths()
 
   if (userInfoCookie?.value) {
     const userInfo = await verifyUserCookie(userInfoCookie.value)
@@ -92,6 +94,8 @@ export default async function RootLayout({
           initialLocale={initialLocale}
           serverSafeMode={serverSafeMode}
           initialTheme={initialTheme}
+          fullPagePaths={fullPagePaths}
+          headerlessPaths={headerlessPaths}
         >
           {/* Header is rendered inside Providers (needs context) but outside ShellWrapper */}
           {/* Only page content goes through ShellWrapper for area-specific layouts */}

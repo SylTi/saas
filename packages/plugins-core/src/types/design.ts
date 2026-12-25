@@ -294,6 +294,19 @@ export interface AppDesign {
   headerOverride?: HeaderOverride
 
   /**
+   * Pages that draw the whole screen: the skeleton renders neither its header nor the area shell.
+   * A pattern is an exact path (`/pricing`) or a subtree (`/app/*` matches `/app` and below).
+   * Read on the server. Invalid patterns are ignored. Ignored in safe mode.
+   */
+  fullPagePaths?: string[]
+
+  /**
+   * Pages without the skeleton header; the area shell (AppShell, authOverride.shell, ...) still applies.
+   * Same pattern format and rules as `fullPagePaths`.
+   */
+  headerlessPaths?: string[]
+
+  /**
    * Shell overrides for different areas (alternative to specific overrides).
    * If not provided, default shells are used.
    * @deprecated Use AppShell, adminOverride, authOverride instead.
