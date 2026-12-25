@@ -1,9 +1,25 @@
+import type { Metadata } from 'next'
 import Link from 'next/link'
 import { Button } from '@saas/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@saas/ui/card'
 import { getServerI18n } from '@/lib/i18n/server'
+import {
+  getMainAppPublicPageMetadata,
+  matchMainAppPublicPage,
+} from '@/lib/server/main-app-public-pages'
+
+export async function generateMetadata(): Promise<Metadata> {
+  return getMainAppPublicPageMetadata('/')
+}
 
 export default async function Home(): Promise<React.ReactElement> {
+  // The main-app plugin owns the home page when its design declares '/'
+  const mainAppPage = await matchMainAppPublicPage('/')
+  if (mainAppPage) {
+    const MainAppHome = mainAppPage.component
+    return <MainAppHome />
+  }
+
   const { t } = await getServerI18n('skeleton')
 
   return (

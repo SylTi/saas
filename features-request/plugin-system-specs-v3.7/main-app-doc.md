@@ -514,6 +514,13 @@ Rules:
 - do not mutate globals during match
 - keep matching deterministic and fast
 
+### 5.4 Public pages at the site root (optional)
+To serve pages without login at the site root (landing page at `/`, `/pricing`, `/legal`):
+- list their exact paths in `design.publicPages`
+- export `matchPublicPage(pathname)` from the client module, returning `{ component, generateMetadata? }` or null
+
+Paths under host routes (login, dashboard, admin, api, ...) are ignored. Without `'/'`, the host keeps its home page. See `docs/plugin-development.md` (Main-App Public Pages).
+
 ---
 
 ## 6) Capabilities, entitlements, and paid feature gating
