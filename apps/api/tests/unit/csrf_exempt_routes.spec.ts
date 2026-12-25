@@ -55,7 +55,7 @@ test.group('csrf_exempt_routes', () => {
       return assert.fail('Expected exceptRoutes to be a function')
     }
     const contextFor = (pattern: string): HttpContext =>
-      ({ route: { pattern } }) as unknown as HttpContext
+      ({ route: { pattern }, request: { header: () => undefined } }) as unknown as HttpContext
 
     assert.isTrue(exceptRoutes(contextFor('/api/v1/webhooks/stripe')))
     assert.isFalse(exceptRoutes(contextFor('/api/v1/auth/login')))

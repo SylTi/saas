@@ -48,6 +48,19 @@ export interface PluginAuthTokenScope {
 }
 
 /**
+ * An API route that tokens of a kind may call.
+ */
+export interface PluginAuthTokenRoute {
+  method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
+  /** Route pattern exactly as the API declares it, e.g. "/api/v1/notifications/:id" */
+  pattern: string
+  /** Scope of the kind the token must hold. `null`: any token of the kind */
+  scope: string | null
+  /** Route parameter that must equal the token's tenant */
+  tenantParam?: string
+}
+
+/**
  * Auth token kind declaration for plugin integrations.
  */
 export interface PluginAuthTokenKind {
@@ -67,6 +80,13 @@ export interface PluginAuthTokenKind {
   revokeMessage?: string
   /** Allowed scopes for this token kind */
   scopes: PluginAuthTokenScope[]
+  /**
+   * API routes the tokens may call with `Authorization: Bearer <token>`.
+   * Without it, the tokens cannot authenticate API requests.
+   */
+  routes?: PluginAuthTokenRoute[]
+  /** Also accept `Authorization: Basic base64(<any username>:<token>)`. Requires `routes` */
+  basicAuth?: boolean
 }
 
 /**
@@ -505,7 +525,66 @@ function validatePurchasables(
   }
 }
 
+const AUTH_TOKEN_ROUTE_METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE'])
+
+function validateAuthTokenRoutes(
+  pluginId: string,
+  kind: PluginAuthTokenKind,
+  scopeIds: Set<string>,
+  errors: string[]
+): void {
+  const label = `authTokens.kinds["${kind.id}"]`
+  if (kind.basicAuth !== undefined && typeof kind.basicAuth !== 'boolean') {
+    errors.push(`${label}.basicAuth must be a boolean if provided`)
+  }
+  if (kind.routes === undefined) {
+    if (kind.basicAuth) {
+      errors.push(`${label}.basicAuth requires routes`)
+    }
+    return
+  }
+  if (!Array.isArray(kind.routes) || kind.routes.length === 0) {
+    errors.push(`${label}.routes must be a non-empty array if provided`)
+    return
+  }
+
+  for (const route of kind.routes) {
+    if (!route || typeof route !== 'object') {
+      errors.push(`${label}.routes entries must be objects`)
+      continue
+    }
+    if (!AUTH_TOKEN_ROUTE_METHODS.has(route.method)) {
+      errors.push(`${label}.routes[].method must be one of GET, POST, PUT, PATCH, DELETE`)
+    }
+    if (typeof route.pattern !== 'string' || !route.pattern.startsWith('/')) {
+      errors.push(`${label}.routes[].pattern must be a string starting with "/"`)
+      continue
+    }
+    if (
+      route.pattern.startsWith('/api/v1/apps/') &&
+      !route.pattern.startsWith(`/api/v1/apps/${pluginId}/`)
+    ) {
+      errors.push(`${label}.routes pattern "${route.pattern}" belongs to another plugin`)
+    }
+    if (route.scope !== null && !scopeIds.has(route.scope)) {
+      errors.push(
+        `${label}.routes pattern "${route.pattern}" names undeclared scope "${route.scope}"`
+      )
+    }
+    if (
+      route.tenantParam !== undefined &&
+      (typeof route.tenantParam !== 'string' ||
+        !route.pattern.split('/').includes(`:${route.tenantParam}`))
+    ) {
+      errors.push(
+        `${label}.routes pattern "${route.pattern}" has no parameter ":${route.tenantParam}"`
+      )
+    }
+  }
+}
+
 function validateAuthTokens(
+  pluginId: string,
   authTokens: PluginAuthTokensConfig | undefined,
   errors: string[]
 ): void {
@@ -582,6 +661,8 @@ function validateAuthTokens(
           errors.push('authTokens.kinds[].scopes[].defaultChecked must be a boolean if provided')
         }
       }
+
+      validateAuthTokenRoutes(pluginId, kind, scopeIds, errors)
     }
   }
 }
@@ -805,7 +886,7 @@ export function validatePluginManifest(manifest: PluginManifest): {
   validateRequestedCapabilities(manifest, requestedCapabilityIds, errors)
   validateHooks(manifest, requestedCapabilityIds, errors, warnings)
 
-  validateAuthTokens(manifest.authTokens, errors)
+  validateAuthTokens(manifest.pluginId, manifest.authTokens, errors)
 
   for (const capabilityId of requestedCapabilityIds) {
     if (capabilityId.startsWith('core:') && capabilityId.includes('.')) {

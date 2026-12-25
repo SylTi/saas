@@ -118,7 +118,7 @@ test.group('AuthTokenService', (group) => {
     assert.equal(result.token.name, 'Primary MCP')
     assert.equal(result.token.kind, 'integration')
     assert.equal(result.token.scopes[0], 'mcp:read')
-    assert.equal(result.tokenValue.length, 64)
+    assert.match(result.tokenValue, new RegExp(`^${tenant.id}\\.[a-f0-9]{64}$`))
 
     const row = await db
       .connection('postgres_admin')
@@ -127,7 +127,7 @@ test.group('AuthTokenService', (group) => {
       .first()
     assert.exists(row)
     assert.notEqual(row.token_hash, result.tokenValue)
-    assert.equal(row.token_hash, service.hashToken(result.tokenValue))
+    assert.equal(row.token_hash, service.hashToken(result.tokenValue.split('.')[1]))
   })
 
   test('createToken enforces tenant auth token quota overrides', async ({ assert }) => {
@@ -423,6 +423,33 @@ test.group('AuthTokenService', (group) => {
       requiredScopes: ['mcp:admin'],
     })
     assert.isFalse(invalidScope.valid)
+  })
+
+  test('validateToken accepts a bare secret and refuses a prefix of another tenant', async ({
+    assert,
+  }) => {
+    const { user, tenant } = await createTenantUser()
+    const created = await service.createToken({
+      tenantId: tenant.id,
+      userId: user.id,
+      actorUserId: user.id,
+      pluginId: 'example-app',
+      kind: 'integration',
+      name: 'Formats',
+      scopes: ['mcp:read'],
+    })
+    const secret = created.tokenValue.split('.')[1]
+    const isValid = async (tokenValue: string): Promise<boolean> => {
+      const result = await service.validateToken({
+        pluginId: 'example-app',
+        tokenValue,
+        expectedTenantId: tenant.id,
+      })
+      return result.valid
+    }
+
+    assert.isTrue(await isValid(secret))
+    assert.isFalse(await isValid(`${tenant.id + 1}.${secret}`))
   })
 
   test('validateToken rejects expired tokens', async ({ assert }) => {

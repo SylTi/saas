@@ -104,33 +104,68 @@ these allowlists for `kind` and `scopes`.
 }
 ```
 
-**Consuming tokens in your plugin (server-side):**
+Issued token values have the form `<tenantId>.<secret>`. Only a hash of the secret is stored.
 
-```typescript
-import type { ServerPluginContext } from '@saas/plugins-core'
+The `authTokens` service of the server context lists, creates, revokes and validates the plugin's
+tokens on behalf of the signed-in member.
 
-export function register({ routes, authTokens }: ServerPluginContext): void {
-  routes.post('/mcp/search', async (ctx) => {
-    const token = ctx.request.header('authorization')?.replace('Bearer ', '')
-    if (!token) {
-      return ctx.response.status(401).send({ error: 'Unauthorized', message: 'Missing token' })
-    }
+#### API access with tokens
 
-    const result = await authTokens.validateToken({
-      tokenValue: token,
-      kind: 'integration',
-      requiredScopes: ['my-plugin:read'],
-    })
+A kind that declares `routes` lets its tokens call those API routes without a session. Use it for
+machine callers such as an AI assistant or a desktop app that syncs data:
 
-    if (!result.valid) {
-      return ctx.response.status(401).send({ error: 'Unauthorized', message: result.error })
-    }
-
-    // result.tenantId / result.userId are available here
-    // ...
-  })
+```json
+{
+  "id": "sync",
+  "title": "Sync tokens",
+  "scopes": [
+    { "id": "my-plugin:read", "label": "Read" },
+    { "id": "my-plugin:write", "label": "Write" }
+  ],
+  "basicAuth": true,
+  "routes": [
+    { "method": "GET", "pattern": "/api/v1/notifications", "scope": null },
+    { "method": "GET", "pattern": "/api/v1/apps/my-plugin/items", "scope": "my-plugin:read" },
+    { "method": "PUT", "pattern": "/api/v1/apps/my-plugin/files/*", "scope": "my-plugin:write" },
+    { "method": "GET", "pattern": "/api/v1/tenants/:id", "scope": null, "tenantParam": "id" }
+  ]
 }
 ```
+
+| Field | Meaning |
+|-------|---------|
+| `method` | `GET`, `POST`, `PUT`, `PATCH` or `DELETE` |
+| `pattern` | The route pattern exactly as the API declares it (`ctx.route.pattern`), wildcards included. A core route, or one of your own plugin routes. Routes of another plugin are refused |
+| `scope` | One of the kind's scopes, which the token must hold. `null`: any token of the kind |
+| `tenantParam` | Optional. A parameter of `pattern` that must name the token's tenant |
+| `basicAuth` | On the kind, optional. Also accept HTTP Basic credentials, for clients that cannot send another header |
+
+The client sends `Authorization: Bearer <tokenValue>`, or with `basicAuth`
+`Authorization: Basic base64(<any username>:<tokenValue>)`. On every route behind the
+session authentication, such a request is authenticated by the token only, never by the session:
+
+- The token must exist, not be expired, belong to a kind with `routes` of an active plugin, and
+  its owner must still be a member of its tenant. Otherwise: `401` `Unauthorized`.
+- The request acts as the token's owner, in the token's tenant. `X-Tenant-ID` and the tenant
+  cookie are ignored.
+- A route that the kind does not list: `403` `TokenRouteDenied`. A token without the route's
+  scope: `403` `TokenScopeMissing`. A `tenantParam` that names another tenant: `403`
+  `TokenTenantMismatch`.
+- CSRF protection does not apply to these requests.
+- Your plugin routes keep their checks: the plugin must be enabled for the tenant, and
+  `requiredFeatures` and `roles` apply.
+
+In your handler, `ctx.authToken` is the verified token (`id`, `pluginId`, `kind`, `tenantId`,
+`userId`, `scopes`). It is absent on requests authenticated by a session:
+
+```typescript
+routes.get('/items', async (ctx) => {
+  const viaToken = ctx.authToken !== undefined
+  // ...
+})
+```
+
+Tokens issued before the `<tenantId>.` prefix existed cannot authenticate API requests: issue new ones.
 
 ## Plugin Capabilities
 

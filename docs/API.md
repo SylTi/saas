@@ -2823,7 +2823,7 @@ POST /api/v1/auth-tokens
 }
 ```
 
-**Response (201):** `{ "data": { "token": { ... }, "tokenValue": "..." } }`, where `token` is the token as in the list. `tokenValue` is returned only here: it is stored hashed and cannot be shown again.
+**Response (201):** `{ "data": { "token": { ... }, "tokenValue": "..." } }`, where `token` is the token as in the list. `tokenValue` (`<tenantId>.<secret>`) is returned only here: it is stored hashed and cannot be shown again.
 
 **Errors:**
 - `400` `ValidationError` - Also for an unknown scope or an invalid expiration

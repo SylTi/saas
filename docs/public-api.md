@@ -34,9 +34,10 @@ Use a cookie jar produced by login with `curl --cookie-jar`, and substitute a
 workspace ID that the user can access. Keep the cookie jar out of source control.
 
 Integration tokens are issued for kinds and scopes declared by installed plugins.
-Manage those tokens through the signed-in `/api/v1/auth-tokens` routes. Use a
-token as a Bearer credential only on routes that the issuing plugin documents
-for that token and scope.
+Manage those tokens through the signed-in `/api/v1/auth-tokens` routes. A token
+kind that declares `routes` lets its tokens call those routes with
+`Authorization: Bearer <token>` instead of a session: see "API access with
+tokens" in `docs/plugin-development.md`.
 
 ## Onboarding and billing
 

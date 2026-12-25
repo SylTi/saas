@@ -294,6 +294,64 @@ describe('validatePluginManifest', () => {
     })
   })
 
+  describe('authTokens routes validation', () => {
+    const withRoutes = (kind: Record<string, unknown>) =>
+      validatePluginManifest(
+        createBaseManifest({
+          authTokens: {
+            kinds: [
+              {
+                id: 'integration',
+                title: 'Integration tokens',
+                scopes: [{ id: 'items:read', label: 'Read' }],
+                ...kind,
+              },
+            ],
+          },
+        } as Partial<PluginManifest>)
+      )
+
+    it('accepts routes on core and own plugin patterns, with Basic credentials', () => {
+      const result = withRoutes({
+        basicAuth: true,
+        routes: [
+          { method: 'GET', pattern: '/api/v1/notifications', scope: null },
+          { method: 'GET', pattern: '/api/v1/apps/test-plugin/items/*', scope: 'items:read' },
+          { method: 'GET', pattern: '/api/v1/tenants/:id', scope: 'items:read', tenantParam: 'id' },
+        ],
+      })
+
+      expect(result.errors).toEqual([])
+    })
+
+    it('rejects an undeclared scope, another plugin route, a missing tenant param and a bad method', () => {
+      const result = withRoutes({
+        routes: [
+          { method: 'GET', pattern: '/api/v1/notifications', scope: 'items:write' },
+          { method: 'GET', pattern: '/api/v1/apps/other/items', scope: null },
+          { method: 'GET', pattern: '/api/v1/tenants/:id', scope: null, tenantParam: 'tenantId' },
+          { method: 'HEAD', pattern: '/api/v1/me', scope: null },
+        ],
+      })
+
+      expect(result.errors).toEqual([
+        'authTokens.kinds["integration"].routes pattern "/api/v1/notifications" names undeclared scope "items:write"',
+        'authTokens.kinds["integration"].routes pattern "/api/v1/apps/other/items" belongs to another plugin',
+        'authTokens.kinds["integration"].routes pattern "/api/v1/tenants/:id" has no parameter ":tenantId"',
+        'authTokens.kinds["integration"].routes[].method must be one of GET, POST, PUT, PATCH, DELETE',
+      ])
+    })
+
+    it('rejects basicAuth without routes and empty routes', () => {
+      expect(withRoutes({ basicAuth: true }).errors).toEqual([
+        'authTokens.kinds["integration"].basicAuth requires routes',
+      ])
+      expect(withRoutes({ routes: [] }).errors).toEqual([
+        'authTokens.kinds["integration"].routes must be a non-empty array if provided',
+      ])
+    })
+  })
+
   describe('tier A restrictions', () => {
     it('rejects routePrefix for tier A', () => {
       const manifest = createBaseManifest({
