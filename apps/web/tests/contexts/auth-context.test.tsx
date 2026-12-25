@@ -2,7 +2,7 @@ import { act, renderHook, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AuthProvider, useAuth } from '@/contexts/auth-context'
-import { ApiError } from '@/lib/api'
+import { ApiError, getCurrentTenantId } from '@/lib/api'
 import { pendingVerification } from '@/lib/pending-verification'
 
 const { me, login, logout } = vi.hoisted(() => ({ me: vi.fn(), login: vi.fn(), logout: vi.fn() }))
@@ -141,6 +141,19 @@ describe('AuthProvider', () => {
 
       expect(result.current.user).toEqual(switched)
       expect(document.cookie).toContain('tenant_id=8')
+    })
+
+    it.each([
+      ['another account', { ...user, id: 2, email: 'other@example.test', currentTenantId: 9 }],
+      ['signed out', null],
+    ])('keeps the newer answer when it is %s', async (_, newer) => {
+      const { result, slow } = await startSlowCheck()
+      me.mockResolvedValueOnce(newer)
+      await act(async () => void (await result.current.refreshUser()))
+      await act(async () => slow.resolve(user))
+
+      expect(result.current.user).toEqual(newer)
+      expect(getCurrentTenantId()).toBe(newer?.currentTenantId ?? null)
     })
 
     it('ignores its failure', async () => {
