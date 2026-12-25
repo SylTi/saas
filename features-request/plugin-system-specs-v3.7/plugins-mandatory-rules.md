@@ -248,7 +248,12 @@ If your app requires membership checks, policies should also include:
 - Default tenant_id reduces footguns.
 - RLS policies enforce tenant correctness even if app code tries to set a different tenant_id.
 
-3) **CI schema audit** (backstop)
+3) **Boot-time check** (backstop)
+- At API boot, every table in a plugin manifest's `tables` (minus `globalTables`) must exist
+  and pass `app.assert_tenant_scoped_table(T)`.
+- Production refuses to start otherwise; development and test log an error.
+
+4) **CI schema audit** (backstop)
 - CI runs a query against `pg_catalog` to ensure no tenant-scoped tables violate invariants.
 
 ---
