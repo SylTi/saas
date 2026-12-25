@@ -124,7 +124,7 @@ export default function ProfilePage(): React.ReactElement {
             className="mt-1"
           />
           {errors.fullName && (
-            <p className="mt-1 text-sm text-destructive">{errors.fullName.message}</p>
+            <p className="mt-1 text-sm text-destructive">{t(errors.fullName.message ?? '')}</p>
           )}
         </div>
 
@@ -152,7 +152,7 @@ export default function ProfilePage(): React.ReactElement {
             className="mt-1"
           />
           {errors.avatarUrl && (
-            <p className="mt-1 text-sm text-destructive">{errors.avatarUrl.message}</p>
+            <p className="mt-1 text-sm text-destructive">{t(errors.avatarUrl.message ?? '')}</p>
           )}
         </div>
 

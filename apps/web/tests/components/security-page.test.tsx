@@ -149,7 +149,7 @@ describe('security page two-factor status', () => {
     })
     fireEvent.click(screen.getByRole('button', { name: 'security.enable2fa' }))
 
-    expect(await screen.findByText('Code must be 6 digits')).toBeInTheDocument()
+    expect(await screen.findByText('validation.codeLength')).toBeInTheDocument()
     expect(mfaApi.enable).not.toHaveBeenCalled()
   })
 })
