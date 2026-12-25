@@ -583,13 +583,32 @@ import { cn } from '@saas/ui/utils'
 Use `usePluginAuth()` from `@saas/plugins-core/framework` instead of importing `useAuth` from the host app:
 
 ```typescript
-import { usePluginAuth } from '@saas/plugins-core/framework'
+import { isPluginApiError, usePluginAuth } from '@saas/plugins-core/framework'
 
 function MyComponent() {
-  const { user, isLoading, isAuthenticated } = usePluginAuth()
+  const { user, isLoading, isAuthenticated, refreshUser, logout, api } = usePluginAuth()
+
+  async function rename(name: string) {
+    try {
+      await api.put('/api/v1/auth/profile', { fullName: name })
+      await refreshUser()
+    } catch (error) {
+      if (isPluginApiError(error) && error.statusCode === 422) {
+        // error.errors holds the validation errors
+      }
+    }
+  }
   // ...
 }
 ```
+
+- `user`: `{ id, email, fullName, role, currentTenantId }`, or `null` when signed out or still loading.
+- `refreshUser()`: reloads the user from the server, for example after a change to the profile or the workspace.
+- `logout()`: ends the session. Navigate afterwards with `useFramework()?.router`.
+- `api`: the host's own API client (`get`, `post`, `put`, `delete`), with the same session cookie, XSRF token and tenant header as the host's pages. A failed request rejects with the host's API error: narrow it with `isPluginApiError()` to read `statusCode`, `error`, `message` and `errors`.
+- Outside the host's `FrameworkProvider` (standalone rendering), `usePluginAuth()` stays loading with no user, and its functions reject with an `Error` that says there is no host session.
+
+The main-app plugin's `AppProviders` renders inside the auth bridge, so it can call `usePluginAuth()` too.
 
 ## Client Entrypoint
 
@@ -635,6 +654,8 @@ All plugins must be i18n-ready by default.
 - UI text in plugin code must use translation keys (no hardcoded user-facing strings in components/pages).
 - `src/client.ts` must export a `translations` object so the plugin loader can register catalogs.
 - Use plugin-scoped keys with `translatePlugin('<plugin-id>')` to avoid key collisions.
+
+To change the language, call `setActiveLocale(locale)` from `@saas/plugins-core`. The host applies it and saves it in its locale cookie, as when the user picks a language in the settings, so the next server render uses it. Read the language with `getActiveLocale()` and follow changes with `subscribeToLocale(listener)`.
 
 Optional language packs can be delivered as separate Tier A plugins that add or override locales for one or many plugins (for example, `@plugins/lang-fr`).
 

@@ -345,11 +345,14 @@ export const design: AppDesign = {
 
 Provider hierarchy (outermost to innermost):
 1. `FrameworkProvider` (skeleton) - Next.js primitives
-2. `AppProviders` (plugin, optional) - Plugin's app-level providers
-3. `AuthProvider` (skeleton) - Authentication state
-4. `DesignProvider` (skeleton) - Theme tokens
-5. `NavigationProvider` (skeleton) - Navigation model
-6. `AppShell` (plugin) - Content area shell
+2. `AuthProvider` (skeleton) - Authentication state
+3. `FrameworkAuthSync` (skeleton) - Adds the auth bridge to the framework context
+4. `AppProviders` (plugin, optional) - Plugin's app-level providers
+5. `DesignProvider` (skeleton) - Theme tokens
+6. `NavigationProvider` (skeleton) - Navigation model
+7. `AppShell` (plugin) - Content area shell
+
+`AppProviders` can read the signed-in session with `usePluginAuth()` (user, `refreshUser`, `logout`, authenticated `api`).
 
 Use `AppProviders` for:
 - Framework-agnostic routing adapters

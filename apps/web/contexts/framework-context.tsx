@@ -27,6 +27,7 @@ import {
 } from '@saas/plugins-core/framework'
 import { THEME_COOKIE_NAME } from '@/lib/theme-config'
 import { useAuth } from '@/contexts/auth-context'
+import { api } from '@/lib/api'
 
 // Re-export types and hooks from plugins-core/framework for convenience
 export type { RouterAdapter, FrameworkLinkProps, FrameworkImageProps, FrameworkContextValue, AuthBridge } from '@saas/plugins-core/framework'
@@ -192,13 +193,20 @@ export function FrameworkProvider({ children }: FrameworkProviderProps): React.R
  */
 export function FrameworkAuthSync({ children }: { children: ReactNode }): React.ReactElement {
   const outerFramework = useContext(FrameworkContext)
-  const { user, isLoading: authLoading, isAuthenticated } = useAuth()
+  const { user, isLoading: authLoading, isAuthenticated, refreshUser, logout } = useAuth()
 
   const authBridge = useMemo<AuthBridge>(() => ({
-    user: user ? { id: user.id, email: user.email, fullName: user.fullName, role: user.role } : null,
+    user: user
+      ? { id: user.id, email: user.email, fullName: user.fullName, role: user.role, currentTenantId: user.currentTenantId }
+      : null,
     isLoading: authLoading,
     isAuthenticated,
-  }), [user, authLoading, isAuthenticated])
+    refreshUser: async () => {
+      await refreshUser()
+    },
+    logout,
+    api,
+  }), [user, authLoading, isAuthenticated, refreshUser, logout])
 
   const value = useMemo<FrameworkContextValue | null>(() => {
     if (!outerFramework) return null

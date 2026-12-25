@@ -54,11 +54,12 @@ interface ProvidersProps {
  *
  * Provider hierarchy (per spec §2.6):
  * 1. FrameworkProvider (skeleton) - Next.js primitives
- * 2. AppProviders (plugin, optional) - Plugin's app-level providers
- * 3. AuthProvider (skeleton) - Authentication state
- * 4. DesignProvider (skeleton) - Theme tokens
- * 5. NavigationProvider (skeleton) - Navigation model
- * 6. AppShell (plugin via ShellWrapper) - Content area shell
+ * 2. AuthProvider (skeleton) - Authentication state
+ * 3. FrameworkAuthSync (skeleton) - Adds the auth bridge (usePluginAuth) to the framework context
+ * 4. AppProviders (plugin, optional) - Plugin's app-level providers, can use usePluginAuth()
+ * 5. DesignProvider (skeleton) - Theme tokens
+ * 6. NavigationProvider (skeleton) - Navigation model
+ * 7. AppShell (plugin via ShellWrapper) - Content area shell
  *
  * Layout structure:
  * - Header: Outside ShellWrapper but inside NavigationProvider (needs nav context)
@@ -110,39 +111,39 @@ export function Providers(props: ProvidersProps): React.ReactElement {
     ? (clientDesign.AppProviders as PluginAppProvidersComponent)
     : undefined
 
-  // Build the core provider tree
-  const coreProviders = (
-    <AuthProvider
-      initialHasUserInfoCookie={initialHasUserInfoCookie}
-      initialUserRole={initialUserRole}
-    >
-      <SessionErrorNotice />
-      <FrameworkAuthSync>
-        <DesignProvider design={clientDesign} serverSafeMode={serverSafeMode}>
-          <NavigationProvider>
-            {/* Header needs NavigationContext but must be OUTSIDE ShellWrapper */}
-            <Header />
-            {/* Only page content goes through ShellWrapper for area-specific layouts */}
-            <ShellWrapper>
-              {children}
-            </ShellWrapper>
-          </NavigationProvider>
-        </DesignProvider>
-      </FrameworkAuthSync>
-    </AuthProvider>
+  // Providers below the plugin's AppProviders
+  const appContent = (
+    <DesignProvider design={clientDesign} serverSafeMode={serverSafeMode}>
+      <NavigationProvider>
+        {/* Header needs NavigationContext but must be OUTSIDE ShellWrapper */}
+        <Header />
+        {/* Only page content goes through ShellWrapper for area-specific layouts */}
+        <ShellWrapper>
+          {children}
+        </ShellWrapper>
+      </NavigationProvider>
+    </DesignProvider>
   )
 
   return (
     <I18nProvider initialLocale={initialLocale}>
       <DocumentTitle siteTitle={props.siteTitle} />
       <FrameworkProvider>
-        {PluginAppProviders ? (
-          <PluginAppProviders>
-            {coreProviders}
-          </PluginAppProviders>
-        ) : (
-          coreProviders
-        )}
+        <AuthProvider
+          initialHasUserInfoCookie={initialHasUserInfoCookie}
+          initialUserRole={initialUserRole}
+        >
+          <SessionErrorNotice />
+          <FrameworkAuthSync>
+            {PluginAppProviders ? (
+              <PluginAppProviders>
+                {appContent}
+              </PluginAppProviders>
+            ) : (
+              appContent
+            )}
+          </FrameworkAuthSync>
+        </AuthProvider>
       </FrameworkProvider>
     </I18nProvider>
   )
