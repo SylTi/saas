@@ -68,6 +68,60 @@ function areScopesAllowed(scopes: string[], allowedScopes: Set<string>): boolean
   return scopes.every((scope) => allowedScopes.has(scope))
 }
 
+type TokenAccess = {
+  kind: string | undefined
+  /** Restricts the tokens to the user's own, unless the user is a tenant owner or admin */
+  userId: number | undefined
+  actorUserId: number
+}
+
+/**
+ * Checks shared by the list and revoke routes: token kind, plugin, membership and user.
+ * Returns null once the error response is sent.
+ */
+async function resolveTokenAccess(
+  { response, tenant, auth }: HttpContext,
+  pluginId: string,
+  kindParam: unknown
+): Promise<TokenAccess | null> {
+  const kind = normalizeKindParam(kindParam)
+  if (kindParam !== undefined && !kind) {
+    response.badRequest({
+      error: 'ValidationError',
+      message: 'kind query parameter must be a non-empty string',
+    })
+    return null
+  }
+
+  const config = await resolveAuthTokenConfig(pluginId, kind, response)
+  if (!config) {
+    return null
+  }
+
+  const tenantRole = tenant?.membership?.role
+  if (!tenantRole) {
+    response.forbidden({
+      error: 'Forbidden',
+      message: 'Tenant membership required',
+    })
+    return null
+  }
+
+  if (!auth.user) {
+    response.unauthorized({
+      error: 'Unauthorized',
+      message: 'Authentication required',
+    })
+    return null
+  }
+
+  return {
+    kind,
+    userId: isPrivilegedTenantRole(tenantRole) ? undefined : auth.user.id,
+    actorUserId: auth.user.id,
+  }
+}
+
 /**
  * Core auth token management for user profile integrations.
  * Tenant-scoped via tenant middleware + RLS.
@@ -76,7 +130,8 @@ export default class AuthTokensController {
   /**
    * GET /api/v1/auth-tokens?pluginId=example-app&kind=integration
    */
-  async index({ request, response, tenant, auth }: HttpContext): Promise<void> {
+  async index(ctx: HttpContext): Promise<void> {
+    const { request, response, tenant } = ctx
     const pluginId = request.input('pluginId')
     const kindParam = request.input('kind')
 
@@ -87,42 +142,15 @@ export default class AuthTokensController {
       })
     }
 
-    const kind = normalizeKindParam(kindParam)
-    if (kindParam !== undefined && !kind) {
-      return response.badRequest({
-        error: 'ValidationError',
-        message: 'kind query parameter must be a non-empty string',
-      })
-    }
-
-    const config = await resolveAuthTokenConfig(pluginId.trim(), kind, response)
-    if (!config) {
+    const access = await resolveTokenAccess(ctx, pluginId.trim(), kindParam)
+    if (!access) {
       return
     }
-
-    const tenantRole = tenant?.membership?.role
-    if (!tenantRole) {
-      return response.forbidden({
-        error: 'Forbidden',
-        message: 'Tenant membership required',
-      })
-    }
-
-    if (!auth.user) {
-      return response.unauthorized({
-        error: 'Unauthorized',
-        message: 'Authentication required',
-      })
-    }
-
-    const userId = isPrivilegedTenantRole(tenantRole) ? undefined : auth.user.id
 
     const tokens = await authTokenService.listTokens({
       tenantId: tenant!.id,
       pluginId: pluginId.trim(),
-      kind,
-      userId,
-      actorUserId: auth.user.id,
+      ...access,
     })
 
     response.json({ data: tokens })
@@ -236,7 +264,8 @@ export default class AuthTokensController {
   /**
    * DELETE /api/v1/auth-tokens/:id?pluginId=example-app&kind=integration
    */
-  async destroy({ request, params, response, tenant, auth }: HttpContext): Promise<void> {
+  async destroy(ctx: HttpContext): Promise<void> {
+    const { request, params, response, tenant } = ctx
     const pluginId = request.input('pluginId')
     const kindParam = request.input('kind')
     const tokenId = params.id
@@ -255,43 +284,16 @@ export default class AuthTokensController {
       })
     }
 
-    const kind = normalizeKindParam(kindParam)
-    if (kindParam !== undefined && !kind) {
-      return response.badRequest({
-        error: 'ValidationError',
-        message: 'kind query parameter must be a non-empty string',
-      })
-    }
-
-    const config = await resolveAuthTokenConfig(pluginId.trim(), kind, response)
-    if (!config) {
+    const access = await resolveTokenAccess(ctx, pluginId.trim(), kindParam)
+    if (!access) {
       return
     }
-
-    const tenantRole = tenant?.membership?.role
-    if (!tenantRole) {
-      return response.forbidden({
-        error: 'Forbidden',
-        message: 'Tenant membership required',
-      })
-    }
-
-    if (!auth.user) {
-      return response.unauthorized({
-        error: 'Unauthorized',
-        message: 'Authentication required',
-      })
-    }
-
-    const userId = isPrivilegedTenantRole(tenantRole) ? undefined : auth.user.id
 
     const deleted = await authTokenService.revokeToken({
       tenantId: tenant!.id,
       pluginId: pluginId.trim(),
       tokenId: tokenId.trim(),
-      kind,
-      userId,
-      actorUserId: auth.user.id,
+      ...access,
     })
 
     if (!deleted) {
