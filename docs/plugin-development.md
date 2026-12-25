@@ -276,6 +276,7 @@ The third argument of `routes.get()` and the other methods accepts:
 | Option | Effect |
 |--------|--------|
 | `requiredFeatures: string[]` | The route answers `403` when one of these plugin features is disabled for the tenant |
+| `roles: ('owner' \| 'admin' \| 'member' \| 'viewer')[]` | Private routes only. The caller's role in the tenant must be one of these, or the route answers `403` `RoleRequired`. Registering it on a `public` route fails |
 | `public: true` | Reachable without signing in. The request must name a valid tenant, or it gets `400` `TenantRequired`. If that tenant has not enabled the plugin, it gets `403` `PluginDisabled`. The checked tenant is `ctx.plugin.tenantId`. See [Public Tenant Routes](#public-tenant-routes) |
 | `public: true, tenantless: true` | Public route that serves no tenant. The handler gets neither a tenant nor a `tenantDb`, and must check by itself any tenant it looks up, with [`pluginState.isEnabledForTenant()`](#tenantless-listeners) |
 
