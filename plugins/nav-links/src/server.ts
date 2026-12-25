@@ -8,6 +8,7 @@
 import type { NavSection, NavItem as CoreNavItem } from '@saas/plugins-core'
 import type { NavLinksConfig } from './types.js'
 import { navLinksText } from './translations.js'
+import { insertLinks } from './insert-links.js'
 
 /**
  * Default configuration.
@@ -89,29 +90,7 @@ export function navItemsFilter(
 
   // Add custom links to the main section
   const navItems = customLinks.map(toNavItem)
-  const position = currentConfig.position ?? 'end'
-
-  if (position === 'start') {
-    mainSection.items.unshift(...navItems)
-  } else if (position === 'end') {
-    mainSection.items.push(...navItems)
-  } else if (position.startsWith('before:')) {
-    const targetId = position.replace('before:', '')
-    const index = mainSection.items.findIndex((item) => item.id === targetId)
-    if (index >= 0) {
-      mainSection.items.splice(index, 0, ...navItems)
-    } else {
-      mainSection.items.push(...navItems)
-    }
-  } else if (position.startsWith('after:')) {
-    const targetId = position.replace('after:', '')
-    const index = mainSection.items.findIndex((item) => item.id === targetId)
-    if (index >= 0) {
-      mainSection.items.splice(index + 1, 0, ...navItems)
-    } else {
-      mainSection.items.push(...navItems)
-    }
-  }
+  insertLinks(mainSection.items, navItems, currentConfig.position ?? 'end')
 
   return result
 }
