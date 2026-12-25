@@ -8,12 +8,9 @@ const USER_INFO_COOKIE = 'user-info'
  * Attributes identifying the cookie. A cookie is only removed when it is cleared
  * with the domain and path it was set with.
  */
-function getUserInfoCookieScope(): { path: string; domain?: string } {
-  return {
-    path: '/',
-    // In dev, set domain to localhost for cross-port cookie sharing (Next.js on 3000, API on 3333)
-    ...(process.env.NODE_ENV === 'production' ? {} : { domain: 'localhost' }),
-  }
+function getUserInfoCookieScope(): { path: string } {
+  // Host-only, like the session cookie (see config/session.ts)
+  return { path: '/' }
 }
 
 export function clearUserInfoCookie(response: HttpContext['response']): void {
