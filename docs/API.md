@@ -386,7 +386,7 @@ GET /api/v1/auth/oauth/:provider/callback
 
 ### OAuth Callback Errors
 
-`GET /auth/oauth/:provider/callback` answers with a redirect, except for a `503` when an installed sign-in policy cannot be checked. A failed sign-in goes to `/login?error=<code>` on the frontend: `invalid_provider`, `session_expired`, `access_denied`, `sign_in_denied` or `authentication_failed`. When the sign-in was started with a `callbackUrl`, it is added to that address, so that the next attempt returns to the same page. After `sign_in_denied` nothing is kept: no new account, no provider link and no session. A link started by a user who is no longer signed in also ends with `session_expired`.
+`GET /auth/oauth/:provider/callback` answers with a redirect, except for a `503` when an installed sign-in policy cannot be checked. A failed sign-in goes to `/login?error=<code>` on the frontend: `invalid_provider`, `session_expired`, `access_denied`, `sign_in_denied` or `authentication_failed`. When the sign-in was started with a `callbackUrl`, it is added to that address, so that the next attempt returns to the same page. After `sign_in_denied` nothing is kept: no new account, no provider link and no session. A link started by a user who is no longer signed in also ends with `session_expired`. A link that was not finished within 10 minutes is refused with `/auth/callback?error=<message>`, and never signs anyone in.
 
 ### List Linked OAuth Accounts
 
@@ -433,7 +433,7 @@ GET /api/v1/auth/oauth/:provider/link/callback
 
 **Authentication:** Required
 
-**Response:** a redirect to `/profile/settings?success=true&provider=...` on the frontend, or to `/auth/callback?error=<message>`. Nothing is linked unless the signed-in user is the one who [started the link](#link-an-oauth-account) in this browser; each start can be completed once.
+**Response:** a redirect to `/profile/settings?success=true&provider=...` on the frontend, or to `/auth/callback?error=<message>`. Nothing is linked unless the signed-in user is the one who [started the link](#link-an-oauth-account) in this browser, less than 10 minutes ago; each start can be completed once.
 
 ### Unlink an OAuth Account
 
@@ -449,13 +449,15 @@ DELETE /api/v1/auth/oauth/:provider/unlink
 
 ### Recent Sign-In
 
-A session alone cannot add a lasting way into an account. These actions need a session opened less than 10 minutes ago, with any sign-in method:
+A session alone cannot add a way to sign in to an account. These actions need a session opened less than 10 minutes ago, with any sign-in method:
 
 - [linking a provider](#link-an-oauth-account);
 - [setting up MFA](#set-up-mfa) on an account without a password;
 - [setting the first password](#change-password) of an account with a placeholder address and no MFA.
 
 Otherwise the API answers `403` `RecentSignInRequired`, or redirects when the route is opened by the browser. Sign out, sign in again and repeat the action. A request that checked a password or an MFA code and opened a new session (changing the password, enabling or disabling MFA) counts as a sign-in.
+
+[Auth tokens](#auth-tokens) are not covered: a session is enough to create one, and it keeps working after a password change or a sign-out from every device. After a stolen session, [revoke](#revoke-auth-token) the unknown ones too.
 
 ### Sessions and CSRF
 
@@ -1750,6 +1752,8 @@ PUT /api/v1/admin/tenants/:id/tier
 
 `free` is always accepted. Without an active `free` tier it only ends the current subscription, and the tenant has "No plan".
 
+A subscription that a payment provider bills is not cancelled there: cancel it at the provider too, see [replaced subscriptions](#replaced-subscriptions).
+
 **Errors:** `400` `ValidationError` - Unknown or inactive tier
 
 ### Get Tenant Quotas
@@ -1855,6 +1859,8 @@ PUT /api/v1/admin/users/:id/tier
 
 `free` is always accepted. Without an active `free` tier it only ends the current subscription, and the tenant has "No plan".
 
+A subscription that a payment provider bills is not cancelled there: cancel it at the provider too, see [replaced subscriptions](#replaced-subscriptions).
+
 **Errors:** `400` `ValidationError` - The user has no current tenant, or the tier is unknown or inactive
 
 ### Delete User
@@ -1869,7 +1875,7 @@ Deletes the user and their personal workspace.
 
 **Errors:**
 - `400` `ValidationError` - Admins cannot delete their own account here
-- `409` `ConflictError` - The user owns a team workspace, their personal workspace has other members or an active or paused paid subscription, or other records still depend on the user
+- `409` `ConflictError` - The user owns a team workspace, their personal workspace has other members or a subscription that the payment provider bills or can bill again (active, paused, or replaced but [not cancelled there](#replaced-subscriptions)), or other records still depend on the user
 
 ---
 
@@ -2297,7 +2303,13 @@ POST /api/v1/webhooks/lemonsqueezy
 
 A subscription that Paddle or LemonSqueezy reports as `paused` gives no access, and gives it again when the provider resumes it. A LemonSqueezy pause in `free` mode only stops the payments: the tenant keeps its access.
 
-The provider can bill a paused subscription again, so it is cancelled there when the tenant buys another plan or deletes the workspace. When a replaced subscription becomes active at the provider again, it gives no access and the API logs the error `A replaced subscription is still billed: cancel it at the payment provider`.
+The provider can bill a paused subscription again, so it is cancelled there when the tenant buys another plan or deletes the workspace.
+
+### Replaced Subscriptions
+
+A subscription ends in the application as soon as another plan replaces it. Buying the other plan also cancels it at the provider; a tier [assigned by an administrator](#update-tenant-tier) does not. Until the provider confirms the cancellation, the next purchase and the deletion of the workspace cancel it there (again).
+
+When a replaced subscription is reported as active and renewing, it gives no access while another paid plan is active, and the API logs the error `A replaced subscription is still billed: cancel it at the payment provider`.
 
 ### Handle Polar Webhook
 
@@ -2603,13 +2615,13 @@ DELETE /api/v1/tenants/:id
 
 **Authentication:** Required (must be owner)
 
-Cancels the active subscription, and [paused ones](#paused-subscriptions), at the payment provider first.
+Cancels the active subscription, [paused ones](#paused-subscriptions) and [replaced ones](#replaced-subscriptions) that are still billed, at the payment provider first.
 
 **Errors:**
 - `403` `Forbidden` - Not a member of the tenant
 - `403` `RbacDenied` - Not the owner of the tenant
 - `404` `NotFound` - The tenant does not exist
-- `409` `SubscriptionCancellationFailed` - The provider refused the cancellation; the tenant was not deleted
+- `409` `SubscriptionCancellationFailed` - The provider refused to cancel one of them; the tenant was not deleted. Try again, or cancel it in the billing portal first
 
 ### Send Invitation
 
@@ -3746,7 +3758,7 @@ GET /api/v1/apps/analytics/exports?format=csv&dataset=overview&from=2026-01-01&t
 - `from` (optional): Start date (YYYY-MM-DD)
 - `to` (optional): End date (YYYY-MM-DD)
 
-The response is an attachment named `analytics-<dataset>-<date>` with the extension `.csv`, `.xls` or `.pdf`. A PDF shows 40 rows at most. In the CSV, text that a spreadsheet would run as a formula is prefixed with `'`.
+The response is an attachment named `analytics-<dataset>-<date>` with the extension `.csv`, `.xls` or `.pdf`. A PDF shows 40 rows at most. In the CSV, text that a spreadsheet would run as a formula is prefixed with `'`, also after a `;`, a tab or a line break inside a value. Plain numbers (`-5`) are exported unchanged. A value that contains a `;` or a tab is always quoted.
 
 ### Admin Config (Owner/Admin only)
 
@@ -4106,7 +4118,7 @@ Returns `{ "data": { "read": true, "lastReadMessageId": 120 } }`, with `null` fo
 
 An admin cannot remove themselves with the `DELETE` route (`400` `InvalidOperation`): use `DELETE /conversations/:id` to leave.
 
-When the last admin of a group leaves it or the workspace, the participant who joined first becomes admin.
+When a participant leaves a group or the workspace and the group has no admin left who can manage it, the participant who joined first among those with the workspace role `owner`, `admin` or `member` becomes admin. If only viewers and custom roles are left and none of them is admin, the one who joined first becomes admin, but their workspace role still refuses the management routes.
 
 ### User Search
 
