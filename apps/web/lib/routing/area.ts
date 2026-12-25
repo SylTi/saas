@@ -9,7 +9,7 @@ const AUTH_ROUTE_PREFIXES = [
   '/verify-email',
 ] as const
 
-function matchesRoutePrefix(pathname: string, prefix: string): boolean {
+export function matchesRoutePrefix(pathname: string, prefix: string): boolean {
   return pathname === prefix || pathname.startsWith(prefix + '/')
 }
 
