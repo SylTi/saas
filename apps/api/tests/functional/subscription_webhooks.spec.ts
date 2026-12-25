@@ -93,6 +93,12 @@ async function providerRowExpiry(subscriptionId: string): Promise<number | undef
   return row.expires_at?.getTime()
 }
 
+/** Subscriptions that are cancelled at the provider when the tenant buys again or leaves */
+async function billedIds(tenantId: number): Promise<Array<string | null>> {
+  const rows = await adminDb().transaction((trx) => Subscription.getBilledByProvider(tenantId, trx))
+  return rows.map((row) => row.providerSubscriptionId)
+}
+
 /** A tenant on the free tier, about to buy tier1 */
 async function createBuyer(provider: string): Promise<{
   input: SubscriptionEventInput
@@ -319,6 +325,31 @@ for (const [name, createDriver] of Object.entries(DRIVERS)) {
       assert.deepEqual(cancelledAtProvider, [input.subscriptionId])
     })
 
+    test('a replaced subscription is found until the provider confirms its cancellation', async ({
+      assert,
+    }) => {
+      const { input, tenantId } = await createBuyer(name)
+      const replacement = { ...input, subscriptionId: `sub_${uniqueId()}` }
+      const both = [input.subscriptionId, replacement.subscriptionId]
+      await driver.deliver(driver.started(input))
+      await driver.deliver(driver.started({ ...replacement, at: START.plus({ days: 1 }) }))
+      assert.sameMembers(await billedIds(tenantId), both)
+
+      await driver.deliver(driver.cancellationScheduled({ ...input, at: START.plus({ days: 2 }) }))
+      assert.deepEqual(await billedIds(tenantId), [replacement.subscriptionId])
+
+      // The customer takes the cancellation back at the provider
+      await driver.deliver(driver.cancellationRevoked({ ...input, at: START.plus({ days: 3 }) }))
+      assert.sameMembers(await billedIds(tenantId), both)
+      const row = await providerRow(input.subscriptionId)
+      assert.equal(row.status, 'cancelled')
+      assert.isFalse(row.cancel_at_period_end)
+
+      await driver.deliver(driver.ended({ ...input, at: START.plus({ days: 4 }) }))
+      assert.deepEqual(await billedIds(tenantId), [replacement.subscriptionId])
+      assert.deepEqual(await activeProviderIds(tenantId), [replacement.subscriptionId])
+    })
+
     test('two checkouts paid at the same moment leave one subscription', async ({ assert }) => {
       const { input, tenantId } = await createBuyer(name)
       const second = { ...input, subscriptionId: `sub_${uniqueId()}` }
@@ -463,13 +494,6 @@ for (const [name, paused] of Object.entries(PAUSED)) {
       await driver.deliver(driver.started(buyer.input))
       await driver.deliver(paused({ ...buyer.input, at: START.plus({ days: 1 }) }))
       return buyer
-    }
-
-    async function billedIds(tenantId: number): Promise<Array<string | null>> {
-      const rows = await adminDb().transaction((trx) =>
-        Subscription.getBilledByProvider(tenantId, trx)
-      )
-      return rows.map((row) => row.providerSubscriptionId)
     }
 
     test('a paused subscription gives no access and can be billed again', async ({ assert }) => {

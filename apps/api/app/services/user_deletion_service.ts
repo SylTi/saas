@@ -94,7 +94,7 @@ export class UserDeletionService {
       const subscriptions = await Subscription.getBilledByProvider(tenant.id, trx)
       if (subscriptions.length > 0) {
         throw new UserDeletionBlockedError(
-          `The personal workspace of this user has an active or paused paid subscription that must be cancelled first: ${describeTenants([tenant])}`
+          `The personal workspace of this user has a paid subscription that must be cancelled at the payment provider first: ${describeTenants([tenant])}`
         )
       }
     }

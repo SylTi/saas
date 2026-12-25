@@ -139,6 +139,8 @@ export default class SubscriptionService {
    * Update tenant subscription tier. Without an active free tier, "free" only ends the current
    * subscription, and the result is null.
    *
+   * A subscription that a payment provider bills is not cancelled there.
+   *
    * Uses system RLS context because:
    * - This is called from admin operations that don't have tenant context
    * - Admin operations need to modify subscriptions across any tenant
@@ -161,7 +163,7 @@ export default class SubscriptionService {
         .where('status', 'active')
 
       for (const sub of activeSubscriptions) {
-        sub.status = 'cancelled'
+        sub.markReplaced()
         sub.useTransaction(trx)
         await sub.save()
       }

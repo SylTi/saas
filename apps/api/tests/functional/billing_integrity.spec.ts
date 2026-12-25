@@ -19,6 +19,14 @@ async function activeRows(tenantId: number): Promise<Array<Record<string, unknow
   return adminDb().from('subscriptions').where({ tenant_id: tenantId, status: 'active' })
 }
 
+/** Subscriptions that are cancelled at the provider when the tenant buys again or leaves */
+async function billedIds(tenant: Tenant): Promise<Array<string | null>> {
+  const rows = await adminDb().transaction((trx) =>
+    Subscription.getBilledByProvider(tenant.id, trx)
+  )
+  return rows.map((row) => row.providerSubscriptionId)
+}
+
 test.group('Billing integrity', (group) => {
   group.each.setup(async () => {
     await truncateAllTables()
@@ -51,6 +59,41 @@ test.group('Billing integrity', (group) => {
     ])
 
     assert.lengthOf(await activeRows(tenant.id), 1)
+  })
+
+  test('a paid subscription that an administrator replaces is still known as billed', async ({
+    assert,
+  }) => {
+    const { tenant, cookies } = await createWorkspace()
+    const tier = await SubscriptionTier.findBySlugOrFail('tier1')
+    const providerId = `sub_${uniqueId()}`
+    await Subscription.createWithProvider(tenant.id, tier.id, 'stripe', providerId)
+
+    await new SubscriptionService().updateTenantSubscription(tenant.id, 'tier2')
+
+    assert.deepEqual(await billedIds(tenant), [providerId])
+    const response = await request(BASE_URL)
+      .get(`/api/v1/billing/subscription?tenantId=${tenant.id}`)
+      .set('Cookie', cookies)
+      .set('X-Tenant-ID', String(tenant.id))
+      .expect(200)
+    const { tier: current, willRenew, willPause } = response.body.data.subscription
+    assert.deepEqual([current.slug, willRenew, willPause], ['tier2', false, false])
+  })
+
+  test('a replaced subscription that nobody renews is not known as billed', async ({ assert }) => {
+    const { tenant } = await createWorkspace()
+    const tier = await SubscriptionTier.findBySlugOrFail('tier1')
+    const service = new SubscriptionService()
+    const providerId = `sub_${uniqueId()}`
+    const paid = await Subscription.createWithProvider(tenant.id, tier.id, 'stripe', providerId)
+    await paid.merge({ cancelAtPeriodEnd: true }).save()
+
+    // Replaces the cancelled one, then the one that an administrator granted
+    await service.updateTenantSubscription(tenant.id, 'tier2')
+    await service.updateTenantSubscription(tenant.id, 'tier1')
+
+    assert.isEmpty(await billedIds(tenant))
   })
 
   test('the expiry job ends a trial and leaves a renewing subscription alone', async ({

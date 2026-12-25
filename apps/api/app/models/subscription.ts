@@ -32,8 +32,9 @@ export default class Subscription extends BaseModel {
   declare cancelAtPeriodEnd: boolean
 
   /**
-   * The provider pauses this subscription at the end of the period, or has paused it when the
-   * subscription is no longer active. It may start billing again later.
+   * While the subscription is active: the provider pauses it at the end of the period. Once it
+   * is not: the provider can still bill it, because it is paused there, or because another
+   * subscription replaced it here and the provider did not confirm its cancellation yet.
    */
   @column()
   declare pauseAtPeriodEnd: boolean
@@ -106,6 +107,15 @@ export default class Subscription extends BaseModel {
   }
 
   /**
+   * End this subscription here because another one replaces it. The provider goes on billing it
+   * until it reports a cancellation, so getBilledByProvider() must still find it.
+   */
+  markReplaced(): void {
+    this.status = 'cancelled'
+    this.pauseAtPeriodEnd = this.isProviderManaged() && !this.cancelAtPeriodEnd
+  }
+
+  /**
    * Whether the subscription no longer gives access because its end date passed.
    *
    * The provider decides when a subscription it bills is over, and reports that with a final
@@ -145,7 +155,7 @@ export default class Subscription extends BaseModel {
 
   /**
    * Get the subscriptions a payment provider bills for a tenant, or can bill again: the active
-   * ones and the paused ones
+   * ones, the paused ones and the replaced ones whose cancellation it did not confirm
    *
    * @param trx - Transaction client with RLS context set
    */

@@ -344,6 +344,10 @@ test.group('Tenants API - deleting a paid tenant', (group) => {
       .expect(409)
 
     assert.equal(response.body.error, 'SubscriptionCancellationFailed')
+    assert.equal(
+      response.body.message,
+      'A subscription could not be cancelled at the payment provider, so the tenant was not deleted. Try again, or cancel it in the billing portal first.'
+    )
     assert.isNotNull(await Tenant.find(tenant.id))
     await member.refresh()
     assert.equal(member.currentTenantId, tenant.id)

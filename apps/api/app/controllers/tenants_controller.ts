@@ -714,7 +714,7 @@ export default class TenantsController {
       return response.conflict({
         error: 'SubscriptionCancellationFailed',
         message:
-          'The active subscription could not be cancelled, so the tenant was not deleted. Try again or cancel the subscription from the billing page first.',
+          'A subscription could not be cancelled at the payment provider, so the tenant was not deleted. Try again, or cancel it in the billing portal first.',
       })
     }
 

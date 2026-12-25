@@ -302,10 +302,9 @@ async function refuseRevival(
   if (!state.cancelAtPeriodEnd) {
     const { tenantId, providerName, providerSubscriptionId } = subscription
     logger.error({ tenantId, providerName, providerSubscriptionId }, STILL_BILLED)
-    return
   }
-  subscription.cancelAtPeriodEnd = true
-  subscription.pauseAtPeriodEnd = false
+  subscription.cancelAtPeriodEnd = state.cancelAtPeriodEnd
+  subscription.pauseAtPeriodEnd = !state.cancelAtPeriodEnd
   await subscription.save()
 }
 
@@ -384,7 +383,7 @@ function findActiveRows(tenantId: number, trx: TransactionClientContract): Promi
 
 async function cancelRows(rows: Subscription[]): Promise<void> {
   for (const row of rows) {
-    row.status = 'cancelled'
+    row.markReplaced()
     await row.save()
   }
 }
