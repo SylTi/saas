@@ -6,6 +6,7 @@ import { pluginAdonisJS } from '@japa/plugin-adonisjs'
 import testUtils from '@adonisjs/core/services/test_utils'
 import db from '@adonisjs/lucid/services/db'
 import { resolvePluginMigrationDirsSync } from '@saas/config/plugins/migrations'
+import { loadAllPluginManifests } from '@saas/config/plugins/server'
 import { importOptional } from '#utils/optional_import'
 
 /**
@@ -126,6 +127,16 @@ async function existingTables(names: string[]): Promise<string[]> {
 }
 
 /**
+ * Tables declared in the plugin.meta.json `tables` of the registered plugins.
+ */
+async function pluginManifestTables(): Promise<string[]> {
+  const manifests = await loadAllPluginManifests()
+  return [...manifests.values()].flatMap(
+    (manifest) => manifest.tables?.map((table) => table.name) ?? []
+  )
+}
+
+/**
  * Truncate all tables with CASCADE to handle foreign key constraints.
  * This is more reliable than the default truncate for tables with circular references.
  * Uses admin connection to bypass RLS.
@@ -141,7 +152,7 @@ export async function truncateAllTables(): Promise<void> {
   )
   const extensionTables: string[] = extension?.enterpriseTables ?? []
 
-  // Plugin tables (may have data from plugin tests)
+  // Plugin tables (may have data from plugin tests): those plugin manifests declare, plus these
   const pluginTables = [
     'plugin_experiments_events',
     'plugin_experiments_assignments',
@@ -169,7 +180,6 @@ export async function truncateAllTables(): Promise<void> {
     'plugin_messaging_participants',
     'plugin_messaging_conversations',
     'plugin_notifications_preferences',
-    'plugin_notes_credit_balances',
     'plugin_permission_grants',
     'plugin_states',
     'plugin_db_state',
@@ -203,7 +213,12 @@ export async function truncateAllTables(): Promise<void> {
 
   // One statement empties each table once. One per table repeats the cascade of the others, which
   // takes seconds, and two overlapping runs could deadlock on the tables they already locked
-  const tables = [...(await existingTables([...extensionTables, ...pluginTables])), ...coreTables]
+  const optionalTables = new Set([
+    ...extensionTables,
+    ...(await pluginManifestTables()),
+    ...pluginTables,
+  ])
+  const tables = [...(await existingTables([...optionalTables])), ...coreTables]
   const tableList = tables.map((table) => `"${table}"`).join(', ')
   await adminDb.rawQuery(`TRUNCATE TABLE ${tableList} RESTART IDENTITY CASCADE`)
 

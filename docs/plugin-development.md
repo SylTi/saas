@@ -939,6 +939,30 @@ cd apps/api
 node ace plugins:verify my-plugin
 ```
 
+## Testing
+
+A plugin keeps its tests in its own package. Core discovers them with wildcards, so adding a plugin needs no core edit:
+
+| Tests | Location | Run with |
+|-------|----------|----------|
+| API unit (Japa) | `plugins/<id>/tests/unit/**/*.spec.ts` | `cd apps/api && node ace test unit` |
+| API functional (Japa) | `plugins/<id>/tests/api/**/*.spec.ts` | `cd apps/api && node ace test functional` |
+| Browser (Playwright) | `plugins/<id>/e2e/**/*.spec.ts` | `pnpm --filter web e2e` |
+
+**Database cleanup.** `truncateAllTables()` in `apps/api/tests/bootstrap.ts` empties every table that a registered plugin declares in the `tables` of its `plugin.meta.json`, along with the core tables. A table that is declared but not migrated is skipped. Declare every table your migrations create.
+
+**Browser journeys.** `apps/web/playwright.config.ts` runs from the monorepo root and matches both `apps/web/e2e/**` and `plugins/*/e2e/**`. Plugin specs share the core global setup (it seeds the test database), web servers, base URL and projects. Import core helpers by relative path from the spec file:
+
+```typescript
+// plugins/my-plugin/e2e/items.spec.ts
+import { test, expect } from '@playwright/test'
+import { SKELETON_TRANSLATIONS } from '../../../apps/web/lib/i18n/skeleton-translations'
+```
+
+- Add `@playwright/test` to the plugin's `devDependencies` with the same version as `apps/web`. With pnpm's default layout a package resolves only what it declares, and Playwright needs one shared copy.
+- Playwright transpiles specs without type-checking them. The plugin's `tsconfig.json` covers `src/` only.
+- Limit the plugin's vitest `include` to `tests/` so vitest does not pick up `e2e/*.spec.ts`.
+
 ## Plugin Checklist
 
 Before releasing a plugin, verify:
