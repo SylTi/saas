@@ -4,6 +4,7 @@ import {
   DesignRegistrationError,
   DesignNotRegisteredError,
 } from '../src/registry/design_registry.js'
+import { isAppDesign } from '../src/types/design.js'
 import type { AppDesign, NavModel, NavContext, ThemeTokens } from '../src/types/index.js'
 
 describe('design_registry', () => {
@@ -58,6 +59,15 @@ describe('design_registry', () => {
       }
 
       expect(() => designRegistry.register(invalidDesign as AppDesign)).toThrow(DesignRegistrationError)
+    })
+
+    it.each([
+      [{ en: { 'user.team': 'Workspace' } }, true],
+      [null, false],
+      ['Workspace', false],
+    ])('validates skeletonTranslations %j', (skeletonTranslations, valid) => {
+      const design = { ...createMockDesign(), skeletonTranslations } as AppDesign
+      expect(isAppDesign(design)).toBe(valid)
     })
 
     it('throws for design missing designId', () => {

@@ -1,12 +1,11 @@
 import { cookies, headers } from 'next/headers'
-import {
-  hasPluginTranslations,
-  registerPluginTranslations,
-  translatePlugin,
-  type PluginTranslations,
-} from '@saas/plugins-core'
+import { translatePlugin, type PluginTranslations } from '@saas/plugins-core'
+import { loadMainAppDesign } from '@saas/config/main-app'
 import { DEFAULT_LOCALE, LOCALE_COOKIE_NAME } from '@/lib/i18n/constants'
-import { SKELETON_TRANSLATIONS } from '@/lib/i18n/skeleton-translations'
+import { registerSkeletonTranslations } from '@/lib/i18n/skeleton-catalog'
+import { isSafeMode } from '@/lib/server/safe-mode'
+
+let skeletonRegistration: Promise<void> | null = null
 
 function normalizeLocale(value: string | undefined): string {
   const normalized = (value ?? '').trim().toLowerCase()
@@ -31,11 +30,19 @@ function resolveAcceptLanguageLocale(value: string | null): string | null {
   return language ? normalizeLocale(language) : null
 }
 
-function ensureTranslations(namespace: string, translations: PluginTranslations): void {
-  if (hasPluginTranslations(namespace)) {
-    return
+/**
+ * Skeleton wording overrides of the main-app design.
+ * None in safe mode or when the design fails to load.
+ */
+export async function getSkeletonTranslationOverrides(): Promise<PluginTranslations | undefined> {
+  if (isSafeMode()) {
+    return undefined
   }
-  registerPluginTranslations(namespace, translations)
+  try {
+    return (await loadMainAppDesign()).skeletonTranslations
+  } catch {
+    return undefined
+  }
 }
 
 export async function getServerLocale(): Promise<string> {
@@ -57,7 +64,8 @@ export async function getServerI18n(
   t: (key: string, values?: Record<string, string | number>, defaultValue?: string) => string
 }> {
   if (namespace === 'skeleton') {
-    ensureTranslations('skeleton', SKELETON_TRANSLATIONS)
+    skeletonRegistration ??= getSkeletonTranslationOverrides().then(registerSkeletonTranslations)
+    await skeletonRegistration
   }
 
   const locale = await getServerLocale()

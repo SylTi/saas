@@ -2,7 +2,7 @@
 
 import { useEffect, useState, type ReactNode, type ComponentType } from 'react'
 import type { UserDTO } from '@saas/shared'
-import type { AppDesign } from '@saas/plugins-core'
+import type { AppDesign, PluginTranslations } from '@saas/plugins-core'
 import { AuthProvider } from '@/contexts/auth-context'
 import { DesignProvider } from '@/contexts/design-context'
 import { NavigationProvider } from '@/contexts/navigation-context'
@@ -46,6 +46,10 @@ interface ProvidersProps {
    * Initial locale from cookie.
    */
   initialLocale?: string
+  /**
+   * Skeleton wording overrides of the main-app design, resolved on the server.
+   */
+  skeletonTranslations?: PluginTranslations
 }
 
 /**
@@ -76,6 +80,7 @@ export function Providers(props: ProvidersProps): React.ReactElement {
     initialUserRole = null,
     initialLocale,
     serverSafeMode,
+    skeletonTranslations,
   } = props
 
   const [clientDesign, setClientDesign] = useState<AppDesign | null>(null)
@@ -133,7 +138,7 @@ export function Providers(props: ProvidersProps): React.ReactElement {
   )
 
   return (
-    <I18nProvider initialLocale={initialLocale}>
+    <I18nProvider initialLocale={initialLocale} skeletonTranslations={skeletonTranslations}>
       <DocumentTitle siteTitle={props.siteTitle} />
       <FrameworkProvider>
         {PluginAppProviders ? (

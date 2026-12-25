@@ -638,6 +638,24 @@ All plugins must be i18n-ready by default.
 
 Optional language packs can be delivered as separate Tier A plugins that add or override locales for one or many plugins (for example, `@plugins/lang-fr`).
 
+### Changing the wording of the skeleton pages (main-app design)
+
+The skeleton's own pages (login, profile, team, billing, admin, ...) use the `skeleton` namespace (`apps/web/lib/i18n/skeleton-translations.ts`). Do not edit that file to change their wording. The main-app design can override any of its keys with `skeletonTranslations`, per locale:
+
+```typescript
+export const design: AppDesign = {
+  // ...
+  skeletonTranslations: {
+    en: { 'user.team': 'Workspace' },
+    fr: { 'user.team': 'Espace de travail' },
+  },
+}
+```
+
+- Overrides are merged over the core catalogs key by key. A key you do not override keeps the core text, and a locale you do not list is unchanged.
+- The server reads them from the design loaded by `loadMainAppDesign()`, uses them in `getServerI18n('skeleton')`, and passes them from the root layout to the client `I18nProvider`, which registers the same catalog before its first render. Server and client render the same text.
+- Safe mode (`SAFE_MODE=1`) ignores them, and so does a design that fails to load: the core text is shown.
+
 ## Server Action Hooks
 
 Action hooks let plugins react to core events (fire-and-forget, side effects only).

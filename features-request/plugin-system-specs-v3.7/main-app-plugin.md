@@ -227,6 +227,14 @@ export interface AppDesign {
   }
 
   /**
+   * Optional wording overrides for the skeleton's own pages (namespace `skeleton`).
+   * Per locale, key → text, merged key by key over the core catalogs.
+   * Missing keys keep the core text. Read from the server design and passed to the
+   * client before its first render. Ignored in safe mode.
+   */
+  skeletonTranslations?: Record<string, Record<string, string>> // PluginTranslations
+
+  /**
    * Baseline navigation model (before plugin filters).
    * This is the product-defined "default nav".
    */
