@@ -135,7 +135,7 @@ machine callers such as an AI assistant or a desktop app that syncs data:
 | Field | Meaning |
 |-------|---------|
 | `method` | `GET`, `POST`, `PUT`, `PATCH` or `DELETE` |
-| `pattern` | The route pattern exactly as the API declares it (`ctx.route.pattern`), wildcards included. A core route, or one of your own plugin routes. Routes of another plugin are refused |
+| `pattern` | The route pattern exactly as the API declares it (`ctx.route.pattern`), wildcards included. A core route, or one of your own plugin routes. Routes of another plugin and admin routes (`/api/v1/admin/...`) are refused |
 | `scope` | One of the kind's scopes, which the token must hold. `null`: any token of the kind |
 | `tenantParam` | Optional. A parameter of `pattern` that must name the token's tenant |
 | `basicAuth` | On the kind, optional. Also accept HTTP Basic credentials, for clients that cannot send another header |
@@ -146,14 +146,15 @@ session authentication, such a request is authenticated by the token only, never
 
 - The token must exist, not be expired, belong to a kind with `routes` of an active plugin, and
   its owner must still be a member of its tenant. Otherwise: `401` `Unauthorized`.
+- The token's tenant must have its plugin enabled. Otherwise, on every route, core routes
+  included: `403` `PluginDisabled`.
 - The request acts as the token's owner, in the token's tenant. `X-Tenant-ID` and the tenant
   cookie are ignored.
 - A route that the kind does not list: `403` `TokenRouteDenied`. A token without the route's
   scope: `403` `TokenScopeMissing`. A `tenantParam` that names another tenant: `403`
   `TokenTenantMismatch`.
 - CSRF protection does not apply to these requests.
-- Your plugin routes keep their checks: the plugin must be enabled for the tenant, and
-  `requiredFeatures` and `roles` apply.
+- Your plugin routes keep their checks: `requiredFeatures` and `roles` apply.
 
 In your handler, `ctx.authToken` is the verified token (`id`, `pluginId`, `kind`, `tenantId`,
 `userId`, `scopes`). It is absent on requests authenticated by a session:

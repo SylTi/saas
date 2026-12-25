@@ -566,6 +566,9 @@ function validateAuthTokenRoutes(
     ) {
       errors.push(`${label}.routes pattern "${route.pattern}" belongs to another plugin`)
     }
+    if (route.pattern === '/api/v1/admin' || route.pattern.startsWith('/api/v1/admin/')) {
+      errors.push(`${label}.routes pattern "${route.pattern}" is an admin route`)
+    }
     if (route.scope !== null && !scopeIds.has(route.scope)) {
       errors.push(
         `${label}.routes pattern "${route.pattern}" names undeclared scope "${route.scope}"`

@@ -342,6 +342,21 @@ describe('validatePluginManifest', () => {
       ])
     })
 
+    it('rejects admin routes', () => {
+      const result = withRoutes({
+        routes: [
+          { method: 'GET', pattern: '/api/v1/admin', scope: null },
+          { method: 'GET', pattern: '/api/v1/admin/users', scope: null },
+          { method: 'GET', pattern: '/api/v1/administrators', scope: null },
+        ],
+      })
+
+      expect(result.errors).toEqual([
+        'authTokens.kinds["integration"].routes pattern "/api/v1/admin" is an admin route',
+        'authTokens.kinds["integration"].routes pattern "/api/v1/admin/users" is an admin route',
+      ])
+    })
+
     it('rejects basicAuth without routes and empty routes', () => {
       expect(withRoutes({ basicAuth: true }).errors).toEqual([
         'authTokens.kinds["integration"].basicAuth requires routes',

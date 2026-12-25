@@ -201,15 +201,17 @@ test.group('Plugin token API access', (group) => {
       .expect(401)
   })
 
-  test('the plugin must still be enabled for the token tenant', async ({ assert }) => {
+  test('a token stops working on every route once its plugin is disabled', async ({ assert }) => {
     const { tokenValue } = await issue()
     await adminDb()
       .from('plugin_states')
       .where({ tenant_id: tenant.id, plugin_id: PLUGIN_ID })
       .update({ enabled: false })
 
-    const response = await get(ITEMS, `Bearer ${tokenValue}`)
-    assert.equal(response.status, 403)
-    assert.equal(response.body.error, 'PluginDisabled')
+    for (const path of [ITEMS, '/api/v1/notifications']) {
+      const response = await get(path, `Bearer ${tokenValue}`)
+      assert.equal(response.status, 403, path)
+      assert.equal(response.body.error, 'PluginDisabled', path)
+    }
   })
 })

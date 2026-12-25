@@ -8,6 +8,8 @@ import {
   isTokenAuthorization,
   tokenRequired,
 } from '#services/auth_tokens/token_route_access'
+import { findEnabledPlugins } from '#services/plugins/plugin_hook_tenant_gate'
+import { refuseDisabledPlugin } from '#services/plugins/plugin_request_gate'
 
 /**
  * Auth middleware is used authenticate HTTP requests and deny
@@ -48,9 +50,15 @@ export default class AuthMiddleware {
     }
     if (tokenRequest) {
       const guard = ctx.auth.use('token')
-      ctx.authToken = guard.token
+      const token = guard.token!
+      ctx.authToken = token
+      // A token stops working on every route once its tenant disables its plugin
+      const enabled = await findEnabledPlugins(token.tenantId, [token.pluginId])
+      if (!enabled.has(token.pluginId)) {
+        return refuseDisabledPlugin(ctx, token.pluginId)
+      }
       const refusal = authorizeTokenRoute(
-        guard.token!,
+        token,
         guard.routes,
         ctx.request.method(),
         ctx.route?.pattern,
