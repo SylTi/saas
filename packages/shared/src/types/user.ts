@@ -23,6 +23,8 @@ export interface UserDTO {
   balance: number;
   balanceCurrency: string;
   emailVerified: boolean;
+  /** The provider gave no verified email: no email reaches the address of this account */
+  hasPlaceholderEmail: boolean;
   mfaEnabled: boolean;
   avatarUrl: string | null;
   createdAt: string;
@@ -37,7 +39,8 @@ export interface CreateUserDTO {
 }
 
 export interface UpdateUserDTO {
-  fullName?: string;
+  /** null or an empty string removes the name */
+  fullName?: string | null;
   avatarUrl?: string | null;
 }
 

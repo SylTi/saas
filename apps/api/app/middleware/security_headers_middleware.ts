@@ -6,7 +6,8 @@ import app from '@adonisjs/core/services/app'
  * Security headers middleware
  *
  * Adds essential security headers to all HTTP responses.
- * For more comprehensive protection (CSRF tokens, CSP), consider installing @adonisjs/shield.
+ * Single source of these headers: the matching guards are disabled in config/shield.ts,
+ * which only handles CSRF.
  */
 export default class SecurityHeadersMiddleware {
   async handle({ response }: HttpContext, next: NextFn): Promise<void> {

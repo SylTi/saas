@@ -9,6 +9,20 @@ export interface TenantInfo {
 }
 
 /**
+ * Discount on the first payment of a subscription. Providers that cannot apply it must refuse
+ * the checkout: the customer would otherwise pay the full price without knowing.
+ */
+export interface CheckoutDiscount {
+  /** Our discount code, as shown to the customer */
+  code: string
+  type: 'percent' | 'fixed'
+  /** A percentage, or an amount in the smallest unit of the currency */
+  value: number
+  /** Currency of the price, lower case */
+  currency: string
+}
+
+/**
  * Parameters for creating a checkout session
  */
 export interface CheckoutSessionParams {
@@ -16,7 +30,9 @@ export interface CheckoutSessionParams {
   priceId: number
   successUrl: string
   cancelUrl: string
+  /** Echoed back by the webhook that reports the payment */
   metadata?: Record<string, string>
+  discount?: CheckoutDiscount
 }
 
 /**
@@ -114,4 +130,9 @@ export interface PaymentProvider {
    * Cancel a subscription at the payment provider
    */
   cancelSubscription(providerSubscriptionId: string): Promise<void>
+
+  /**
+   * Whether the subscription ended, or will not renew at the payment provider
+   */
+  isSubscriptionCancelled(providerSubscriptionId: string): Promise<boolean>
 }

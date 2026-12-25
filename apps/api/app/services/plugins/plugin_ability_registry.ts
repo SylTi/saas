@@ -50,14 +50,6 @@ export default class PluginAbilityRegistry {
     this.abilitiesByPlugin.set(pluginId, pluginAbilities)
   }
 
-  getAbilities(pluginId: string): AbilityDefinition[] {
-    return Array.from(this.abilitiesByPlugin.get(pluginId)?.values() ?? [])
-  }
-
-  hasAbility(pluginId: string, abilityId: string): boolean {
-    return this.abilitiesByPlugin.get(pluginId)?.has(abilityId) ?? false
-  }
-
   clear(pluginId?: string): void {
     if (pluginId) {
       this.abilitiesByPlugin.delete(pluginId)

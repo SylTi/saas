@@ -6,17 +6,18 @@ import { pluginAdonisJS } from '@japa/plugin-adonisjs'
 import testUtils from '@adonisjs/core/services/test_utils'
 import db from '@adonisjs/lucid/services/db'
 import { resolvePluginMigrationDirsSync } from '@saas/config/plugins/migrations'
+import { importOptional } from '#utils/optional_import'
 
 /**
  * This file is imported by the "bin/test.ts" entrypoint file
  */
 
 /**
- * Get admin database connection (superuser) for operations that need to bypass RLS.
+ * Get the connection of the table owner (superuser) for operations that need to bypass RLS.
  * Used for truncate, seed, and other admin operations in tests.
  */
 function getAdminDb() {
-  return db.connection('postgres')
+  return db.connection('postgres_admin')
 }
 
 /**
@@ -111,6 +112,20 @@ async function seedBaseTiers(): Promise<void> {
 }
 
 /**
+ * Keep the tables that exist, in the given order. An optional plugin or module that is not
+ * installed has no table; any other truncation error must surface.
+ */
+async function existingTables(names: string[]): Promise<string[]> {
+  const rows = await getAdminDb()
+    .from('pg_tables')
+    .where('schemaname', 'public')
+    .whereIn('tablename', names)
+    .select('tablename')
+  const existing = new Set(rows.map((row) => row.tablename))
+  return names.filter((name) => existing.has(name))
+}
+
+/**
  * Truncate all tables with CASCADE to handle foreign key constraints.
  * This is more reliable than the default truncate for tables with circular references.
  * Uses admin connection to bypass RLS.
@@ -118,15 +133,13 @@ async function seedBaseTiers(): Promise<void> {
 export async function truncateAllTables(): Promise<void> {
   const adminDb = getAdminDb()
 
-  // Enterprise-only tables (dynamically loaded, may not exist on public repo)
-  let enterpriseTables: string[] = []
-  try {
-    // @ts-ignore - Enterprise feature: module may not exist on public repo
-    const mod = await import('./bootstrap_enterprise.js')
-    enterpriseTables = mod.enterpriseTables ?? []
-  } catch {
-    // Enterprise module not available
-  }
+  // Tables of an optional module, when it is installed
+  const extension = await importOptional(
+    // @ts-ignore - Optional module: may not exist in this repository
+    () => import('./bootstrap_enterprise.js'),
+    'tests/bootstrap_enterprise'
+  )
+  const extensionTables: string[] = extension?.enterpriseTables ?? []
 
   // Plugin tables (may have data from plugin tests)
   const pluginTables = [
@@ -168,6 +181,7 @@ export async function truncateAllTables(): Promise<void> {
     'discount_codes',
     'coupons',
     'processed_webhook_events',
+    'rate_limits',
     'plugin_purchase_refunds',
     'plugin_purchases',
     'plugin_purchasable_prices',
@@ -187,28 +201,11 @@ export async function truncateAllTables(): Promise<void> {
     'users',
   ]
 
-  // Truncate enterprise tables (silently skip if not exist)
-  for (const table of enterpriseTables) {
-    try {
-      await adminDb.rawQuery(`TRUNCATE TABLE "${table}" RESTART IDENTITY CASCADE`)
-    } catch {
-      // Table doesn't exist on public repo - skip silently
-    }
-  }
-
-  // Truncate plugin tables (silently skip if not exist)
-  for (const table of pluginTables) {
-    try {
-      await adminDb.rawQuery(`TRUNCATE TABLE "${table}" RESTART IDENTITY CASCADE`)
-    } catch {
-      // Table doesn't exist - skip silently
-    }
-  }
-
-  // Truncate core tables
-  for (const table of coreTables) {
-    await adminDb.rawQuery(`TRUNCATE TABLE "${table}" RESTART IDENTITY CASCADE`)
-  }
+  // One statement empties each table once. One per table repeats the cascade of the others, which
+  // takes seconds, and two overlapping runs could deadlock on the tables they already locked
+  const tables = [...(await existingTables([...extensionTables, ...pluginTables])), ...coreTables]
+  const tableList = tables.map((table) => `"${table}"`).join(', ')
+  await adminDb.rawQuery(`TRUNCATE TABLE ${tableList} RESTART IDENTITY CASCADE`)
 
   // Re-seed base tiers after truncation
   await seedBaseTiers()

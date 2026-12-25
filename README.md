@@ -35,7 +35,7 @@ Projet SaaS fullstack avec architecture monorepo, TypeScript strict et stack mod
 - Node.js 24
 - pnpm (version déclarée dans `package.json`)
 - **Docker** (pour les tests avec PostgreSQL local)
-- PostgreSQL (via Supabase pour dev/prod)
+- PostgreSQL 14 ou plus récent (via Supabase pour dev/prod)
 
 ### Setup Initial
 
@@ -89,8 +89,11 @@ Le frontend est configuré par défaut pour se connecter à `http://localhost:33
 Si nécessaire, créer `apps/web/.env.local` :
 ```env
 NEXT_PUBLIC_API_URL=http://localhost:3333
-USER_COOKIE_SECRET=your-app-key-from-apps/api/.env
+USER_COOKIE_SECRET=même-valeur-que-dans-apps/api/.env
 ```
+
+En développement, l'API écrit elle-même ces valeurs dans `apps/web/.env.development.local`.
+Pour la production, voir [Mise en production](#mise-en-production).
 
 ## Démarrage
 
@@ -113,12 +116,11 @@ pnpm run dev
 
 - **Frontend**: http://localhost:3000
 - **Backend API**: http://localhost:3333
-- **API Health Check**: http://localhost:3333/api/v1/users
+- **API Health Check**: http://localhost:3333/
 
 ## Routes API Disponibles
 
-- `GET /api/v1/users` - Liste des utilisateurs
-- `GET /api/v1/users/:id` - Détail d'un utilisateur
+Voir [docs/API.md](./docs/API.md).
 
 ## Tests
 
@@ -215,7 +217,7 @@ pnpm --filter web run typecheck
 First shell:
 ```bash
 cd apps/api
-NODE_ENV=test node ace migration:fresh --seed
+NODE_ENV=test node ace db:assert-local --database=saas_test && NODE_ENV=test node ace migration:fresh --seed
 NODE_ENV=test node ace serve
 ```
 Second shell:
@@ -226,7 +228,7 @@ pnpm --filter web run e2e
 ### Running tests
 ```bash
 cd apps/api
-NODE_ENV=test node ace migration:fresh
+NODE_ENV=test node ace db:assert-local --database=saas_test && NODE_ENV=test node ace migration:fresh
 NODE_ENV=test node ace db:seed
 node ace test functional
 ```
@@ -289,6 +291,180 @@ pnpm run build
 # - apps/web/.next/
 # - apps/api/build/
 ```
+
+## Mise en production
+
+Exécuter les migrations **avant** de démarrer le nouveau code : l'API lit des colonnes qu'elles créent.
+Pour un déploiement existant, suivre [Upgrading](#upgrading).
+
+### API
+
+Toutes les variables sont décrites dans `apps/api/.env.example`. Aucune de celles-ci n'est obligatoire,
+mais leur valeur par défaut ne convient pas à tous les déploiements :
+
+| Variable | Quand la définir |
+|----------|------------------|
+| `USER_COOKIE_SECRET` | Recommandé. Sans elle, `APP_KEY` est utilisée : le serveur web détient alors la clé qui protège les sessions de l'API. Même valeur pour l'API et le serveur web. |
+| `ENCRYPTION_MASTER_KEY` | Recommandé. Sans elle, `APP_KEY` est utilisée : changer `APP_KEY` rend les données chiffrées illisibles. Sur un déploiement existant, la définir d'abord à la valeur actuelle de `APP_KEY`, puis faire une rotation avec `node ace encryption:rotate`, qui couvre aussi les clés API du plugin chatbot. Relancer la commande jusqu'à ce qu'elle n'affiche plus aucune ligne mise à jour ni erreur, et seulement ensuite retirer l'ancienne clé. Une clé définie de moins de 32 caractères empêche le démarrage. |
+| `TRUST_PROXY` | L'API est derrière un répartiteur de charge sur une autre machine. Sinon tous les clients partagent son adresse et ses limites de débit. |
+| `LIMITER_STORE=database` | Plusieurs instances de l'API tournent. Par défaut, les compteurs restent dans la mémoire de chaque processus. |
+| `DB_SSL`, `DB_SSL_CA` | La base est jointe par le réseau. Le certificat du serveur est toujours vérifié. |
+| `DB_ENFORCE_RLS`, `DB_APP_USER`, `DB_APP_PASSWORD` | Pour que PostgreSQL applique l'isolation entre tenants. Voir ci-dessous. |
+
+Au démarrage en production, l'API écrit un avertissement pour chaque secret remplacé par `APP_KEY` et pour une
+`APP_KEY` de moins de 32 caractères.
+
+#### Rôle de base de données
+
+PostgreSQL n'applique pas la RLS aux superusers ni aux rôles `BYPASSRLS`, comme `postgres` sur Docker et Supabase.
+Quand l'API se connecte avec un tel rôle, elle l'indique dans un avertissement au démarrage.
+
+Pour appliquer la RLS, créer un rôle restreint avec `infra/postgres/create-runtime-role.sql`, puis définir
+`DB_ENFORCE_RLS=true`, `DB_APP_USER` et `DB_APP_PASSWORD`. L'API refuse alors de démarrer si ce rôle contourne la RLS.
+Ne pas encore l'activer en production : les lectures connues pour échouer sous un rôle restreint sont corrigées,
+mais la suite de tests complète de l'API n'a pas encore été exécutée avec ce réglage. Il reste à :
+
+1. ajouter un contexte système aux fixtures de test qui écrivent sans contexte RLS ;
+2. exécuter la suite fonctionnelle avec `DB_ENFORCE_RLS=true` et corriger ce qu'elle révèle ;
+3. vérifier de la même façon les plugins et modules ajoutés à ce dépôt.
+
+Les migrations gardent le rôle propriétaire :
+
+```bash
+node ace migration:run --connection=postgres_admin
+```
+
+#### Tâches planifiées des plugins
+
+L'API n'exécute pas elle-même les tâches de fond des plugins. Lancer cette commande depuis un planificateur externe
+(cron, tâche planifiée de l'hébergeur), avec les mêmes variables d'environnement que l'API :
+
+```bash
+node ace plugins:run-jobs                                      # toutes les tâches
+node ace plugins:run-jobs support support:auto-close-resolved  # une seule tâche d'un plugin
+```
+
+Tâches des plugins fournis. Planifier seulement celles des plugins installés :
+
+| Plugin | Commande | Fréquence | Rôle, et maximum par tenant et par exécution |
+|--------|----------|-----------|----------------------------------------------|
+| support | `node ace plugins:run-jobs support support:auto-close-resolved` | toutes les heures | Ferme les tickets résolus et sans activité (200) |
+| webhooks | `node ace plugins:run-jobs webhooks webhooks:dispatch-deliveries` | chaque minute | Envoie les webhooks et leurs nouvelles tentatives (50) |
+| workers | `node ace plugins:run-jobs workers workers:dispatch-tasks` | chaque minute | Exécute les tâches en attente (100) |
+| calendar | `node ace plugins:run-jobs calendar calendar:send-reminders` | chaque minute | Envoie les rappels d'événements (200) |
+| collab | `node ace plugins:run-jobs collab collab:notify-mentions` | chaque minute | Notifie les mentions faites dans les commentaires du wiki (100) |
+
+**Sans planification, rien n'est envoyé** : ni webhook, ni tâche, ni rappel automatique, ni notification de ces mentions. Les
+tickets résolus ne sont jamais fermés.
+
+Exemple de crontab, depuis l'API compilée :
+
+```
+0 * * * * cd /srv/app/apps/api/build && node ace plugins:run-jobs support support:auto-close-resolved
+* * * * * cd /srv/app/apps/api/build && node ace plugins:run-jobs webhooks webhooks:dispatch-deliveries
+* * * * * cd /srv/app/apps/api/build && node ace plugins:run-jobs workers workers:dispatch-tasks
+* * * * * cd /srv/app/apps/api/build && node ace plugins:run-jobs calendar calendar:send-reminders
+* * * * * cd /srv/app/apps/api/build && node ace plugins:run-jobs collab collab:notify-mentions
+```
+
+- Une tâche peut traiter plusieurs fois le même élément. Le travail d'un tenant est une seule transaction : si l'exécution est interrompue, il est annulé puis refait, alors que des envois sont peut-être déjà partis. Les systèmes qui reçoivent les webhooks et les requêtes des workers doivent ignorer les doublons, grâce aux en-têtes `x-saas-event-id` et `x-saas-task-id`.
+
+- Chaque tâche s'exécute une fois pour chaque tenant qui a activé le plugin, pour 4 tenants à la fois au maximum.
+- Une tâche déjà en cours, même sur un autre serveur, est ignorée : la commande peut être planifiée sur plusieurs machines.
+- L'échec d'une tâche est journalisé avec le plugin, la tâche et le tenant. Les autres continuent et la commande se termine avec le code 1. C'est aussi le cas si le plugin ou la tâche nommés dans la commande ne peuvent pas s'exécuter (inconnus, plugin en quarantaine).
+- Avec un serveur PostgreSQL antérieur à la version 14, la commande échoue : la limite de temps n'y fonctionnerait pas.
+- Chaque exécution utilise en général jusqu'à 5 connexions à la base, 10 au maximum, en plus de celles de l'API.
+- Une tâche est limitée à 2 minutes par tenant. Au-delà, elle est notée en échec pour ce tenant, sa connexion à la base est fermée et la commande passe au tenant suivant. L'ordre des tenants est aléatoire : une exécution interrompue ne pénalise pas toujours les mêmes. Le code de la tâche ne peut pas être interrompu : il s'arrête seulement quand la commande se termine. Une boucle sans fin bloque la commande : prévoir aussi une limite de temps dans le planificateur.
+- Plugin support : les tickets résolus depuis le plus longtemps sont fermés en premier. Le délai avant fermeture repart à chaque activité sur le ticket. Il se règle par tenant, avec `autoCloseAfterDays` dans la configuration du plugin : 7 jours par défaut, `0` pour désactiver la fermeture.
+
+#### Stockage des fichiers (plugin files)
+
+L'opérateur choisit où le plugin files enregistre les fichiers envoyés. Les tenants ne peuvent pas le changer. Sans ces
+variables, ou si elles sont invalides, l'API démarre et l'écrit dans ses journaux, mais les envois, les téléchargements
+et les suppressions de fichiers répondent `503` `FilesConfigInvalid`.
+
+| Variable | Rôle |
+|----------|------|
+| `FILES_STORAGE_DRIVER` | `local`, `aws_s3`, `cloudflare_r2`, `backblaze_b2`, `gcs` ou `azure_blob` |
+| `FILES_STORAGE_LOCAL_ROOT` | `local` : chemin absolu d'un dossier réservé aux fichiers, créé s'il n'existe pas |
+| `FILES_STORAGE_BUCKET`, `FILES_STORAGE_REGION`, `FILES_STORAGE_ACCESS_KEY_ID`, `FILES_STORAGE_SECRET_ACCESS_KEY` | Drivers S3 (`aws_s3`, `cloudflare_r2`, `backblaze_b2`, `gcs`). La région est facultative pour `cloudflare_r2` |
+| `FILES_STORAGE_ENDPOINT` | Obligatoire pour `cloudflare_r2` et `backblaze_b2` |
+| `FILES_STORAGE_FORCE_PATH_STYLE` | `true` par défaut pour `cloudflare_r2` et `backblaze_b2` |
+| `FILES_STORAGE_PREFIX` | Préfixe des clés dans le stockage, facultatif |
+| `FILES_STORAGE_AZURE_CONTAINER_URL`, `FILES_STORAGE_AZURE_SAS_TOKEN` | `azure_blob` |
+| `FILES_MAX_FILE_SIZE_MB` | Taille maximale qu'un tenant peut autoriser, en Mo (20 par défaut) |
+
+- Ces variables sont lues au démarrage : relancer l'API après une modification.
+- Changer de driver ou de dossier ne déplace pas les fichiers déjà enregistrés : les copier avant.
+- Avec plusieurs instances de l'API, le dossier de `local` doit être partagé entre elles.
+- L'API écrit d'abord chaque fichier envoyé dans le dossier temporaire du système (`TMPDIR`). Le plugin l'y supprime à la fin de l'envoi, mais une requête refusée avant d'atteindre le plugin (sans session, sans tenant, plugin ou fonctionnalité `uploads` désactivés) y laisse son fichier : nettoyer ce dossier régulièrement.
+- L'API refuse les requêtes multipart de plus de 20 Mo : augmenter seulement `FILES_MAX_FILE_SIZE_MB` ne suffit pas pour accepter des fichiers plus gros.
+
+### Frontend
+
+| Variable | Lue | Rôle |
+|----------|-----|------|
+| `NEXT_PUBLIC_API_URL` | au build | URL publique de l'API, compilée dans le code du navigateur |
+| `API_URL` | au build et au démarrage | URL de l'API pour le serveur web. Son origine doit figurer dans `apps/web/lib/server/api-base-url.ts`, ou `TRUST_UNLISTED_API_ORIGINS=true` |
+| `USER_COOKIE_SECRET` | au démarrage | Même valeur que pour l'API |
+
+Définir `API_URL` et `NEXT_PUBLIC_API_URL` dans l'environnement de la commande de build, pas dans un fichier `.env` :
+`pnpm run build` utilise `http://localhost:3333` quand elles en sont absentes, et l'affiche dans un avertissement.
+
+Le serveur web et l'API doivent être servis par le même nom d'hôte public : le navigateur envoie le cookie de
+session de l'API aux deux.
+
+### Upgrading
+
+Mise à jour d'un déploiement existant, dans l'ordre :
+
+1. **Sauvegarder la base.** Des migrations modifient des données que leur `down()` ne rétablit pas, notamment les
+   abonnements en double et les jetons d'invitation.
+2. **Chercher les abonnements en double.** Une migration ne garde que le plus récent des abonnements actifs de
+   chaque tenant. Elle n'annule rien chez le fournisseur de paiement. Lister d'abord les doublons, avec un rôle qui
+   voit toutes les lignes :
+
+   ```sql
+   SELECT id, tenant_id, provider_name, provider_subscription_id, created_at
+   FROM subscriptions
+   WHERE status = 'active' AND tenant_id IN (
+     SELECT tenant_id FROM subscriptions WHERE status = 'active'
+     GROUP BY tenant_id HAVING COUNT(*) > 1
+   )
+   ORDER BY tenant_id, created_at DESC;
+   ```
+
+   Pour chaque tenant, la première ligne est conservée. Annuler chez le fournisseur les abonnements des autres
+   lignes qui ont un `provider_subscription_id`, sinon ils restent facturés.
+3. **Définir les nouveaux réglages.** Voir les tableaux ci-dessus : `USER_COOKIE_SECRET` (API et serveur web),
+   `ENCRYPTION_MASTER_KEY` (d'abord la valeur actuelle de `APP_KEY`), `TRUST_PROXY`, `LIMITER_STORE`, `DB_SSL`,
+   `DB_SSL_CA`, et `API_URL` avec `NEXT_PUBLIC_API_URL` pour le build web. Laisser `DB_ENFORCE_RLS` désactivé.
+4. **Configurer le fournisseur de paiement.** Activer les événements manquants sur le webhook. La liste complète
+   est dans `docs/API.md`.
+
+   | Fournisseur | À vérifier |
+   |-------------|------------|
+   | Stripe | Version d'API `2025-03-31.basil` ou plus récente ; `checkout.session.async_payment_succeeded`, `charge.refunded` |
+   | Paddle | `adjustment.created`, `adjustment.updated` |
+   | LemonSqueezy | `subscription_created`, `subscription_expired`, `order_refunded` |
+   | Polar | `checkout.updated`, `order.paid`, `order.refunded`, `subscription.revoked` ; jeton d'accès avec `discounts:write` |
+
+5. **Arrêter l'ancienne API, exécuter les migrations, démarrer le nouveau code.** Ne pas laisser l'ancien code
+   tourner après les migrations : les liens d'invitation échoueraient, et ceux qu'il crée resteraient invalides.
+
+   ```bash
+   cd apps/api && node ace migration:run
+   ```
+
+   Une migration retire aussi les en-têtes et les cookies de requête que l'ancien code enregistrait dans la
+   configuration des plugins. Elle ne s'exécute qu'une fois : une ancienne instance encore active en
+   enregistrerait de nouveaux, qui resteraient dans la base.
+
+   Sur Supabase, les migrations retirent à l'API Data (`anon`, `authenticated`) l'accès au schéma `public`.
+6. **Prévenir les utilisateurs.** Tout le monde est déconnecté une fois. Les liens d'invitation déjà envoyés
+   restent valables.
+7. **Surveiller les journaux.** `A replaced subscription is still billed` demande une annulation manuelle chez le
+   fournisseur. Un avertissement signale aussi les abonnements dont le renouvellement a plus de trois jours de retard.
 
 ## Documentation
 

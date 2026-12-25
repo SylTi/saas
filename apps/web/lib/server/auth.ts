@@ -7,134 +7,25 @@
  * ## Security Policy
  *
  * ### API URL Configuration
- * - PRODUCTION: Requires explicit `API_URL` env var (server-only, not NEXT_PUBLIC_)
- * - DEVELOPMENT: Falls back to localhost:3333 if no API_URL is set
- * - The URL is strictly validated against TRUSTED_API_ORIGINS
- * - In production, untrusted origins cause a hard failure unless
- *   TRUST_UNLISTED_API_ORIGINS=true is explicitly set (operator override)
+ * - See `api-base-url.ts` for how the API origin is resolved and trusted
  *
  * ### Cookie Forwarding
  * - Only auth and session data cookies are forwarded to the API
  * - This prevents accidental leakage of unrelated cookies (analytics, etc.)
- * - The API URL must match TRUSTED_API_ORIGINS, or TRUST_UNLISTED_API_ORIGINS=true must be set
  *
  * ### Timeout Policy
  * - Auth verification has a 5-second timeout to prevent request hangs
- * - On timeout, returns null (unauthenticated) to fail safely
+ * - On timeout the session is reported as `unavailable`, never as signed out
  */
 
 import { cookies } from 'next/headers'
+import { getApiBaseUrl } from './api-base-url'
 import { buildAuthCookieHeader } from './auth-cookies'
-
-/**
- * Trusted API origins for cookie forwarding.
- * SECURITY: Cookies will only be sent to these exact origins unless
- * TRUST_UNLISTED_API_ORIGINS=true is explicitly set.
- *
- * In production:
- * - If API_URL is not in this list AND TRUST_UNLISTED_API_ORIGINS is not set, throws an error.
- * - If TRUST_UNLISTED_API_ORIGINS=true, logs a warning but allows the request (operator trust).
- */
-const TRUSTED_API_ORIGINS = new Set([
-  'http://localhost:3333',
-  'http://127.0.0.1:3333',
-  // Add production origins here, e.g.:
-  // 'https://api.yourdomain.com',
-  // 'https://backend.yourdomain.com',
-])
 
 /**
  * Timeout for auth verification requests in milliseconds.
  */
 const AUTH_FETCH_TIMEOUT_MS = 5000
-
-// ============================================================================
-// URL Validation
-// ============================================================================
-
-/**
- * Check if a URL is a trusted API origin.
- */
-function isTrustedOrigin(url: string): boolean {
-  try {
-    const parsed = new URL(url)
-    const origin = `${parsed.protocol}//${parsed.host}`
-    return TRUSTED_API_ORIGINS.has(origin)
-  } catch {
-    return false
-  }
-}
-
-/**
- * Get the API base URL for server-side requests.
- *
- * SECURITY:
- * - Production REQUIRES explicit API_URL env var (hard failure if missing)
- * - Development allows localhost fallback
- * - URL must be in TRUSTED_API_ORIGINS, or TRUST_UNLISTED_API_ORIGINS=true
- *   must be set to allow untrusted origins (production only)
- *
- * @throws Error if API_URL is missing in production or origin is untrusted
- *         without explicit TRUST_UNLISTED_API_ORIGINS=true override
- */
-function getApiBaseUrl(): string {
-  const isProduction = process.env.NODE_ENV === 'production'
-
-  // In production, API_URL is REQUIRED (no fallback to localhost)
-  if (isProduction) {
-    const apiUrl = process.env.API_URL
-
-    if (!apiUrl) {
-      console.error('[auth] FATAL: API_URL env var is required in production')
-      throw new Error('API_URL environment variable is required in production')
-    }
-
-    // Validate URL format
-    try {
-      new URL(apiUrl)
-    } catch {
-      console.error('[auth] FATAL: API_URL is not a valid URL:', apiUrl)
-      throw new Error('API_URL is not a valid URL')
-    }
-
-    // Strict origin enforcement in production
-    // SECURITY: Prevents accidental cookie leakage to untrusted origins
-    if (!isTrustedOrigin(apiUrl)) {
-      const trustUnlisted = process.env.TRUST_UNLISTED_API_ORIGINS === 'true'
-
-      if (!trustUnlisted) {
-        console.error(
-          `[auth] FATAL: API_URL "${apiUrl}" is not in TRUSTED_API_ORIGINS. ` +
-          'Add this origin to TRUSTED_API_ORIGINS or set TRUST_UNLISTED_API_ORIGINS=true to bypass.'
-        )
-        throw new Error(
-          `API_URL origin is not trusted. Add to TRUSTED_API_ORIGINS or set TRUST_UNLISTED_API_ORIGINS=true.`
-        )
-      }
-
-      // Explicit opt-in to untrusted origin - warn but allow
-      console.warn(
-        `[auth] API_URL "${apiUrl}" is not in TRUSTED_API_ORIGINS. ` +
-        'Proceeding because TRUST_UNLISTED_API_ORIGINS=true. Ensure this origin is trusted.'
-      )
-    }
-
-    return apiUrl
-  }
-
-  // Development: prefer API_URL, fall back to localhost
-  const url = process.env.API_URL ?? process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:3333'
-
-  // Validate URL format
-  try {
-    new URL(url)
-  } catch {
-    console.error('[auth] Invalid API URL:', url)
-    throw new Error('Invalid API URL configuration')
-  }
-
-  return url
-}
 
 // Initialize at module load - will throw if misconfigured
 const API_BASE_URL = getApiBaseUrl()
@@ -167,6 +58,14 @@ export interface ServerUser {
   effectiveSubscriptionTier?: SubscriptionTierInfo
   // Future: entitlements, abilities from API
 }
+
+/**
+ * Result of a session check against the API.
+ */
+export type ServerSession =
+  | { status: 'authenticated'; user: ServerUser }
+  | { status: 'unauthenticated' }
+  | { status: 'unavailable' }
 
 /**
  * Valid roles for runtime validation.
@@ -242,11 +141,12 @@ function validateServerUser(data: unknown): ServerUser | null {
  * SECURITY:
  * - Only auth cookies are forwarded (not all cookies)
  * - Request has a timeout to prevent hangs
- * - Returns null on any error (fail-closed)
+ * - Fails closed: a user is only returned for a valid answer from the API
  *
- * @returns The user data with their current role, or null if not authenticated
+ * Only a 401 (or no session cookie) is `unauthenticated`. Any other failure is
+ * `unavailable`: do not send the user to the login page for it.
  */
-export async function verifyUserFromApi(): Promise<ServerUser | null> {
+export async function verifySession(): Promise<ServerSession> {
   const cookieStore = await cookies()
   const allCookies = cookieStore.getAll()
 
@@ -254,7 +154,7 @@ export async function verifyUserFromApi(): Promise<ServerUser | null> {
   const cookieHeader = buildAuthCookieHeader(allCookies)
 
   if (!cookieHeader) {
-    return null
+    return { status: 'unauthenticated' }
   }
 
   // Create abort controller for timeout
@@ -275,27 +175,43 @@ export async function verifyUserFromApi(): Promise<ServerUser | null> {
 
     clearTimeout(timeoutId)
 
+    if (response.status === 401) {
+      return { status: 'unauthenticated' }
+    }
+
     if (!response.ok) {
-      return null
+      console.error('[verifySession] API returned', response.status)
+      return { status: 'unavailable' }
     }
 
     const data = await response.json()
 
     // SECURITY: Validate API response shape before using in authz decisions
     // Don't trust API JSON with a direct cast - validate at runtime
-    return validateServerUser(data.data)
+    const user = validateServerUser(data.data)
+    return user ? { status: 'authenticated', user } : { status: 'unavailable' }
   } catch (error) {
     clearTimeout(timeoutId)
 
     // Distinguish timeout from other errors for logging
     if (error instanceof Error && error.name === 'AbortError') {
-      console.error('[verifyUserFromApi] Request timed out after', AUTH_FETCH_TIMEOUT_MS, 'ms')
+      console.error('[verifySession] Request timed out after', AUTH_FETCH_TIMEOUT_MS, 'ms')
     } else {
-      console.error('[verifyUserFromApi] Failed to verify user:', error)
+      console.error('[verifySession] Failed to verify user:', error)
     }
 
-    return null
+    return { status: 'unavailable' }
   }
+}
+
+/**
+ * Same check for callers that only need the user.
+ *
+ * @returns The user, or null if not authenticated or the API could not answer
+ */
+export async function verifyUserFromApi(): Promise<ServerUser | null> {
+  const session = await verifySession()
+  return session.status === 'authenticated' ? session.user : null
 }
 
 // ============================================================================

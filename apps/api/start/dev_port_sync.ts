@@ -6,6 +6,7 @@
  */
 
 import app from '@adonisjs/core/services/app'
+import logger from '@adonisjs/core/services/logger'
 import { writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -39,11 +40,11 @@ if (!app.inProduction) {
         ].join('\n')
         writeFileSync(envPath, envContent)
 
-        console.log(`[DevPortSync] Wrote API config to ${envPath}: ${apiUrl}`)
+        logger.info(`[DevPortSync] Wrote API config to ${envPath}: ${apiUrl}`)
       }
     } catch (error) {
       // Non-fatal - just log and continue
-      console.warn('[DevPortSync] Could not sync config:', error)
+      logger.warn({ err: error }, '[DevPortSync] Could not sync config')
     }
   })
 }

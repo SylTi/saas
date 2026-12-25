@@ -12,7 +12,7 @@ import { Label } from '@saas/ui/label'
 import { Alert, AlertDescription } from '@saas/ui/alert'
 import { useI18n } from '@/contexts/i18n-context'
 import { authApi } from '@/lib/auth'
-import { ApiError } from '@/lib/api'
+import { getErrorMessage } from '@/lib/api-error'
 import { resetPasswordSchema, type ResetPasswordFormData } from '@/lib/validations'
 
 function ResetPasswordForm(): React.ReactElement {
@@ -47,11 +47,7 @@ function ResetPasswordForm(): React.ReactElement {
       })
       setSuccess(true)
     } catch (err) {
-      if (err instanceof ApiError) {
-        setError(err.message)
-      } else {
-        setError(t('common.unexpectedError'))
-      }
+      setError(getErrorMessage(err, t('common.unexpectedError')))
     }
   }
 

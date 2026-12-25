@@ -1,4 +1,5 @@
 import { test } from '@japa/runner'
+import sinon from 'sinon'
 import db from '@adonisjs/lucid/services/db'
 import User from '#models/user'
 import Tenant from '#models/tenant'
@@ -120,7 +121,7 @@ test.group('AuthTokenService', (group) => {
     assert.equal(result.tokenValue.length, 64)
 
     const row = await db
-      .connection('postgres')
+      .connection('postgres_admin')
       .from('auth_tokens')
       .where('id', result.token.id)
       .first()
@@ -404,6 +405,7 @@ test.group('AuthTokenService', (group) => {
       pluginId: 'example-app',
       kind: 'integration',
       tokenValue: created.tokenValue,
+      expectedTenantId: tenant.id,
       requiredScopes: ['mcp:read'],
     })
 
@@ -417,6 +419,7 @@ test.group('AuthTokenService', (group) => {
       pluginId: 'example-app',
       kind: 'integration',
       tokenValue: created.tokenValue,
+      expectedTenantId: tenant.id,
       requiredScopes: ['mcp:admin'],
     })
     assert.isFalse(invalidScope.valid)
@@ -433,13 +436,19 @@ test.group('AuthTokenService', (group) => {
       kind: 'integration',
       name: 'Expired',
       scopes: ['mcp:read'],
-      expiresAt: new Date(Date.now() - 3600_000).toISOString(),
+      expiresAt: new Date(Date.now() + 3600_000).toISOString(),
     })
+    await db
+      .connection('postgres_admin')
+      .from('auth_tokens')
+      .where('id', created.token.id)
+      .update({ expires_at: new Date(Date.now() - 3600_000).toISOString() })
 
     const result = await service.validateToken({
       pluginId: 'example-app',
       kind: 'integration',
       tokenValue: created.tokenValue,
+      expectedTenantId: tenant.id,
     })
 
     assert.isFalse(result.valid)
@@ -473,6 +482,154 @@ test.group('AuthTokenService', (group) => {
     if (!result.valid) {
       assert.equal(result.error, 'Token not found')
     }
+  })
+
+  test('validateToken rejects a token once its owner is no longer a member', async ({ assert }) => {
+    const { tenant } = await createTenantUser()
+    const member = await createTenantMember(tenant.id)
+    const created = await service.createToken({
+      tenantId: tenant.id,
+      userId: member.id,
+      actorUserId: member.id,
+      pluginId: 'example-app',
+      kind: 'integration',
+      name: 'Former member',
+      scopes: ['mcp:read'],
+    })
+    const input = {
+      pluginId: 'example-app',
+      kind: 'integration',
+      tokenValue: created.tokenValue,
+      expectedTenantId: tenant.id,
+    }
+    const whileMember = await service.validateToken(input)
+    assert.isTrue(whileMember.valid)
+
+    await db
+      .connection('postgres_admin')
+      .from('tenant_memberships')
+      .where('tenant_id', tenant.id)
+      .where('user_id', member.id)
+      .delete()
+
+    assert.deepEqual(await service.validateToken(input), {
+      valid: false,
+      error: 'Token not found',
+    })
+  })
+
+  test('validateToken records the use before it returns', async ({ assert }) => {
+    const { user, tenant } = await createTenantUser()
+    const created = await service.createToken({
+      tenantId: tenant.id,
+      userId: user.id,
+      actorUserId: user.id,
+      pluginId: 'example-app',
+      kind: 'integration',
+      name: 'Used',
+      scopes: ['mcp:read'],
+    })
+
+    await service.validateToken({
+      pluginId: 'example-app',
+      tokenValue: created.tokenValue,
+      expectedTenantId: tenant.id,
+    })
+
+    const row = await db
+      .connection('postgres_admin')
+      .from('auth_tokens')
+      .where('id', created.token.id)
+      .first()
+    assert.isNotNull(row.last_used_at)
+  })
+
+  test('validateToken finds a valid token when RLS applies to the database role', async ({
+    assert,
+    cleanup,
+  }) => {
+    const { user, tenant } = await createTenantUser()
+    const created = await service.createToken({
+      tenantId: tenant.id,
+      userId: user.id,
+      actorUserId: user.id,
+      pluginId: 'example-app',
+      kind: 'integration',
+      name: 'RLS',
+      scopes: ['mcp:read'],
+    })
+
+    // The test connection is a superuser and bypasses RLS: switch to the application role
+    const withoutSystemIdentity = systemOps.withoutSystemIdentity.bind(systemOps)
+    const stub = sinon
+      .stub(systemOps, 'withoutSystemIdentity')
+      .callsFake((tenantId, callback, userId) =>
+        withoutSystemIdentity(
+          tenantId,
+          async (trx) => {
+            await trx.rawQuery('SET LOCAL ROLE app_user')
+            return callback(trx)
+          },
+          userId
+        )
+      )
+    cleanup(() => stub.restore())
+
+    const result = await service.validateToken({
+      pluginId: 'example-app',
+      tokenValue: created.tokenValue,
+      expectedTenantId: tenant.id,
+    })
+
+    assert.isTrue(result.valid)
+  })
+
+  test('createToken rejects an expiration date in the past', async ({ assert }) => {
+    const { user, tenant } = await createTenantUser()
+
+    await assert.rejects(
+      () =>
+        service.createToken({
+          tenantId: tenant.id,
+          userId: user.id,
+          actorUserId: user.id,
+          pluginId: 'example-app',
+          kind: 'integration',
+          name: 'Dead on arrival',
+          scopes: ['mcp:read'],
+          expiresAt: new Date(Date.now() - 1000).toISOString(),
+        }),
+      'Expiration date must be in the future'
+    )
+  })
+
+  test('members creating tokens in parallel cannot exceed the tenant quota', async ({ assert }) => {
+    const { user, tenant } = await createTenantUser()
+    const member = await createTenantMember(tenant.id)
+    await systemOps.withSystemContext(async (trx) => {
+      const managedTenant = await Tenant.findOrFail(tenant.id, { client: trx })
+      managedTenant.quotaOverrides = { maxAuthTokensPerTenant: 1 }
+      await managedTenant.save()
+    })
+
+    const results = await Promise.allSettled(
+      [user, member].map((owner) =>
+        service.createToken({
+          tenantId: tenant.id,
+          userId: owner.id,
+          actorUserId: owner.id,
+          pluginId: 'example-app',
+          kind: 'integration',
+          name: 'Parallel',
+          scopes: ['mcp:read'],
+        })
+      )
+    )
+
+    assert.lengthOf(
+      results.filter((result) => result.status === 'fulfilled'),
+      1
+    )
   })
 
   test('createToken rejects non-member token owner', async ({ assert }) => {

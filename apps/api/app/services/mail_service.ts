@@ -1,6 +1,8 @@
 import { Resend } from 'resend'
 import logger from '@adonisjs/core/services/logger'
 import env from '#start/env'
+import { buildInvitationUrl } from '#utils/invitation_url'
+import { isPlaceholderEmail } from '#utils/email'
 
 /**
  * Escape HTML special characters to prevent HTML injection in emails.
@@ -15,6 +17,9 @@ function escapeHtml(text: string): string {
   }
   return text.replace(/[&<>"']/g, (char) => map[char])
 }
+
+/** The mail provider's client has no time limit of its own, and some requests wait for the mail. */
+const SEND_TIMEOUT_MS = 10_000
 
 interface EmailOptions {
   to: string | string[]
@@ -50,13 +55,18 @@ export default class MailService {
   }
 
   /**
-   * Send an email using Resend
+   * Send an email using Resend. Placeholder addresses are left out: no mailbox is behind them.
    */
   async send(options: EmailOptions): Promise<SendResult> {
+    const to = [options.to].flat().filter((address) => !isPlaceholderEmail(address))
+    if (to.length === 0) {
+      return { success: false, error: 'The account has no email address' }
+    }
+
     // If no Resend client, log to console (for development/test)
     if (!this.resend) {
       console.log('=== EMAIL (dev mode - no RESEND_API_KEY) ===')
-      console.log(`To: ${Array.isArray(options.to) ? options.to.join(', ') : options.to}`)
+      console.log(`To: ${to.join(', ')}`)
       console.log(`Subject: ${options.subject}`)
       console.log(`From: ${this.fromName} <${this.fromEmail}>`)
       console.log(
@@ -67,14 +77,17 @@ export default class MailService {
     }
 
     try {
-      const { data, error } = await this.resend.emails.send({
-        from: `${this.fromName} <${this.fromEmail}>`,
-        to: options.to,
-        subject: options.subject,
-        html: options.html,
-        text: options.text,
-        replyTo: options.replyTo,
-      })
+      const { data, error } = await this.resend.emails.send(
+        {
+          from: `${this.fromName} <${this.fromEmail}>`,
+          to,
+          subject: options.subject,
+          html: options.html,
+          text: options.text,
+          replyTo: options.replyTo,
+        },
+        { signal: AbortSignal.timeout(SEND_TIMEOUT_MS) }
+      )
 
       if (error) {
         logger.error({ err: error }, 'Resend API error')
@@ -98,6 +111,7 @@ export default class MailService {
     userName?: string
   ): Promise<SendResult> {
     const verifyUrl = `${this.frontendUrl}/verify-email?token=${token}`
+    const resetUrl = `${this.frontendUrl}/forgot-password`
     const name = escapeHtml(userName || 'there')
 
     const html = `
@@ -114,14 +128,14 @@ export default class MailService {
   </div>
   <div style="background: #f9f9f9; padding: 30px; border-radius: 0 0 10px 10px; border: 1px solid #eee; border-top: none;">
     <p>Hi ${name},</p>
-    <p>Thank you for signing up! Please verify your email address by clicking the button below:</p>
+    <p>Thank you for signing up! Please verify your email address by clicking the button below. If you are not signed in, you will be asked to sign in to your account first.</p>
     <div style="text-align: center; margin: 30px 0;">
       <a href="${verifyUrl}" style="background: #667eea; color: white; padding: 14px 28px; text-decoration: none; border-radius: 6px; font-weight: 600; display: inline-block;">Verify Email Address</a>
     </div>
     <p style="color: #666; font-size: 14px;">Or copy and paste this link into your browser:</p>
     <p style="color: #667eea; word-break: break-all; font-size: 14px;">${verifyUrl}</p>
     <hr style="border: none; border-top: 1px solid #eee; margin: 30px 0;">
-    <p style="color: #999; font-size: 12px;">This link will expire in 24 hours. If you didn't create an account, you can safely ignore this email.</p>
+    <p style="color: #999; font-size: 12px;">This link will expire in 24 hours. If you didn't create an account, you can safely ignore this email. To use this address yourself, <a href="${resetUrl}">reset the password</a>.</p>
   </div>
 </body>
 </html>`
@@ -134,9 +148,12 @@ Thank you for signing up for ${this.fromName}!
 Please verify your email address by visiting:
 ${verifyUrl}
 
+If you are not signed in, you will be asked to sign in to your account first.
+
 This link will expire in 24 hours.
 
 If you didn't create an account, you can safely ignore this email.
+To use this address yourself, reset the password: ${resetUrl}
 `
 
     return this.send({
@@ -216,7 +233,7 @@ If you didn't request a password reset, you can safely ignore this email - your 
     role: string,
     expiresAt: Date
   ): Promise<SendResult> {
-    const inviteUrl = `${this.frontendUrl}/tenant/invite?token=${token}`
+    const inviteUrl = buildInvitationUrl(this.frontendUrl, token)
     const expiryDate = expiresAt.toLocaleDateString('en-US', {
       weekday: 'long',
       year: 'numeric',
@@ -308,7 +325,7 @@ If you don't want to join this workspace, you can safely ignore this email.
   <div style="background: #f9f9f9; padding: 30px; border-radius: 0 0 10px 10px; border: 1px solid #eee; border-top: none;">
     <p>Hi ${safeName},</p>
     <p>Your <strong>${safeTier}</strong> subscription for <strong>${safeWorkspaceLabel}</strong> has expired.</p>
-    <p>Your workspace has moved to the default plan. Select <strong>${safeWorkspaceLabel}</strong> in the workspace switcher before choosing a plan.</p>
+    <p>Your workspace no longer has a paid plan. Select <strong>${safeWorkspaceLabel}</strong> in the workspace switcher before choosing a plan.</p>
     <div style="text-align: center; margin: 30px 0;">
       <a href="${renewUrl}" style="background: #fcb69f; color: #333; padding: 14px 28px; text-decoration: none; border-radius: 6px; font-weight: 600; display: inline-block;">Open billing</a>
     </div>
@@ -323,7 +340,7 @@ Hi ${userName || 'there'},
 
 Your ${expiredTier} subscription for "${workspaceLabel}" has expired.
 
-Your workspace has moved to the default plan. Select ${workspaceLabel} in the workspace switcher before choosing a plan.
+Your workspace no longer has a paid plan. Select ${workspaceLabel} in the workspace switcher before choosing a plan.
 
 Open billing:
 ${renewUrl}

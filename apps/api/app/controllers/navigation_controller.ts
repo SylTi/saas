@@ -12,10 +12,14 @@
  */
 
 import type { HttpContext } from '@adonisjs/core/http'
+import logger from '@adonisjs/core/services/logger'
 import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
 import { designRegistry, buildNavModel, type NavContext, type NavModel } from '@saas/plugins-core'
 import TenantMembership from '#models/tenant_membership'
-import Subscription from '#models/subscription'
+import { systemOps } from '#services/system_operation_service'
+import { resolveTenantSubscription } from '#services/tenant_subscription_resolver'
+import { runOnTenantTransaction } from '#utils/rls_transaction'
+import { isSafeMode } from '#utils/safe_mode'
 
 /**
  * Navigation model response.
@@ -46,7 +50,7 @@ export default class NavigationController {
     }
 
     // Check safe mode
-    const safeMode = this.isSafeMode()
+    const safeMode = isSafeMode()
     if (safeMode) {
       // In safe mode, return minimal nav without design
       return response.ok({
@@ -75,13 +79,15 @@ export default class NavigationController {
     try {
       // Build navigation with FULL pipeline including hooks
       // This is the critical difference from web-side building
-      const nav = await buildNavModel({
-        design,
-        context,
-        skipHooks: false, // Run hooks registered in API runtime
-        skipPermissionFilter: false,
-        skipValidation: false, // Boot-fatal collision check
-      })
+      const nav = await this.withHookConnection(user, () =>
+        buildNavModel({
+          design,
+          context,
+          skipHooks: false, // Run hooks registered in API runtime
+          skipPermissionFilter: false,
+          skipValidation: false, // Boot-fatal collision check
+        })
+      )
 
       return response.ok({
         data: {
@@ -92,8 +98,7 @@ export default class NavigationController {
       })
     } catch (error) {
       // Log full error details server-side for debugging
-      const errorMessage = error instanceof Error ? error.message : String(error)
-      console.error('[NavigationController] Navigation build failed:', errorMessage)
+      logger.error({ err: error }, '[NavigationController] Navigation build failed')
 
       // Return sanitized error to client (no internal details)
       return response.internalServerError({
@@ -104,10 +109,21 @@ export default class NavigationController {
   }
 
   /**
-   * Check if running in safe mode.
+   * Bind the connection of the request to the current tenant while the hooks run: their
+   * tenant check and their listeners would otherwise wait for a second one.
    */
-  private isSafeMode(): boolean {
-    return process.env.SAFE_MODE === '1' || process.env.SAFE_MODE === 'true'
+  private async withHookConnection<T>(
+    { id, currentTenantId }: NonNullable<HttpContext['auth']['user']>,
+    build: () => Promise<T>
+  ): Promise<T> {
+    if (!currentTenantId) {
+      return build()
+    }
+    return systemOps.withTenantContext(
+      currentTenantId,
+      (trx) => runOnTenantTransaction(trx, currentTenantId, build),
+      id
+    )
   }
 
   /**
@@ -116,7 +132,8 @@ export default class NavigationController {
    *
    * SECURITY: Uses authDb transaction for RLS-aware queries when available.
    * This ensures queries respect row-level security policies set by
-   * auth_context_middleware (app.user_id, app.tenant_id session vars).
+   * auth_context_middleware (app.user_id session var). The subscription is read
+   * in the context of the user's current tenant.
    */
   private async buildNavContext(
     user: NonNullable<HttpContext['auth']['user']>,
@@ -139,18 +156,11 @@ export default class NavigationController {
     const hasMultipleTenants = Number(tenantCount?.$extras?.total ?? 0) > 1
 
     // Query tier level from current tenant's subscription
-    // Use authDb transaction for RLS context when available
+    // Subscriptions are only visible in the context of their tenant, which authDb does not set
     let tierLevel = 0
     if (user.currentTenantId) {
-      const subscriptionQuery = authDb
-        ? Subscription.query({ client: authDb })
-        : Subscription.query()
-      const subscription = await subscriptionQuery
-        .where('tenant_id', user.currentTenantId)
-        .whereIn('status', ['active', 'trialing'])
-        .preload('tier')
-        .first()
-      tierLevel = subscription?.tier?.level ?? 0
+      const { tier } = await resolveTenantSubscription(user.currentTenantId, user.id)
+      tierLevel = tier.level
     }
 
     return {

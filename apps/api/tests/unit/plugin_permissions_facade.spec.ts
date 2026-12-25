@@ -23,6 +23,7 @@ test.group('Plugin permissions facade', (group) => {
       tenant: { id: 1, membership: { role: 'member' } },
       tenantDb: {},
       auth: { user: { id: 2 } },
+      plugin: { id: 'notes', grantedCapabilities: ['core:service:permissions:manage'] },
     }
 
     const { permissions } = factory.forRequest(ctx as never)

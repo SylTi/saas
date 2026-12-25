@@ -13,9 +13,13 @@
 
 import type { HttpContext } from '@adonisjs/core/http'
 import type { NextFn } from '@adonisjs/core/types/http'
-import { pluginRegistry } from '@saas/plugins-core'
 import PluginState from '#models/plugin_state'
-import { createPluginFeaturePolicyService } from '#services/plugins/plugin_feature_policy_service'
+import {
+  checkRequiredFeatures,
+  isMissingPluginStatesTable,
+  refuseDisabledPlugin,
+  resolveActivePlugin,
+} from '#services/plugins/plugin_request_gate'
 
 /**
  * Plugin Enforcement Middleware.
@@ -35,38 +39,10 @@ export default class PluginEnforcementMiddleware {
     next: NextFn,
     options: { guards?: string[]; requiredFeatures?: string[] } = {}
   ): Promise<void> {
-    // Extract pluginId from options
-    const pluginId = options.guards?.[0]
-
-    if (!pluginId) {
-      return ctx.response.internalServerError({
-        error: 'PluginEnforcementError',
-        message: 'Plugin ID not specified in middleware options',
-      })
-    }
-
-    // 1. Check if plugin exists in registry
-    const plugin = pluginRegistry.get(pluginId)
+    // 1-2. Check that the plugin exists in the registry and is active (not quarantined)
+    const plugin = resolveActivePlugin(ctx, options.guards?.[0])
     if (!plugin) {
-      return ctx.response.notFound({
-        error: 'PluginNotFound',
-        message: `Plugin "${pluginId}" is not registered`,
-      })
-    }
-
-    // 2. Check if plugin is active (not quarantined)
-    if (plugin.status === 'quarantined') {
-      return ctx.response.serviceUnavailable({
-        error: 'PluginQuarantined',
-        message: `Plugin "${pluginId}" is currently unavailable`,
-      })
-    }
-
-    if (plugin.status !== 'active') {
-      return ctx.response.serviceUnavailable({
-        error: 'PluginNotActive',
-        message: `Plugin "${pluginId}" is not active (status: ${plugin.status})`,
-      })
+      return
     }
 
     // 3. Check if plugin is enabled for tenant
@@ -90,53 +66,24 @@ export default class PluginEnforcementMiddleware {
     try {
       const pluginState = await PluginState.query({ client: tenantDb })
         .where('tenant_id', tenantId)
-        .where('plugin_id', pluginId)
+        .where('plugin_id', plugin.id)
         .first()
 
       if (!pluginState || !pluginState.enabled) {
-        return ctx.response.forbidden({
-          error: 'PluginDisabled',
-          message: `Plugin "${pluginId}" is not enabled for this tenant`,
-        })
+        return refuseDisabledPlugin(ctx, plugin.id)
       }
 
       // 4. Attach plugin context to request
-      ctx.plugin = {
-        id: pluginId,
-        manifest: plugin.manifest,
-        state: pluginState,
-        grantedCapabilities: plugin.grantedCapabilities,
-      }
+      ctx.plugin = { ...plugin, state: pluginState }
 
-      const requiredFeatures = options.requiredFeatures ?? []
-      if (requiredFeatures.length > 0) {
-        const featurePolicy = createPluginFeaturePolicyService({
-          pluginId,
-          manifest: plugin.manifest,
-        })
-
-        for (const featureId of requiredFeatures) {
-          const isEnabled = await featurePolicy.has(featureId, ctx)
-          if (!isEnabled) {
-            return ctx.response.forbidden({
-              error: 'E_FEATURE_DISABLED',
-              message: `Feature ${featureId} is disabled for this tenant`,
-            })
-          }
-        }
+      if (!(await checkRequiredFeatures(ctx, plugin, options.requiredFeatures ?? []))) {
+        return
       }
 
       await next()
     } catch (error) {
-      // Handle case where plugin_states table doesn't exist yet
-      if (
-        error instanceof Error &&
-        error.message.includes('relation "plugin_states" does not exist')
-      ) {
-        return ctx.response.forbidden({
-          error: 'PluginDisabled',
-          message: `Plugin "${pluginId}" is not enabled for this tenant`,
-        })
+      if (isMissingPluginStatesTable(error)) {
+        return refuseDisabledPlugin(ctx, plugin.id)
       }
 
       throw error
@@ -152,7 +99,10 @@ declare module '@adonisjs/core/http' {
     plugin?: {
       id: string
       manifest: import('@saas/plugins-core').PluginManifest
-      state: InstanceType<typeof PluginState>
+      /** Absent on tenantless public routes: no tenant was checked */
+      state?: InstanceType<typeof PluginState>
+      /** Public routes: the tenant this plugin was verified to be enabled for */
+      tenantId?: number
       grantedCapabilities: string[]
     }
   }

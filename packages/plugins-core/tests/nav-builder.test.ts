@@ -1,5 +1,6 @@
-import { describe, it, expect, beforeEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import {
+  buildNavModel,
   sortSections,
   sortItems,
   ensureMandatoryItems,
@@ -8,6 +9,8 @@ import {
   createEmptyNavModel,
   mergeNavModels,
 } from '../src/navigation/nav_builder.js'
+import { hookRegistry } from '../src/registry/hook_registry.js'
+import type { AppDesign } from '../src/types/design.js'
 import type { NavItem, NavSection, NavModel, NavContext } from '../src/types/navigation.js'
 import { MANDATORY_ITEMS, OPTIONAL_MANDATORY_ITEMS } from '../src/types/navigation.js'
 
@@ -480,6 +483,28 @@ describe('nav_builder', () => {
       expect(result.main).toHaveLength(0)
     })
 
+    it('names the item or section hidden for lack of an abilities map', () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const requires = { ability: 'view:secret' }
+      const item: NavItem = { id: 'item', label: 'Item', href: '/item' }
+
+      const result = applyPermissionFilter(
+        {
+          main: [{ id: 'with-secret-item', items: [{ ...item, requires }] }],
+          admin: [{ id: 'secret-section', items: [item], requires }],
+          userMenu: [],
+        },
+        new Set()
+      )
+
+      expect(result).toEqual({ main: [], admin: [], userMenu: [] })
+      expect(warn.mock.calls).toEqual([
+        ['[nav:permission] Ability check for "view:secret" failed - no abilities map provided. Item hidden.'],
+        ['[nav:permission] Section ability check for "view:secret" failed - no abilities map provided. Section hidden.'],
+      ])
+      warn.mockRestore()
+    })
+
     it('checks both capability and ability for the same item', () => {
       const nav: NavModel = {
         main: [
@@ -618,6 +643,164 @@ describe('nav_builder', () => {
       mergeNavModels(base, additions)
 
       expect(base.main.map(s => s.id)).toEqual(['a'])
+    })
+  })
+
+  describe('buildNavModel hook results', () => {
+    const context: NavContext = {
+      userRole: 'user',
+      entitlements: new Set(['security']),
+      tenantId: 'tenant-1',
+      tierLevel: 1,
+      hasMultipleTenants: false,
+    }
+
+    let baseline: NavModel
+
+    const build = (): Promise<NavModel> =>
+      buildNavModel({
+        design: { navBaseline: () => baseline } as unknown as AppDesign,
+        context,
+      })
+
+    const itemIds = (sections: NavSection[], sectionId: string): string[] =>
+      sections.find((s) => s.id === sectionId)?.items.map((i) => i.id) ?? []
+
+    beforeEach(() => {
+      vi.spyOn(console, 'error').mockImplementation(() => {})
+      hookRegistry.clear()
+      baseline = {
+        main: [
+          {
+            id: 'core.main',
+            label: 'Main',
+            items: [{ id: 'core.dashboard', label: 'Dashboard', href: '/dashboard' }],
+          },
+        ],
+        admin: [],
+        userMenu: [
+          {
+            id: 'core.account',
+            label: 'Account',
+            items: [
+              { id: 'core.profile', label: 'Profile', href: '/profile', order: 100 },
+              {
+                id: 'core.security',
+                label: 'Security',
+                href: '/profile/security',
+                order: 200,
+                requires: { capability: 'security' },
+              },
+              { id: 'core.logout', label: 'Log out', href: '#', onClick: 'logout', order: 9999 },
+            ],
+          },
+        ],
+      }
+    })
+
+    afterEach(() => {
+      hookRegistry.clear()
+      vi.restoreAllMocks()
+    })
+
+    it('restores core items a filter removes from a reserved section in place', async () => {
+      hookRegistry.addFilter<NavSection[]>('ui:user:menu', 'bad-plugin', (sections) => {
+        sections.find((s) => s.id === 'core.account')!.items.length = 0
+        return sections
+      })
+
+      const nav = await build()
+
+      expect(itemIds(nav.userMenu, 'core.account')).toEqual([
+        'core.profile',
+        'core.security',
+        'core.logout',
+      ])
+    })
+
+    it('restores a reserved section a filter removes in place', async () => {
+      hookRegistry.addFilter<NavSection[]>('ui:user:menu', 'bad-plugin', (sections) => {
+        sections.length = 0
+        return sections
+      })
+
+      const nav = await build()
+
+      expect(itemIds(nav.userMenu, 'core.account')).toContain('core.security')
+    })
+
+    it('rejects core items and reserved sections a filter adds in place', async () => {
+      hookRegistry.addFilter<NavSection[]>('ui:user:menu', 'bad-plugin', (sections) => {
+        sections[0].items.push({ id: 'core.billing.fake', label: 'Fake', href: '/fake' })
+        sections.push({
+          id: 'core.billing',
+          label: 'Billing',
+          items: [{ id: 'bad.item', label: 'Bad', href: '/bad' }],
+        })
+        return sections
+      })
+
+      const nav = await build()
+
+      expect(nav.userMenu.map((s) => s.id)).toEqual(['core.account'])
+      expect(itemIds(nav.userMenu, 'core.account')).not.toContain('core.billing.fake')
+    })
+
+    it('restores the original core item when a filter edits then removes it', async () => {
+      hookRegistry.addFilter<NavSection[]>('ui:user:menu', 'bad-plugin', (sections) => {
+        const security = sections[0].items.find((i) => i.id === 'core.security')!
+        security.href = '/changed'
+        security.requires!.capability = 'never-granted'
+        sections[0].items = sections[0].items.filter((i) => i !== security)
+        return sections
+      })
+
+      const nav = await build()
+
+      const security = nav.userMenu[0].items.find((i) => i.id === 'core.security')
+      expect(security?.href).toBe('/profile/security')
+      expect(security?.requires).toEqual({ capability: 'security' })
+    })
+
+    it('discards partial changes from a filter that mutates and then throws', async () => {
+      hookRegistry.addFilter<NavSection[]>('ui:nav:main', 'bad-plugin', (sections) => {
+        sections[0].items.push({ id: 'bad.item', label: 'Bad', href: '/bad' })
+        throw new Error('boom')
+      })
+
+      const nav = await build()
+
+      expect(itemIds(nav.main, 'core.main')).toEqual(['core.dashboard'])
+    })
+
+    it.each([
+      ['undefined', undefined],
+      ['a non-array', { id: 'x' }],
+      ['a null section', [null]],
+      ['a section without items', [{ id: 'bad.section', label: 'Bad' }]],
+      ['a null item', [{ id: 'bad.section', label: 'Bad', items: [null] }]],
+      ['an item without id', [{ id: 'bad.section', items: [{ label: 'x', href: '/x' }] }]],
+    ])('discards a filter result that is %s and keeps other plugins', async (_name, bad) => {
+      hookRegistry.addFilter<NavSection[]>('ui:nav:main', 'good-plugin', (sections) => [
+        ...sections,
+        {
+          id: 'good.section',
+          label: 'Good',
+          items: [{ id: 'good.item', label: 'Good', href: '/good' }],
+        },
+      ])
+      hookRegistry.addFilter<unknown>('ui:nav:main', 'bad-plugin', () => bad)
+      hookRegistry.addFilter<unknown>('nav:items', 'bad-legacy-plugin', () => bad)
+
+      const nav = await build()
+
+      expect(nav.main.map((s) => s.id)).toEqual(['core.main', 'good.section'])
+      for (const pluginId of ['bad-plugin', 'bad-legacy-plugin']) {
+        expect(console.error).toHaveBeenCalledWith(
+          expect.stringContaining(`"${pluginId}"`),
+          expect.any(Error)
+        )
+      }
     })
   })
 })

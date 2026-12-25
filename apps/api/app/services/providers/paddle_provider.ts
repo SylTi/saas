@@ -1,12 +1,12 @@
 import crypto from 'node:crypto'
-import { Paddle, Environment, EventName } from '@paddle/paddle-node-sdk'
+import { Paddle, Environment, EventName, Webhooks } from '@paddle/paddle-node-sdk'
+import type { ScheduledChangeAction } from '@paddle/paddle-node-sdk'
 import app from '@adonisjs/core/services/app'
 import env from '#start/env'
-import db from '@adonisjs/lucid/services/db'
-import { DateTime } from 'luxon'
 import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
 import type {
   PaymentProvider,
+  CheckoutDiscount,
   CheckoutSessionParams,
   CheckoutSessionResult,
   PurchaseCheckoutParams,
@@ -18,12 +18,22 @@ import type {
 import { PaymentProviderConfigError, WebhookVerificationError } from '#exceptions/billing_errors'
 import PaymentCustomer from '#models/payment_customer'
 import Price from '#models/price'
-import Subscription from '#models/subscription'
-import ProcessedWebhookEvent from '#models/processed_webhook_event'
-import { auditEventEmitter } from '#services/audit_event_emitter'
-import { AUDIT_EVENT_TYPES } from '#constants/audit_events'
-import { setRlsContext, setSystemRlsContext } from '#utils/rls_context'
-import { hookRegistry } from '@saas/plugins-core'
+import type { WebhookEventClaim } from '#models/processed_webhook_event'
+import { readDiscountRedemption } from '#services/providers/checkout_discount'
+import {
+  applySubscriptionState,
+  endProviderSubscription,
+  findProviderSubscription,
+  mapProviderStatus,
+  parseProviderDate,
+  processWebhookEvent,
+  provisionSubscription,
+  reportPaymentFailure,
+} from '#services/providers/subscription_webhook_sync'
+import {
+  announceSubscriptionCreated,
+  announceSubscriptionUpdated,
+} from '#services/providers/subscription_announcements'
 import { extractPaddlePurchase } from '#services/plugin_purchases/provider_purchase_extractors'
 import { pluginPurchaseFulfillmentService } from '#services/plugin_purchases/plugin_purchase_fulfillment_service'
 import { extractPaddleRefund } from '#services/plugin_purchases/provider_refund_extractors'
@@ -33,6 +43,42 @@ const WEBHOOK_TIMESTAMP_TOLERANCE_SECONDS = (() => {
   const parsed = Number.parseInt(process.env.PAYMENT_WEBHOOK_TOLERANCE_SECONDS ?? '', 10)
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 300
 })()
+
+function reportedPrice(price: Record<string, unknown> | undefined): Record<string, unknown> {
+  const unitPrice = price?.unitPrice as Record<string, unknown> | undefined
+  const billingCycle = price?.billingCycle as Record<string, unknown> | undefined
+  return {
+    amount: unitPrice?.amount ?? null,
+    currency: unitPrice?.currencyCode ?? null,
+    interval: billingCycle?.interval ?? null,
+  }
+}
+
+/** What happens to the subscription at the end of the current period instead of a renewal */
+function scheduledAction(data: Record<string, unknown>): ScheduledChangeAction | undefined {
+  const scheduledChange = data.scheduledChange as { action?: ScheduledChangeAction } | null
+  return scheduledChange?.action
+}
+
+/**
+ * Discount of a single transaction, on the first payment only. A flat amount needs the currency
+ * of the transaction.
+ */
+function transactionDiscount(
+  { code, type, value, currency }: CheckoutDiscount,
+  providerPriceId: string
+): Record<string, unknown> {
+  return {
+    discount: {
+      type: type === 'percent' ? 'percentage' : 'flat',
+      amount: String(value),
+      description: code,
+      recur: false,
+      restrictTo: [providerPriceId],
+    },
+    ...(type === 'fixed' && { currencyCode: currency.toUpperCase() }),
+  }
+}
 
 export default class PaddleProvider implements PaymentProvider {
   readonly name = 'paddle'
@@ -55,16 +101,10 @@ export default class PaddleProvider implements PaymentProvider {
    * Tenant is the billing unit - no user-level subscriptions
    */
   async createCheckoutSession(params: CheckoutSessionParams): Promise<CheckoutSessionResult> {
-    const { tenant, priceId, successUrl, metadata } = params
+    const { tenant, priceId, successUrl, metadata, discount } = params
 
     // Get the price from our database
-    const price = await Price.query()
-      .where('id', priceId)
-      .where('provider', this.name)
-      .preload('product', (query) => {
-        query.preload('tier')
-      })
-      .firstOrFail()
+    const price = await Price.findForProviderOrFail(priceId, this.name)
 
     // Check if we have an existing Paddle customer
     let customerId: string | undefined
@@ -90,6 +130,7 @@ export default class PaddleProvider implements PaymentProvider {
         tenant_id: String(tenant.tenantId),
         tier_id: String(price.product.tierId),
       },
+      ...(discount && transactionDiscount(discount, price.providerPriceId)),
     }
 
     if (customerId) {
@@ -100,15 +141,12 @@ export default class PaddleProvider implements PaymentProvider {
       transactionRequest as unknown as Parameters<typeof this.paddle.transactions.create>[0]
     )
 
-    const checkoutUrl =
-      (transaction as unknown as { checkout?: { url?: string } }).checkout?.url ??
-      (transaction as unknown as { checkoutUrl?: string }).checkoutUrl ??
-      successUrl
-
-    return {
-      sessionId: transaction.id ?? 'unknown',
-      url: checkoutUrl,
+    const checkoutUrl = transaction.checkout?.url
+    if (!checkoutUrl) {
+      throw new Error('Failed to create Paddle checkout')
     }
+
+    return { sessionId: transaction.id, url: checkoutUrl }
   }
 
   /**
@@ -148,12 +186,7 @@ export default class PaddleProvider implements PaymentProvider {
   async createCustomerPortalSession(params: CustomerPortalParams): Promise<CustomerPortalResult> {
     const { tenant, returnUrl } = params
 
-    // Find existing payment customer
-    const paymentCustomer = await PaymentCustomer.findByTenant(tenant.tenantId, this.name)
-
-    if (!paymentCustomer) {
-      throw new Error('No payment customer found for this tenant')
-    }
+    const paymentCustomer = await PaymentCustomer.requireByTenant(tenant.tenantId, this.name)
 
     if (app.inTest) {
       return { url: returnUrl }
@@ -224,52 +257,35 @@ export default class PaddleProvider implements PaymentProvider {
    * Handle webhook events
    */
   async handleWebhook(event: WebhookEvent): Promise<WebhookResult> {
-    const webhookSecret = env.get('PADDLE_WEBHOOK_SECRET')
-    if (!webhookSecret) {
-      throw new WebhookVerificationError('paddle', 'PADDLE_WEBHOOK_SECRET is not configured')
-    }
-
-    // Verify signature and unmarshal event
-    let paddleEvent: Record<string, unknown>
-    try {
-      const unmarshalled = await this.paddle.webhooks.unmarshal(
-        event.rawPayload,
-        webhookSecret,
-        event.signature
-      )
-      paddleEvent = unmarshalled as unknown as Record<string, unknown>
-    } catch {
+    if (!this.verifyWebhookSignature(event.rawPayload, event.signature)) {
       throw new WebhookVerificationError('paddle', 'Invalid webhook signature')
     }
 
-    const eventId = paddleEvent.eventId as string
-    const eventType = paddleEvent.eventType as string
+    // paddle.webhooks.unmarshal() would verify the signature again, with a fixed 5 second
+    // tolerance that rejects slightly delayed deliveries
+    const paddleEvent = Webhooks.fromJson(JSON.parse(event.rawPayload))
+    const eventType: string = paddleEvent.eventType
+    const data = paddleEvent.data as unknown as Record<string, unknown>
 
-    // Check idempotency
-    const alreadyProcessed = await ProcessedWebhookEvent.hasBeenProcessed(eventId, this.name)
-    if (alreadyProcessed) {
-      return {
-        processed: false,
-        eventType,
-        message: 'Event already processed',
-      }
+    const claim: WebhookEventClaim = {
+      provider: this.name,
+      eventId: paddleEvent.eventId,
+      eventType,
+      ...this.eventOrder(eventType, data, paddleEvent.occurredAt),
     }
 
-    // Process the event within a transaction
-    await db.transaction(async (trx) => {
-      const data = paddleEvent.data as Record<string, unknown>
-
+    return processWebhookEvent(claim, async (trx) => {
       switch (eventType) {
         case EventName.TransactionCompleted:
           await this.handleCheckoutCompleted(data, trx)
           break
 
         case EventName.SubscriptionUpdated:
-          await this.handleSubscriptionUpdated(data, trx)
+          await this.handleSubscriptionUpdated(data, claim, trx)
           break
 
         case EventName.SubscriptionCanceled:
-          await this.handleSubscriptionDeleted(data, trx)
+          await this.handleSubscriptionDeleted(data, claim, trx)
           break
 
         case EventName.TransactionPaymentFailed:
@@ -285,22 +301,26 @@ export default class PaddleProvider implements PaymentProvider {
           // Unhandled event type - still mark as processed
           break
       }
-
-      // Mark event as processed (within transaction)
-      await ProcessedWebhookEvent.create(
-        {
-          eventId,
-          provider: this.name,
-          eventType,
-          processedAt: DateTime.now(),
-        },
-        { client: trx }
-      )
     })
+  }
 
-    return {
-      processed: true,
-      eventType,
+  /**
+   * Which subscription an event is about, and when the state it reports was true. A transaction
+   * does not carry the state of its subscription, so it takes no part in the ordering.
+   */
+  private eventOrder(
+    eventType: string,
+    data: Record<string, unknown>,
+    occurredAt: string
+  ): Pick<WebhookEventClaim, 'subjectId' | 'occurredAt'> {
+    switch (eventType) {
+      case EventName.SubscriptionUpdated:
+      case EventName.SubscriptionCanceled:
+        return { subjectId: data.id as string, occurredAt: parseProviderDate(occurredAt) }
+      case EventName.TransactionCompleted:
+        return { subjectId: data.subscriptionId as string | null }
+      default:
+        return {}
     }
   }
 
@@ -320,12 +340,38 @@ export default class PaddleProvider implements PaymentProvider {
   }
 
   /**
-   * Cancel a subscription
+   * Cancel a subscription at the end of the paid period. Paddle refuses that while a pause is
+   * scheduled, so the pause is removed first. A paused subscription has no paid period left:
+   * Paddle only cancels it immediately, which also drops a scheduled resume.
    */
   async cancelSubscription(providerSubscriptionId: string): Promise<void> {
-    await this.paddle.subscriptions.cancel(providerSubscriptionId, {
-      effectiveFrom: 'next_billing_period',
-    })
+    const cancel = (): Promise<unknown> =>
+      this.paddle.subscriptions.cancel(providerSubscriptionId, {
+        effectiveFrom: 'next_billing_period',
+      })
+    try {
+      await cancel()
+    } catch (error) {
+      const { status, scheduledChange } =
+        await this.paddle.subscriptions.get(providerSubscriptionId)
+      if (status === 'paused') {
+        await this.paddle.subscriptions.cancel(providerSubscriptionId, {
+          effectiveFrom: 'immediately',
+        })
+        return
+      }
+      if (scheduledChange?.action !== 'pause') throw error
+      await this.paddle.subscriptions.update(providerSubscriptionId, { scheduledChange: null })
+      await cancel()
+    }
+  }
+
+  /**
+   * Whether the subscription ended, or will not renew
+   */
+  async isSubscriptionCancelled(providerSubscriptionId: string): Promise<boolean> {
+    const subscription = await this.paddle.subscriptions.get(providerSubscriptionId)
+    return subscription.status === 'canceled' || subscription.scheduledChange?.action === 'cancel'
   }
 
   /**
@@ -342,6 +388,12 @@ export default class PaddleProvider implements PaymentProvider {
       return
     }
 
+    // One-off transactions carry no subscription and are not ours to provision
+    const subscriptionId = data.subscriptionId as string | null
+    if (!subscriptionId) {
+      return
+    }
+
     // Extract tenant info from custom data
     const customData = data.customData as Record<string, string> | null
     if (!customData || !customData.tenant_id) {
@@ -351,12 +403,6 @@ export default class PaddleProvider implements PaymentProvider {
     const tenantId = Number.parseInt(customData.tenant_id, 10)
     if (!tenantId || Number.isNaN(tenantId)) {
       throw new Error(`Invalid tenant_id in custom data: ${customData.tenant_id}`)
-    }
-
-    // Get the subscription ID from the transaction
-    const subscriptionId = data.subscriptionId as string | null
-    if (!subscriptionId) {
-      throw new Error('Missing subscriptionId in Paddle transaction')
     }
 
     // Get the price from the transaction items
@@ -375,74 +421,39 @@ export default class PaddleProvider implements PaymentProvider {
       throw new Error(`Price not found for Paddle price ID: ${paddlePriceId}`)
     }
 
-    // Set RLS context for this tenant operation
-    // Webhooks run outside HttpContext, so we must set context explicitly
-    await setRlsContext(trx, tenantId)
-
-    // Create or update payment customer for the tenant
     const customerId = data.customerId as string
-    await PaymentCustomer.upsertByTenant(tenantId, this.name, customerId)
-
-    // Cancel existing active subscriptions via instance methods (RLS-aware)
-    const activeSubscriptions = await Subscription.query({ client: trx })
-      .where('tenantId', tenantId)
-      .where('status', 'active')
-
-    for (const sub of activeSubscriptions) {
-      sub.status = 'cancelled'
-      sub.useTransaction(trx)
-      await sub.save()
+    const billingPeriod = data.billingPeriod as Record<string, unknown> | null
+    // Renewals complete a transaction too: only the first one creates the subscription
+    const newSubscription = await provisionSubscription(
+      {
+        provider: this.name,
+        tenantId,
+        tierId: price.product.tierId,
+        customerId,
+        providerSubscriptionId: subscriptionId,
+        status: 'active',
+        expiresAt: parseProviderDate(billingPeriod?.endsAt),
+        // A transaction does not tell; subscription.updated reports a scheduled cancellation
+        cancelAtPeriodEnd: false,
+        discount: readDiscountRedemption(customData, data.id as string),
+        cancelAtProvider: (id) => this.cancelSubscription(id),
+      },
+      trx
+    )
+    if (!newSubscription) {
+      return
     }
 
-    // Calculate expiration from billing cycle if available
-    // Paddle provides billing cycle info on the price, but for exact period end
-    // we rely on subscription updates. Set null for now.
-    const expiresAt: DateTime | null = null
-
-    // Create new subscription
-    const newSubscription = await Subscription.create(
+    announceSubscriptionCreated(
+      this.name,
+      newSubscription,
       {
-        tenantId,
-        tierId: price.product.tierId,
-        status: 'active',
-        startsAt: DateTime.now(),
-        expiresAt,
-        providerName: this.name,
-        providerSubscriptionId: subscriptionId,
-      },
-      { client: trx }
-    )
-
-    // Emit audit event for subscription creation
-    auditEventEmitter.emit({
-      type: AUDIT_EVENT_TYPES.SUBSCRIPTION_CREATE,
-      tenantId,
-      actor: auditEventEmitter.createServiceActor('paddle'),
-      resource: { type: 'subscription', id: newSubscription.id },
-      meta: { tierId: price.product.tierId, paddleSubscriptionId: subscriptionId },
-    })
-
-    // Emit plugin hooks
-    hookRegistry
-      .doAction('billing:customer_created', {
-        tenantId,
         customerId,
-      })
-      .catch(() => {})
-
-    const unitPrice = priceData?.unitPrice as Record<string, unknown> | undefined
-
-    hookRegistry
-      .doAction('billing:subscription_created', {
-        tenantId,
-        subscriptionId: newSubscription.id,
-        tierId: price.product.tierId,
-        providerSubscriptionId: subscriptionId,
-        amount: unitPrice?.amount ?? null,
-        currency: unitPrice?.currencyCode ?? null,
-        interval: (priceData?.billingCycle as Record<string, unknown>)?.interval ?? null,
-      })
-      .catch(() => {})
+        price: reportedPrice(priceData),
+        meta: { paddleSubscriptionId: subscriptionId },
+      },
+      trx
+    )
   }
 
   /**
@@ -450,89 +461,47 @@ export default class PaddleProvider implements PaymentProvider {
    */
   private async handleSubscriptionUpdated(
     data: Record<string, unknown>,
+    event: WebhookEventClaim,
     trx: TransactionClientContract
   ): Promise<void> {
-    // Set system RLS context for initial lookup (we don't know tenant yet)
-    // RLS policies must allow reads when user_id=0
-    await setSystemRlsContext(trx)
-
-    // Find our local subscription
-    const paddleSubscriptionId = data.id as string
-    const subscription = await Subscription.query({ client: trx })
-      .where('providerName', this.name)
-      .where('providerSubscriptionId', paddleSubscriptionId)
-      .preload('tier')
-      .first()
-
+    const subscription = await findProviderSubscription(this.name, data.id as string, trx)
     if (!subscription) {
       // Subscription not found - might be created outside our system
       return
     }
 
-    // Switch to tenant-scoped RLS context for updates
-    await setRlsContext(trx, subscription.tenantId)
-
-    // Map Paddle status to our status
     const paddleStatus = data.status as string
-    let status: 'active' | 'expired' | 'cancelled' = 'active'
-    if (paddleStatus === 'canceled') {
-      status = 'cancelled'
-    } else if (paddleStatus === 'paused') {
-      status = 'cancelled'
-    } else if (paddleStatus === 'active' || paddleStatus === 'trialing') {
-      status = 'active'
-    }
+    const status = mapProviderStatus(this.name, paddleStatus)
+    const currentBillingPeriod = data.currentBillingPeriod as Record<string, unknown> | null
 
-    // Update expiration from current billing period
-    const currentBillingPeriod = data.currentBillingPeriod as Record<string, string> | undefined
-    let expiresAt: DateTime | null = null
-    if (currentBillingPeriod?.endsAt) {
-      expiresAt = DateTime.fromISO(currentBillingPeriod.endsAt)
-    }
-
-    // Check if plan changed
+    // The plan may have changed
     const items = data.items as Array<Record<string, unknown>> | undefined
-    const firstItem = items?.[0] as Record<string, unknown> | undefined
-    const priceData = firstItem?.price as Record<string, unknown> | undefined
+    const priceData = items?.[0]?.price as Record<string, unknown> | undefined
     const paddlePriceId = priceData?.id as string | undefined
+    const price = paddlePriceId ? await Price.findByProviderPriceId(this.name, paddlePriceId) : null
 
-    if (paddlePriceId) {
-      const price = await Price.findByProviderPriceId(this.name, paddlePriceId)
-      if (price && price.product.tierId !== subscription.tierId) {
-        subscription.tierId = price.product.tierId
-      }
+    const previousStatus = await applySubscriptionState(
+      subscription,
+      {
+        status,
+        expiresAt: parseProviderDate(currentBillingPeriod?.endsAt),
+        cancelAtPeriodEnd: scheduledAction(data) === 'cancel',
+        pauseAtPeriodEnd: paddleStatus === 'paused' || scheduledAction(data) === 'pause',
+        tierId: price?.product.tierId,
+      },
+      event,
+      trx
+    )
+    if (!previousStatus) {
+      return
     }
 
-    subscription.status = status
-    subscription.expiresAt = expiresAt
-    subscription.useTransaction(trx)
-    await subscription.save()
-
-    // Emit audit event for subscription update
-    auditEventEmitter.emit({
-      type: AUDIT_EVENT_TYPES.SUBSCRIPTION_UPDATE,
-      tenantId: subscription.tenantId,
-      actor: auditEventEmitter.createServiceActor('paddle'),
-      resource: { type: 'subscription', id: subscription.id },
-      meta: { status, paddleStatus },
-    })
-
-    const unitPrice = priceData?.unitPrice as Record<string, unknown> | undefined
-    const billingCycle = priceData?.billingCycle as Record<string, unknown> | undefined
-
-    // Emit plugin hook
-    hookRegistry
-      .doAction('billing:subscription_updated', {
-        tenantId: subscription.tenantId,
-        subscriptionId: subscription.id,
-        status,
-        previousStatus: paddleStatus,
-        tierId: subscription.tierId,
-        amount: unitPrice?.amount ?? null,
-        currency: unitPrice?.currencyCode ?? null,
-        interval: billingCycle?.interval ?? null,
-      })
-      .catch(() => {})
+    announceSubscriptionUpdated(
+      this.name,
+      subscription,
+      { previousStatus, price: reportedPrice(priceData), meta: { paddleStatus } },
+      trx
+    )
   }
 
   /**
@@ -540,51 +509,11 @@ export default class PaddleProvider implements PaymentProvider {
    */
   private async handleSubscriptionDeleted(
     data: Record<string, unknown>,
+    event: WebhookEventClaim,
     trx: TransactionClientContract
   ): Promise<void> {
-    // Set system RLS context for initial lookup (we don't know tenant yet)
-    await setSystemRlsContext(trx)
-
-    // Find our local subscription
     const paddleSubscriptionId = data.id as string
-    const subscription = await Subscription.query({ client: trx })
-      .where('providerName', this.name)
-      .where('providerSubscriptionId', paddleSubscriptionId)
-      .preload('tier')
-      .first()
-
-    if (!subscription) {
-      return
-    }
-
-    // Switch to tenant-scoped RLS context for updates
-    await setRlsContext(trx, subscription.tenantId)
-
-    // Mark as cancelled
-    subscription.status = 'cancelled'
-    subscription.useTransaction(trx)
-    await subscription.save()
-
-    // Emit audit event for subscription cancellation
-    auditEventEmitter.emit({
-      type: AUDIT_EVENT_TYPES.SUBSCRIPTION_CANCEL,
-      tenantId: subscription.tenantId,
-      actor: auditEventEmitter.createServiceActor('paddle'),
-      resource: { type: 'subscription', id: subscription.id },
-      meta: { paddleSubscriptionId },
-    })
-
-    // Emit plugin hook
-    hookRegistry
-      .doAction('billing:subscription_cancelled', {
-        tenantId: subscription.tenantId,
-        subscriptionId: subscription.id,
-        tierId: subscription.tierId,
-      })
-      .catch(() => {})
-
-    // Downgrade tenant to free tier (pass transaction with RLS context)
-    await Subscription.downgradeTenantToFree(subscription.tenantId, trx)
+    await endProviderSubscription(paddleSubscriptionId, event, { paddleSubscriptionId }, trx)
   }
 
   /**
@@ -594,39 +523,17 @@ export default class PaddleProvider implements PaymentProvider {
     data: Record<string, unknown>,
     trx: TransactionClientContract
   ): Promise<void> {
-    // Set system RLS context for initial lookup
-    await setSystemRlsContext(trx)
-
-    // Get subscription ID from transaction data
     const paddleSubscriptionId = data.subscriptionId as string | null
     const transactionId = data.id as string
-
-    let tenantId: number | null = null
-
-    if (paddleSubscriptionId) {
-      const subscription = await Subscription.query({ client: trx })
-        .where('providerName', this.name)
-        .where('providerSubscriptionId', paddleSubscriptionId)
-        .first()
-      tenantId = subscription?.tenantId ?? null
-    }
-
-    // Emit audit event for payment failure
-    auditEventEmitter.emit({
-      type: AUDIT_EVENT_TYPES.BILLING_PAYMENT_FAILURE,
-      tenantId,
-      actor: auditEventEmitter.createServiceActor('paddle'),
-      resource: paddleSubscriptionId ? { type: 'transaction', id: transactionId } : undefined,
-      meta: { transactionId, paddleSubscriptionId },
-    })
-
-    // Emit plugin hook
-    hookRegistry
-      .doAction('billing:payment_failed', {
-        tenantId,
+    await reportPaymentFailure(
+      this.name,
+      {
         subscriptionId: paddleSubscriptionId,
         invoiceId: transactionId,
-      })
-      .catch(() => {})
+        resource: { type: 'transaction', id: transactionId },
+        meta: { transactionId, paddleSubscriptionId },
+      },
+      trx
+    )
   }
 }

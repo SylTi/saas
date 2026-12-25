@@ -7,45 +7,60 @@ import { Alert, AlertDescription } from '@saas/ui/alert'
 import { Button } from '@saas/ui/button'
 import { useAuth } from '@/contexts/auth-context'
 import { useI18n } from '@/contexts/i18n-context'
+import { getSafeRedirectPath } from '@/lib/safe-redirect'
 
-/**
- * Get safe callback URL from search params.
- * Only allows relative paths to prevent open redirect.
- * Blocks auth routes to prevent redirect loops.
- */
-function getSafeCallbackUrl(callbackUrl: string | null, isNewUser: boolean): string {
-  const defaultUrl = isNewUser ? '/profile' : '/dashboard'
+interface CallbackErrorProps {
+  title: string
+  message: string
+  actionLabel: string
+  onAction: () => void
+}
 
-  if (!callbackUrl) {
-    return defaultUrl
+function CallbackError({
+  title,
+  message,
+  actionLabel,
+  onAction,
+}: CallbackErrorProps): React.ReactElement {
+  return (
+    <div className="min-h-screen flex items-center justify-center bg-gray-50 py-12 px-4">
+      <div className="max-w-md w-full space-y-8 text-center">
+        <h2 className="text-2xl font-bold text-gray-900">{title}</h2>
+        <Alert variant="destructive">
+          <AlertDescription>{message}</AlertDescription>
+        </Alert>
+        <Button onClick={onAction}>{actionLabel}</Button>
+      </div>
+    </div>
+  )
+}
+
+/** Shown when the API refused to link an account because the sign-in is not recent */
+function RecentSignInRequired(): React.ReactElement {
+  const { t } = useI18n('skeleton')
+  const router = useRouter()
+  const { logout } = useAuth()
+  const [hasFailed, setHasFailed] = useState(false)
+
+  const handleSignInAgain = async (): Promise<void> => {
+    try {
+      setHasFailed(false)
+      // The login page sends a signed-in user away
+      await logout()
+      router.push(`/login?${new URLSearchParams({ returnTo: '/profile/settings' })}`)
+    } catch {
+      setHasFailed(true)
+    }
   }
 
-  // Must be a relative path starting with /
-  if (!callbackUrl.startsWith('/')) {
-    return defaultUrl
-  }
-
-  // Reject protocol-relative URLs (//evil.com)
-  if (callbackUrl.startsWith('//')) {
-    return defaultUrl
-  }
-
-  // Reject backslash (path traversal)
-  if (callbackUrl.includes('\\')) {
-    return defaultUrl
-  }
-
-  // Reject auth routes to prevent redirect loops
-  // These routes would just redirect back here or to login
-  if (
-    callbackUrl === '/login' ||
-    callbackUrl.startsWith('/login/') ||
-    callbackUrl.startsWith('/auth/')
-  ) {
-    return defaultUrl
-  }
-
-  return callbackUrl
+  return (
+    <CallbackError
+      title={t('auth.oauth.recentSignInTitle')}
+      message={t(hasFailed ? 'common.unexpectedError' : 'auth.oauth.recentSignInRequired')}
+      actionLabel={t('auth.oauth.signInAgain')}
+      onAction={() => void handleSignInAgain()}
+    />
+  )
 }
 
 function OAuthCallbackContent(): React.ReactElement {
@@ -53,47 +68,56 @@ function OAuthCallbackContent(): React.ReactElement {
   const router = useRouter()
   const searchParams = useSearchParams()
   const { refreshUser } = useAuth()
-  const [refreshError, setRefreshError] = useState<string | null>(null)
+  const [hasRefreshFailed, setHasRefreshFailed] = useState(false)
 
   const success = searchParams.get('success')
-  const error = searchParams.get('error')
+  // The query string can be written by anyone, so the error itself is never displayed
+  const hasError = searchParams.has('error')
   const isNewUser = searchParams.get('isNewUser') === 'true'
   const callbackUrl = searchParams.get('callbackUrl')
 
   // Determine redirect URL - use callbackUrl if provided, otherwise default
-  const redirectUrl = getSafeCallbackUrl(callbackUrl, isNewUser)
+  const redirectUrl = getSafeRedirectPath(callbackUrl, isNewUser ? '/profile' : '/dashboard')
+  const loginUrl = callbackUrl ? `/login?${new URLSearchParams({ returnTo: redirectUrl })}` : '/login'
 
   useEffect(() => {
     if (success === 'true') {
       // Refresh user data and redirect to callback URL
       refreshUser()
-        .then(() => {
+        .then((user) => {
+          if (!user) {
+            setHasRefreshFailed(true)
+            return
+          }
           router.push(redirectUrl)
         })
         .catch((err) => {
           console.error('[OAuthCallback] Failed to refresh user:', err)
-          setRefreshError(t('auth.oauth.refreshError'))
+          setHasRefreshFailed(true)
         })
     }
-  }, [success, redirectUrl, router, refreshUser, t])
+  }, [success, redirectUrl, router, refreshUser])
+
+  if (searchParams.get('error') === 'recent_sign_in_required') {
+    return <RecentSignInRequired />
+  }
 
   // Show error from URL params, refresh failure, or invalid callback status
-  const invalidCallback = success !== 'true' && !error
+  const invalidCallback = success !== 'true' && !hasError
   const displayError =
-    error ||
-    refreshError ||
-    (invalidCallback ? t('auth.oauth.invalidCallback') : null)
+    hasError || hasRefreshFailed
+      ? t('auth.oauth.refreshError')
+      : invalidCallback
+        ? t('auth.oauth.invalidCallback')
+        : null
   if (displayError) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-gray-50 py-12 px-4">
-        <div className="max-w-md w-full space-y-8 text-center">
-          <h2 className="text-2xl font-bold text-gray-900">{t('auth.oauth.failedTitle')}</h2>
-          <Alert variant="destructive">
-            <AlertDescription>{displayError}</AlertDescription>
-          </Alert>
-          <Button onClick={() => router.push('/login')}>{t('auth.oauth.backToLogin')}</Button>
-        </div>
-      </div>
+      <CallbackError
+        title={t('auth.oauth.failedTitle')}
+        message={displayError}
+        actionLabel={t('auth.oauth.backToLogin')}
+        onAction={() => router.push(loginUrl)}
+      />
     )
   }
 

@@ -18,7 +18,7 @@ export function uniqueId(): string {
 }
 
 export function adminDb(): ReturnType<typeof db.connection> {
-  return db.connection('postgres')
+  return db.connection('postgres_admin')
 }
 
 export async function createUser(role: 'admin' | 'user' = 'user'): Promise<User> {

@@ -1,5 +1,6 @@
 import { test } from '@japa/runner'
 import sinon from 'sinon'
+import { Resend } from 'resend'
 import MailService from '#services/mail_service'
 import env from '#start/env'
 
@@ -45,5 +46,53 @@ test.group('MailService', (group) => {
 
     assert.include(output, 'Body: [redacted]')
     assert.isFalse(output.includes(token))
+  })
+
+  test('nothing is sent to a placeholder address', async ({ assert }) => {
+    const service = new MailService()
+    const send = sandbox.stub().resolves({ data: { id: 'mail-1' }, error: null })
+    service['resend'] = { emails: { send } } as never
+    const mail = { subject: 'Hello', html: '<p>Hello</p>' }
+
+    const result = await service.send({ ...mail, to: 'github_42@oauth.local' })
+    assert.isFalse(result.success)
+    assert.isFalse(send.called)
+
+    await service.send({ ...mail, to: ['github_42@oauth.local', 'user@example.com'] })
+    assert.deepEqual(send.firstCall.args[0].to, ['user@example.com'])
+  })
+
+  test('a provider that does not answer ends in a failed send', async ({ assert }) => {
+    const limit = new AbortController()
+    const timeout = sandbox.stub(AbortSignal, 'timeout').returns(limit.signal)
+    const provider = sandbox.stub(globalThis, 'fetch').callsFake(
+      (_, init) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(init.signal?.reason))
+          limit.abort(new DOMException('Too slow', 'TimeoutError'))
+        })
+    )
+    const service = new MailService()
+    service['resend'] = new Resend('re_test')
+
+    const result = await service.send({ to: 'user@example.com', subject: 'Hi', html: '<p>Hi</p>' })
+
+    assert.isFalse(result.success)
+    assert.isTrue(provider.calledOnce)
+    assert.deepEqual(timeout.args, [[10_000]])
+  })
+
+  test('the verification mail says that signing in is needed', async ({ assert }) => {
+    const service = new MailService()
+    const send = sandbox.stub(service, 'send').resolves({ success: true })
+
+    await service.sendVerificationEmail('user@example.com', 'token-1')
+
+    const { html, text } = send.firstCall.args[0]
+    for (const body of [html, text ?? '']) {
+      assert.include(body, '/verify-email?token=token-1')
+      assert.include(body, 'you will be asked to sign in to your account first')
+      assert.include(body, '/forgot-password')
+    }
   })
 })

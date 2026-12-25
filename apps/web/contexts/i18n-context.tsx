@@ -65,6 +65,8 @@ ensureRegisteredNamespace('skeleton', SKELETON_TRANSLATIONS)
 interface I18nContextValue {
   locale: string
   setLocale: (locale: string) => void
+  /** Changes once plugin translations have been registered */
+  catalogRevision: number
 }
 
 const I18nContext = createContext<I18nContextValue | undefined>(undefined)
@@ -76,6 +78,7 @@ interface I18nProviderProps {
 
 export function I18nProvider({ children, initialLocale }: I18nProviderProps): React.ReactElement {
   const [locale, setLocaleState] = useState<string>(() => normalizeLocale(initialLocale ?? DEFAULT_LOCALE))
+  const [catalogRevision, setCatalogRevision] = useState(0)
 
   useEffect(() => {
     let cancelled = false
@@ -100,6 +103,9 @@ export function I18nProvider({ children, initialLocale }: I18nProviderProps): Re
           }
         })
       )
+      if (!cancelled) {
+        setCatalogRevision((revision) => revision + 1)
+      }
     }
 
     void registerPluginNamespaces()
@@ -141,8 +147,9 @@ export function I18nProvider({ children, initialLocale }: I18nProviderProps): Re
     () => ({
       locale,
       setLocale,
+      catalogRevision,
     }),
-    [locale, setLocale]
+    [locale, setLocale, catalogRevision]
   )
 
   return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>

@@ -1,6 +1,6 @@
 import type { HttpContext } from '@adonisjs/core/http'
 import logger from '@adonisjs/core/services/logger'
-import string from '@adonisjs/core/helpers/string'
+import { errors } from '@adonisjs/auth'
 import {
   registerValidator,
   loginValidator,
@@ -8,67 +8,88 @@ import {
   resetPasswordValidator,
   updateProfileValidator,
   changePasswordValidator,
+  verifyMfaValidator,
 } from '#validators/auth'
 import AuthService from '#services/auth_service'
 import MailService from '#services/mail_service'
-import CookieSigningService from '#services/cookie_signing_service'
-import TenantInvitation from '#models/tenant_invitation'
-import TenantMembership from '#models/tenant_membership'
+import MfaService from '#services/mfa_service'
+import { hasRecentSignIn } from '#services/session_user_provider'
+import SignInService from '#services/sign_in_service'
+import { signInPolicy } from '#services/sign_in_policy'
+import { clearUserInfoCookie } from '#services/cookie_signing_service'
+import { createPersonalTenant } from '#services/personal_tenant'
+import { isPlaceholderEmail } from '#utils/email'
 import Tenant from '#models/tenant'
-import Subscription from '#models/subscription'
 import SubscriptionTier from '#models/subscription_tier'
-import User from '#models/user'
-import { TENANT_ROLES, type TenantRole } from '#constants/roles'
+import type User from '#models/user'
+import type { LoginMethod } from '#models/login_history'
 import { AuditContext } from '#services/audit_context'
+import { countPasswordResetMail } from '#start/limiter'
 import { AUDIT_EVENT_TYPES } from '#constants/audit_events'
+import { serializeTier } from '#services/subscription_tier_serializer'
 import { systemOps } from '#services/system_operation_service'
+import { resolveTenantSubscription } from '#services/tenant_subscription_resolver'
 import { hookRegistry } from '@saas/plugins-core'
 import type { RegisterResponseDTO } from '@saas/shared'
-import { tenantQuotaService } from '#services/tenant_quota_service'
+import {
+  invitationService,
+  InvitationRefusedError,
+  type InvitationRefusal,
+} from '#services/invitation_service'
+
+/**
+ * Responses that must not reveal whether an email is registered take at least
+ * this long, whichever branch produced them.
+ */
+const UNIFORM_RESPONSE_MS = 600
+
+async function waitForUniformResponse(startedAt: number): Promise<void> {
+  const remaining = UNIFORM_RESPONSE_MS - (Date.now() - startedAt)
+  if (remaining > 0) {
+    await new Promise((resolve) => setTimeout(resolve, remaining))
+  }
+}
+
+function isDuplicateEmailError(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    'code' in error &&
+    error.code === '23505' &&
+    'constraint' in error &&
+    String(error.constraint).includes('email')
+  )
+}
+
+/**
+ * How registration reports an invitation that cannot be used. Without a message of its own,
+ * a refusal keeps the one of the error.
+ */
+const REGISTER_REFUSALS: Record<InvitationRefusal, { error: string; message?: string }> = {
+  NOT_FOUND: { error: 'InvalidInvitation', message: 'Invalid invitation token' },
+  NOT_PENDING: { error: 'InvalidInvitation' },
+  EXPIRED: { error: 'InvalidInvitation' },
+  EMAIL_MISMATCH: {
+    error: 'EmailMismatch',
+    message: 'Your email does not match the invitation email',
+  },
+  LIMIT_REACHED: { error: 'LimitReached' },
+}
 
 export default class AuthController {
   private authService = new AuthService()
   private mailService = new MailService()
-  private cookieSigning = new CookieSigningService()
-
-  private serializeTier(tier: SubscriptionTier) {
-    return {
-      id: tier.id,
-      slug: tier.slug,
-      name: tier.name,
-      description: null,
-      level: tier.level,
-      maxTeamMembers: tier.maxTeamMembers,
-      priceMonthly: tier.priceMonthly,
-      yearlyDiscountPercent: tier.yearlyDiscountPercent,
-      features: tier.features,
-      isActive: tier.isActive,
-    }
-  }
+  private mfaService = new MfaService()
+  private signIn = new SignInService()
 
   /**
-   * Get effective tier for a tenant (tenant is the billing unit)
-   *
-   * Uses system RLS context because:
-   * - This is called during login/me where no tenant context is set
-   * - Tier data is not security-sensitive (just determines features)
-   * - The subscription policy requires either system bypass or tenant_id match
+   * Get effective tier of the user's current tenant (tenant is the billing unit)
    */
-  private async getEffectiveTier(tenantId: number | null) {
-    if (tenantId) {
-      // Use system context to bypass RLS for subscription lookup
-      const tenantSubscription = await systemOps.withSystemContext(async (trx) => {
-        return Subscription.getActiveForTenant(tenantId, trx)
-      })
-      if (tenantSubscription?.tier) {
-        return tenantSubscription.tier
-      }
+  private async getEffectiveTier(user: User): Promise<SubscriptionTier> {
+    if (!user.currentTenantId) {
+      return SubscriptionTier.getDefaultTier()
     }
-
-    // Free tier lookup also needs system context for consistency
-    return systemOps.withSystemContext(async (trx) => {
-      return SubscriptionTier.getFreeTier(trx)
-    })
+    const { tier } = await resolveTenantSubscription(user.currentTenantId, user.id)
+    return tier
   }
 
   /**
@@ -77,195 +98,67 @@ export default class AuthController {
    *
    * Creates a personal tenant for every new user.
    * Security: Returns generic response to prevent user enumeration.
-   * Adds random timing delay to prevent timing-based attacks.
+   * Generic responses take a uniform time to prevent timing-based attacks.
    *
-   * Uses system RLS context for invitation lookup and tenant/membership creation
+   * Uses system RLS context for invitation use and tenant/membership creation
    * since this is a public endpoint without authenticated user context.
    */
   async register(ctx: HttpContext): Promise<void> {
     const { request, response } = ctx
     const audit = new AuditContext(ctx)
+    const startedAt = Date.now()
     const data = await request.validateUsing(registerValidator)
-
-    // Add random delay (100-300ms) to prevent timing-based enumeration
-    const delay = 100 + Math.random() * 200
-    await new Promise((resolve) => setTimeout(resolve, delay))
 
     // Check if email already exists - but don't reveal this to the user
     // User table doesn't have RLS, so no system context needed
     const existingUser = await this.authService.findByEmail(data.email)
     if (existingUser) {
-      // Return same generic response as successful registration
-      // to prevent email enumeration attacks
-      response.created({
-        message: 'Registration initiated. Please check your email to verify your account.',
-      })
-      return
+      await this.authService.hashDecoyPassword(data.password)
+      return this.sendGenericRegisterResponse(ctx, startedAt)
     }
 
-    // Check for valid invitation if token is provided
-    // Uses system context because tenant_invitations has RLS
-    let invitationData: {
-      id: number
-      tenantId: number
-      email: string
-      role: TenantRole
-      status: string
-      expiresAt: Date | null
-      tenantName: string
-      tenantSlug: string
-      memberCount: number
-    } | null = null
+    // Create the user, personal tenant and memberships in one transaction: an account
+    // without a tenant is unusable and could not be registered again. An invitation that
+    // cannot be used rolls everything back, so the person can register again without it.
+    // Uses system context because tenants and tenant_memberships have RLS
+    const createAccount = systemOps.withSystemContext(async (trx) => {
+      const locked = data.invitationToken
+        ? await invitationService.lockUsable(data.invitationToken, data.email, trx)
+        : null
 
-    if (data.invitationToken) {
-      invitationData = await systemOps.withSystemContext(async (trx) => {
-        const invitation = await TenantInvitation.query({ client: trx })
-          .where('token', data.invitationToken!)
-          .preload('tenant', (query) => {
-            query.preload('memberships')
-          })
-          .first()
+      const { user, verificationToken } = await this.authService.register(data, trx)
 
-        if (!invitation) {
-          return null
-        }
-
-        return {
-          id: invitation.id,
-          tenantId: invitation.tenantId,
-          email: invitation.email,
-          role: invitation.role as TenantRole,
-          status: invitation.status,
-          expiresAt: invitation.expiresAt?.toJSDate() ?? null,
-          tenantName: invitation.tenant.name,
-          tenantSlug: invitation.tenant.slug,
-          memberCount: invitation.tenant.memberships.length,
-        }
-      })
-
-      if (!invitationData) {
-        response.badRequest({
-          error: 'InvalidInvitation',
-          message: 'Invalid invitation token',
-        })
-        return
-      }
-
-      // Check if invitation is valid
-      const isExpired = invitationData.expiresAt && new Date() > invitationData.expiresAt
-      if (invitationData.status !== 'pending') {
-        response.badRequest({
-          error: 'InvalidInvitation',
-          message: `This invitation has been ${invitationData.status}`,
-        })
-        return
-      }
-      if (isExpired) {
-        response.badRequest({
-          error: 'InvalidInvitation',
-          message: 'This invitation has expired',
-        })
-        return
-      }
-
-      // Verify email matches invitation
-      if (invitationData.email.toLowerCase() !== data.email.toLowerCase()) {
-        response.badRequest({
-          error: 'EmailMismatch',
-          message: 'Your email does not match the invitation email',
-        })
-        return
-      }
-
-      // Check tenant member limit (need to load tier to check)
-      const canAddMember = await systemOps.withSystemContext(async (trx) => {
-        const tenant = await Tenant.query({ client: trx })
-          .where('id', invitationData!.tenantId)
-          .first()
-        if (!tenant) return false
-        const limits = await tenantQuotaService.getEffectiveLimits(tenant, trx)
-        return !tenantQuotaService.willExceed(limits.members, invitationData!.memberCount, 1)
-      })
-
-      if (!canAddMember) {
-        response.badRequest({
-          error: 'LimitReached',
-          message: 'This tenant has reached its member limit',
-        })
-        return
-      }
-    }
-
-    // Register user (User table doesn't have RLS)
-    const { user, verificationToken } = await this.authService.register(data)
-
-    // Create personal tenant and memberships using system context
-    // because tenants and tenant_memberships have RLS
-    const { personalTenant, joinedTenant } = await systemOps.withSystemContext(async (trx) => {
-      // Create personal tenant for every user (tenant is the billing unit)
-      const personalTenantSlug = `personal-${string.slug(user.email.split('@')[0]).toLowerCase()}-${string.random(4).toLowerCase()}`
-      const newPersonalTenant = await Tenant.createWithMainApp(
-        {
-          name: user.fullName || user.email.split('@')[0],
-          slug: personalTenantSlug,
-          type: 'personal',
-          ownerId: user.id,
-          balance: 0,
-          balanceCurrency: 'usd',
-        },
+      const newPersonalTenant = await createPersonalTenant(
+        user,
+        user.fullName || user.email.split('@')[0],
         trx
       )
 
-      // Add user as owner of their personal tenant
-      await TenantMembership.create(
-        {
-          userId: user.id,
-          tenantId: newPersonalTenant.id,
-          role: TENANT_ROLES.OWNER,
-        },
-        { client: trx }
-      )
-
-      // Set personal tenant as current tenant
-      let currentTenantId = newPersonalTenant.id
+      // Join the inviting tenant, which becomes the current one
       let joined: { id: number; name: string; slug: string; role: string } | null = null
-
-      // Auto-join tenant if there's a valid invitation
-      if (invitationData) {
-        // Add user to invited tenant
-        await TenantMembership.create(
-          {
-            userId: user.id,
-            tenantId: invitationData.tenantId,
-            role: invitationData.role,
-          },
-          { client: trx }
-        )
-
-        // Update user's current tenant to the invited one
-        currentTenantId = invitationData.tenantId
-
-        // Mark invitation as accepted
-        await TenantInvitation.query({ client: trx })
-          .where('id', invitationData.id)
-          .update({ status: 'accepted' })
-
-        joined = {
-          id: invitationData.tenantId,
-          name: invitationData.tenantName,
-          slug: invitationData.tenantSlug,
-          role: invitationData.role,
-        }
+      if (locked) {
+        await invitationService.join(locked, user, trx)
+        const { tenant, invitation } = locked
+        joined = { id: tenant.id, name: tenant.name, slug: tenant.slug, role: invitation.role }
       }
 
-      // Update user's current tenant (User table doesn't have RLS but we're in transaction)
-      await User.query({ client: trx }).where('id', user.id).update({
-        current_tenant_id: currentTenantId,
-      })
-      user.currentTenantId = currentTenantId
-
-      return { personalTenant: newPersonalTenant, joinedTenant: joined }
+      return { user, verificationToken, personalTenant: newPersonalTenant, joinedTenant: joined }
     })
+
+    const account = await createAccount.catch((error: unknown) => {
+      if (isDuplicateEmailError(error)) return null
+      if (error instanceof InvitationRefusedError) return error
+      throw error
+    })
+    if (account instanceof InvitationRefusedError) {
+      response.badRequest({ message: account.message, ...REGISTER_REFUSALS[account.reason] })
+      return
+    }
+    if (!account) {
+      // A simultaneous registration for the same email won
+      return this.sendGenericRegisterResponse(ctx, startedAt)
+    }
+    const { user, verificationToken, personalTenant, joinedTenant } = account
 
     // Send verification email (non-blocking, don't fail registration if email fails)
     this.mailService
@@ -273,20 +166,26 @@ export default class AuthController {
       .catch((err) => logger.error({ err }, 'Failed to send verification email'))
 
     // Emit plugin hooks for personal tenant creation and registration
-    hookRegistry
-      .doAction('team:created', { tenantId: personalTenant.id, ownerId: user.id, type: 'personal' })
-      .catch(() => {})
-    hookRegistry
-      .doAction('auth:registered', {
-        userId: user.id,
-        email: user.email,
-        tenantId: personalTenant.id,
-      })
-      .catch(() => {})
+    void hookRegistry.doAction('team:created', {
+      tenantId: personalTenant.id,
+      ownerId: user.id,
+      type: 'personal',
+    })
+    void hookRegistry.doAction('auth:registered', {
+      userId: user.id,
+      email: user.email,
+      tenantId: personalTenant.id,
+    })
 
     // For new registrations with invitation, we can be more specific
     // since the invitation token already proves the user was invited
     if (joinedTenant) {
+      void hookRegistry.doAction('team:member_added', {
+        tenantId: joinedTenant.id,
+        userId: user.id,
+        role: joinedTenant.role,
+      })
+
       // Emit audit event for registration with invitation
       audit.emitWithActor(
         AUDIT_EVENT_TYPES.AUTH_REGISTER,
@@ -317,7 +216,18 @@ export default class AuthController {
       id: user.id,
     })
 
-    // Generic response for regular registration to prevent enumeration
+    return this.sendGenericRegisterResponse(ctx, startedAt)
+  }
+
+  /**
+   * Same response whether or not the email was already registered, to prevent
+   * enumeration
+   */
+  private async sendGenericRegisterResponse(
+    { response }: HttpContext,
+    startedAt: number
+  ): Promise<void> {
+    await waitForUniformResponse(startedAt)
     response.created({
       message: 'Registration initiated. Please check your email to verify your account.',
     })
@@ -328,195 +238,219 @@ export default class AuthController {
    * POST /api/v1/auth/login
    */
   async login(ctx: HttpContext): Promise<void> {
-    const { request, response, auth } = ctx
-    const audit = new AuditContext(ctx)
+    const { request, response } = ctx
     const { email, password, mfaCode } = await request.validateUsing(loginValidator)
-    const ipAddress = request.ip()
-    const userAgent = request.header('user-agent')
 
+    let credentials: Awaited<ReturnType<AuthService['login']>>
     try {
-      const { user, requiresMfa } = await this.authService.login(email, password)
-
-      // Check SSO break-glass: If user's current tenant has SSO-only mode,
-      // check if password login is allowed for this user (enterprise feature)
-      if (user.currentTenantId) {
-        try {
-          // @ts-ignore - Enterprise feature: module may not exist on public repo
-          const ssoModule = await import('#services/sso/index')
-          const isPasswordAllowed = await ssoModule.ssoService.isPasswordLoginAllowed(
-            user,
-            user.currentTenantId
-          )
-          if (!isPasswordAllowed) {
-            // User must use SSO - return SSO redirect info
-            const { default: env } = await import('#start/env')
-            const baseUrl = env.get('APP_URL', 'http://localhost:3333')
-            const ssoStartUrl = `${baseUrl}/api/v1/auth/sso/${user.currentTenantId}/start`
-
-            return response.forbidden({
-              error: 'SsoRequired',
-              message: 'This tenant requires SSO login. Please use SSO to sign in.',
-              ssoUrl: ssoStartUrl,
-              tenantId: user.currentTenantId,
-            })
-          }
-        } catch {
-          // SSO module not available — password login always allowed
-        }
-      }
-
-      // If MFA is enabled, verify the code
-      if (requiresMfa) {
-        if (!mfaCode) {
-          response.ok({
-            data: { requiresMfa: true },
-            message: 'MFA code required',
-          })
-          return
-        }
-
-        // Import MFA service and verify
-        const mfaModule = await import('#services/mfa_service')
-        const MfaService = mfaModule.default
-        const mfaService = new MfaService()
-
-        const isValidMfa = await mfaService.verifyUserMfa(user, mfaCode)
-        if (isValidMfa) {
-          hookRegistry.doAction('auth:mfa_verified', { userId: user.id }).catch(() => {})
-        }
-        if (!isValidMfa) {
-          await this.authService.recordLoginAttempt(
-            user.id,
-            'mfa',
-            false,
-            ipAddress,
-            userAgent,
-            'Invalid MFA code'
-          )
-
-          // Emit audit event for failed MFA
-          audit.emitWithActor(
-            AUDIT_EVENT_TYPES.AUTH_LOGIN_FAILURE,
-            audit.createUserActor(user.id),
-            { type: 'user', id: user.id },
-            { reason: 'invalid_mfa_code' }
-          )
-
-          response.unauthorized({
-            error: 'InvalidMfaCode',
-            message: 'Invalid MFA code',
-          })
-          return
-        }
-      }
-
-      // Login the user
-      await auth.use('web').login(user)
-
-      // Set signed user info cookie for frontend middleware optimization
-      // This avoids API calls on every admin route request
-      // Uses JWT (jose) - only contains role, no PII
-      const signedUserInfo = await this.cookieSigning.sign({ role: user.role })
-      response.cookie('user-info', signedUserInfo, {
-        httpOnly: false, // Must be readable by Next.js middleware (server-side)
-        secure: process.env.NODE_ENV === 'production',
-        sameSite: 'lax', // Match session cookie setting for OAuth compatibility
-        maxAge: 2 * 60 * 60, // 2 hours, matches session age
-        path: '/',
-        // In dev, set domain to localhost for cross-port cookie sharing (Next.js on 3000, API on 3333)
-        ...(process.env.NODE_ENV === 'production' ? {} : { domain: 'localhost' }),
-      })
-
-      // Record successful login
-      await this.authService.recordLoginAttempt(
-        user.id,
-        requiresMfa ? 'mfa' : 'password',
-        true,
-        ipAddress,
-        userAgent
-      )
-
-      // Load current tenant if exists
-      if (user.currentTenantId) {
-        await user.load('currentTenant')
-      }
-
-      const effectiveTier = await this.getEffectiveTier(user.currentTenantId)
-
-      // Emit audit event for successful login
-      audit.emitWithActor(
-        AUDIT_EVENT_TYPES.AUTH_LOGIN_SUCCESS,
-        audit.createUserActor(user.id),
-        { type: 'user', id: user.id },
-        { mfaUsed: requiresMfa }
-      )
-
-      // Emit plugin hook for login
-      hookRegistry
-        .doAction('auth:logged_in', {
-          userId: user.id,
-          method: requiresMfa ? 'mfa' : 'password',
-          tenantId: user.currentTenantId,
-        })
-        .catch(() => {})
-
-      response.ok({
-        data: {
-          id: user.id,
-          email: user.email,
-          fullName: user.fullName,
-          role: user.role,
-          currentTenantId: user.currentTenantId,
-          currentTenant: user.currentTenant
-            ? {
-                id: user.currentTenant.id,
-                name: user.currentTenant.name,
-                slug: user.currentTenant.slug,
-                type: user.currentTenant.type,
-                balance: user.currentTenant.balance,
-                balanceCurrency: user.currentTenant.balanceCurrency,
-              }
-            : null,
-          effectiveSubscriptionTier: this.serializeTier(effectiveTier),
-          emailVerified: user.emailVerified,
-          mfaEnabled: user.mfaEnabled,
-          avatarUrl: user.avatarUrl,
-          createdAt: user.createdAt.toISO(),
-          updatedAt: user.updatedAt?.toISO() ?? null,
-        },
-        message: 'Login successful',
-      })
+      credentials = await this.authService.login(email, password)
     } catch (error) {
-      // Try to find user to record failed attempt
-      const user = await this.authService.findByEmail(email)
-      if (user) {
-        await this.authService.recordLoginAttempt(
-          user.id,
-          'password',
-          false,
-          ipAddress,
-          userAgent,
-          'Invalid credentials'
-        )
-
-        // Emit audit event for failed login
-        audit.emitWithActor(
-          AUDIT_EVENT_TYPES.AUTH_LOGIN_FAILURE,
-          audit.createUserActor(user.id),
-          { type: 'user', id: user.id },
-          { reason: 'invalid_credentials' }
-        )
-      } else {
-        // Emit audit event for failed login with unknown user
-        audit.emit(AUDIT_EVENT_TYPES.AUTH_LOGIN_FAILURE, undefined, {
-          reason: 'user_not_found',
-        })
+      if (!(error instanceof errors.E_INVALID_CREDENTIALS)) {
+        throw error
       }
-
+      await this.reportInvalidCredentials(ctx, email)
       response.unauthorized({
         error: 'InvalidCredentials',
         message: 'Invalid email or password',
       })
+      return
+    }
+
+    const { user, requiresMfa } = credentials
+    if (await this.isSignInDenied(ctx, user, 'password')) {
+      return
+    }
+
+    if (requiresMfa) {
+      if (!mfaCode) {
+        response.ok({
+          data: { requiresMfa: true },
+          message: 'MFA code required',
+        })
+        return
+      }
+      if (!(await this.isMfaCodeAccepted(ctx, user, mfaCode))) {
+        return
+      }
+    }
+
+    await this.finishSignIn(ctx, user, 'password', requiresMfa)
+  }
+
+  /**
+   * Complete a sign-in that is waiting for a second factor (after OAuth)
+   * POST /api/v1/auth/mfa/challenge
+   */
+  async mfaChallenge(ctx: HttpContext): Promise<void> {
+    const { request, response } = ctx
+    const { code } = await request.validateUsing(verifyMfaValidator)
+
+    const challenge = await this.signIn.getMfaChallenge(ctx)
+    if (!challenge) {
+      response.unauthorized({
+        error: 'MfaChallengeExpired',
+        message: 'Your sign-in has expired. Please sign in again.',
+      })
+      return
+    }
+
+    const { user, method } = challenge
+    if (await this.isSignInDenied(ctx, user, method)) {
+      return
+    }
+    if (!(await this.isMfaCodeAccepted(ctx, user, code))) {
+      return
+    }
+
+    await this.finishSignIn(ctx, user, method, true)
+  }
+
+  /**
+   * Record a failed password login
+   */
+  private async reportInvalidCredentials(ctx: HttpContext, email: string): Promise<void> {
+    const { request } = ctx
+    const audit = new AuditContext(ctx)
+    const user = await this.authService.findByEmail(email)
+
+    if (!user) {
+      // Emit audit event for failed login with unknown user
+      audit.emit(AUDIT_EVENT_TYPES.AUTH_LOGIN_FAILURE, undefined, {
+        reason: 'user_not_found',
+      })
+      return
+    }
+
+    // Not awaited: the extra write would tell a registered email from an unknown one
+    this.authService
+      .recordLoginAttempt(
+        user.id,
+        'password',
+        false,
+        request.ip(),
+        request.header('user-agent'),
+        'Invalid credentials'
+      )
+      .catch((err) => logger.error({ err }, 'Failed to record login attempt'))
+
+    // Emit audit event for failed login
+    audit.emitWithActor(
+      AUDIT_EVENT_TYPES.AUTH_LOGIN_FAILURE,
+      audit.createUserActor(user.id),
+      { type: 'user', id: user.id },
+      { reason: 'invalid_credentials' }
+    )
+  }
+
+  /**
+   * Ask the sign-in policy, and send the refusal when it denies the sign-in.
+   * A policy that fails to answer throws, which refuses the sign-in as well.
+   */
+  private async isSignInDenied(
+    { response }: HttpContext,
+    user: User,
+    method: LoginMethod
+  ): Promise<boolean> {
+    const denial = await signInPolicy.check({ user, method })
+    if (!denial) {
+      return false
+    }
+
+    response.forbidden({ ...denial.details, error: denial.error, message: denial.message })
+    return true
+  }
+
+  /**
+   * Verify the second factor, and send the refusal when the code is invalid
+   */
+  private async isMfaCodeAccepted(ctx: HttpContext, user: User, code: string): Promise<boolean> {
+    const { request, response } = ctx
+
+    if (await this.mfaService.verifyUserMfa(user, code)) {
+      void hookRegistry.doAction('auth:mfa_verified', { userId: user.id })
+      return true
+    }
+
+    await this.authService.recordLoginAttempt(
+      user.id,
+      'mfa',
+      false,
+      request.ip(),
+      request.header('user-agent'),
+      'Invalid MFA code'
+    )
+
+    // Emit audit event for failed MFA
+    const audit = new AuditContext(ctx)
+    audit.emitWithActor(
+      AUDIT_EVENT_TYPES.AUTH_LOGIN_FAILURE,
+      audit.createUserActor(user.id),
+      { type: 'user', id: user.id },
+      { reason: 'invalid_mfa_code' }
+    )
+
+    response.unauthorized({
+      error: 'InvalidMfaCode',
+      message: 'Invalid MFA code',
+    })
+    return false
+  }
+
+  /**
+   * Create the session and send the signed-in user
+   */
+  private async finishSignIn(
+    ctx: HttpContext,
+    user: User,
+    method: LoginMethod,
+    mfaUsed: boolean
+  ): Promise<void> {
+    // Loaded first: a failure here must not leave a session behind
+    const data = await this.serializeCurrentUser(user)
+    await this.signIn.complete(ctx, user, method, mfaUsed)
+
+    ctx.response.ok({ data, message: 'Login successful' })
+  }
+
+  /**
+   * Signed-in user as returned by login and /auth/me
+   */
+  private async serializeCurrentUser(user: User): Promise<Record<string, unknown>> {
+    const currentTenantId = user.currentTenantId
+    // No RLS context is set during sign-in, and tenants are only visible to their members
+    const currentTenant = currentTenantId
+      ? await systemOps.withTenantContext(
+          currentTenantId,
+          (trx) => Tenant.find(currentTenantId, { client: trx }),
+          user.id
+        )
+      : null
+
+    const effectiveTier = await this.getEffectiveTier(user)
+
+    return {
+      id: user.id,
+      email: user.email,
+      fullName: user.fullName,
+      role: user.role,
+      currentTenantId: user.currentTenantId,
+      currentTenant: currentTenant
+        ? {
+            id: currentTenant.id,
+            name: currentTenant.name,
+            slug: currentTenant.slug,
+            type: currentTenant.type,
+            balance: currentTenant.balance,
+            balanceCurrency: currentTenant.balanceCurrency,
+          }
+        : null,
+      effectiveSubscriptionTier: serializeTier(effectiveTier),
+      emailVerified: user.emailVerified,
+      hasPlaceholderEmail: isPlaceholderEmail(user.email),
+      mfaEnabled: user.mfaEnabled,
+      avatarUrl: user.avatarUrl,
+      createdAt: user.createdAt.toISO(),
+      updatedAt: user.updatedAt?.toISO() ?? null,
     }
   }
 
@@ -532,7 +466,7 @@ export default class AuthController {
     await auth.use('web').logout()
 
     // Clear the user info cookie
-    response.clearCookie('user-info')
+    clearUserInfoCookie(response)
 
     // Emit audit event for logout
     if (userId) {
@@ -540,7 +474,7 @@ export default class AuthController {
         type: 'user',
         id: userId,
       })
-      hookRegistry.doAction('auth:logged_out', { userId }).catch(() => {})
+      void hookRegistry.doAction('auth:logged_out', { userId })
     }
 
     response.ok({
@@ -549,44 +483,23 @@ export default class AuthController {
   }
 
   /**
+   * Sign out on every device, this one included
+   * POST /api/v1/auth/logout-all
+   */
+  async logoutAll(ctx: HttpContext): Promise<void> {
+    const user = ctx.auth.user!
+    user.revokeSessions()
+    await user.save()
+
+    await this.logout(ctx)
+  }
+
+  /**
    * Get current authenticated user
    * GET /api/v1/auth/me
    */
   async me({ response, auth }: HttpContext): Promise<void> {
-    const user = auth.user!
-
-    // Load current tenant if exists
-    if (user.currentTenantId) {
-      await user.load('currentTenant')
-    }
-
-    const effectiveTier = await this.getEffectiveTier(user.currentTenantId)
-
-    response.ok({
-      data: {
-        id: user.id,
-        email: user.email,
-        fullName: user.fullName,
-        role: user.role,
-        currentTenantId: user.currentTenantId,
-        currentTenant: user.currentTenant
-          ? {
-              id: user.currentTenant.id,
-              name: user.currentTenant.name,
-              slug: user.currentTenant.slug,
-              type: user.currentTenant.type,
-              balance: user.currentTenant.balance,
-              balanceCurrency: user.currentTenant.balanceCurrency,
-            }
-          : null,
-        effectiveSubscriptionTier: this.serializeTier(effectiveTier),
-        emailVerified: user.emailVerified,
-        mfaEnabled: user.mfaEnabled,
-        avatarUrl: user.avatarUrl,
-        createdAt: user.createdAt.toISO(),
-        updatedAt: user.updatedAt?.toISO() ?? null,
-      },
-    })
+    response.ok({ data: await this.serializeCurrentUser(auth.user!) })
   }
 
   /**
@@ -596,9 +509,12 @@ export default class AuthController {
   async forgotPassword(ctx: HttpContext): Promise<void> {
     const { request, response } = ctx
     const audit = new AuditContext(ctx)
+    const startedAt = Date.now()
     const { email } = await request.validateUsing(forgotPasswordValidator)
 
-    const user = await this.authService.findByEmail(email)
+    // Over the limit of the account, the request ends like one for an unknown email
+    const isMailAllowed = await countPasswordResetMail(email)
+    const user = isMailAllowed ? await this.authService.findByEmail(email) : null
 
     // Always return success to prevent email enumeration
     if (user) {
@@ -616,6 +532,7 @@ export default class AuthController {
       )
     }
 
+    await waitForUniformResponse(startedAt)
     response.ok({
       message: 'If an account exists with this email, you will receive a password reset link.',
     })
@@ -630,12 +547,9 @@ export default class AuthController {
     const audit = new AuditContext(ctx)
     const { token, password } = await request.validateUsing(resetPasswordValidator)
 
-    // First verify the token to get user for audit logging
-    const user = await this.authService.verifyPasswordResetToken(token)
+    const user = await this.authService.resetPassword(token, password)
 
-    const success = await this.authService.resetPassword(token, password)
-
-    if (!success) {
+    if (!user) {
       response.badRequest({
         error: 'InvalidToken',
         message: 'Invalid or expired password reset token',
@@ -644,13 +558,11 @@ export default class AuthController {
     }
 
     // Emit audit event for password reset
-    if (user) {
-      audit.emitWithActor(AUDIT_EVENT_TYPES.AUTH_PASSWORD_RESET, audit.createUserActor(user.id), {
-        type: 'user',
-        id: user.id,
-      })
-      hookRegistry.doAction('auth:password_reset', { userId: user.id }).catch(() => {})
-    }
+    audit.emitWithActor(AUDIT_EVENT_TYPES.AUTH_PASSWORD_RESET, audit.createUserActor(user.id), {
+      type: 'user',
+      id: user.id,
+    })
+    void hookRegistry.doAction('auth:password_reset', { userId: user.id })
 
     response.ok({
       message: 'Password has been reset successfully',
@@ -658,23 +570,15 @@ export default class AuthController {
   }
 
   /**
-   * Verify email using token
+   * Verify the email of the signed-in user, using the token sent to that address
    * GET /api/v1/auth/verify-email/:token
    */
   async verifyEmail(ctx: HttpContext): Promise<void> {
-    const { params, response } = ctx
+    const { params, response, auth } = ctx
     const audit = new AuditContext(ctx)
-    const { token } = params
+    const user = auth.user!
 
-    // Get token details before verification for audit logging
-    // Use findByPlainToken which hashes the token before lookup
-    const emailVerificationTokenModule = await import('#models/email_verification_token')
-    const EmailVerificationToken = emailVerificationTokenModule.default
-    const verificationToken = await EmailVerificationToken.findByPlainToken(token)
-
-    const success = await this.authService.verifyEmail(token)
-
-    if (!success) {
+    if (!(await this.authService.verifyEmail(params.token, user))) {
       response.badRequest({
         error: 'InvalidToken',
         message: 'Invalid or expired verification token',
@@ -683,13 +587,10 @@ export default class AuthController {
     }
 
     // Emit audit event for email verification
-    if (verificationToken?.user) {
-      audit.emitWithActor(
-        AUDIT_EVENT_TYPES.AUTH_EMAIL_VERIFY,
-        audit.createUserActor(verificationToken.user.id),
-        { type: 'user', id: verificationToken.user.id }
-      )
-    }
+    audit.emitWithActor(AUDIT_EVENT_TYPES.AUTH_EMAIL_VERIFY, audit.createUserActor(user.id), {
+      type: 'user',
+      id: user.id,
+    })
 
     response.ok({
       message: 'Email verified successfully',
@@ -700,7 +601,8 @@ export default class AuthController {
    * Resend email verification
    * POST /api/v1/auth/resend-verification
    */
-  async resendVerification({ response, auth }: HttpContext): Promise<void> {
+  async resendVerification(ctx: HttpContext): Promise<void> {
+    const { response, auth } = ctx
     const user = auth.user!
 
     if (user.emailVerified) {
@@ -711,11 +613,24 @@ export default class AuthController {
       return
     }
 
+    if (isPlaceholderEmail(user.email)) {
+      response.badRequest({
+        error: 'NoEmailAddress',
+        message: 'Your account has no email address to verify',
+      })
+      return
+    }
+
     const token = await this.authService.createEmailVerificationToken(user)
-    // Send verification email (non-blocking)
-    this.mailService
-      .sendVerificationEmail(user.email, token, user.fullName ?? undefined)
-      .catch((err) => logger.error({ err }, 'Failed to send verification email'))
+    const { success } = await this.mailService.sendVerificationEmail(
+      user.email,
+      token,
+      user.fullName ?? undefined
+    )
+    if (!success) {
+      this.reportUnsentMail(ctx)
+      return
+    }
 
     response.ok({
       message: 'Verification email has been sent',
@@ -760,12 +675,33 @@ export default class AuthController {
   async changePassword(ctx: HttpContext): Promise<void> {
     const { request, response, auth } = ctx
     const audit = new AuditContext(ctx)
-    const { currentPassword, newPassword } = await request.validateUsing(changePasswordValidator)
+    const { currentPassword, newPassword, mfaCode } =
+      await request.validateUsing(changePasswordValidator)
     const user = auth.user!
 
-    const success = await this.authService.changePassword(user, currentPassword, newPassword)
+    // A session alone does not prove who asks: the first password is set from a link sent by email
+    if (!user.password && !isPlaceholderEmail(user.email)) {
+      const token = await this.authService.createPasswordResetToken(user)
+      const { success } = await this.mailService.sendPasswordResetEmail(
+        user.email,
+        token,
+        user.fullName ?? undefined
+      )
+      audit.emit(AUDIT_EVENT_TYPES.AUTH_PASSWORD_RESET_REQUEST, { type: 'user', id: user.id })
+      if (!success) {
+        this.reportUnsentMail(ctx)
+        return
+      }
+      response.conflict({
+        error: 'PasswordNotSet',
+        message: 'Your account has no password yet. We have emailed you a link to set one.',
+      })
+      return
+    }
 
-    if (!success) {
+    if (!user.password) {
+      if (!(await this.setFirstPassword(ctx, user, newPassword, mfaCode))) return
+    } else if (!(await this.authService.changePassword(user, currentPassword, newPassword))) {
       response.badRequest({
         error: 'InvalidPassword',
         message: 'Current password is incorrect',
@@ -773,12 +709,65 @@ export default class AuthController {
       return
     }
 
+    // The change revoked every session: open a new one for this browser
+    await auth.use('web').login(user)
+
     // Emit audit event for password change
     audit.emit(AUDIT_EVENT_TYPES.AUTH_PASSWORD_CHANGE, { type: 'user', id: user.id })
 
     response.ok({
       message: 'Password changed successfully',
     })
+  }
+
+  /**
+   * Tell a signed-in user that the link they asked for was not sent. Never use it for a request
+   * without a session: the answer would tell whether the address has an account.
+   *
+   * The request is rolled back: creating the new token deleted the one of the link sent before,
+   * which must keep working.
+   */
+  private reportUnsentMail(ctx: HttpContext): void {
+    ctx.requestFailed = true
+    ctx.response.serviceUnavailable({
+      error: 'MailNotSent',
+      message: 'We could not send you the email. Please try again later.',
+    })
+  }
+
+  /**
+   * Set the first password of an account that no email can reach. The proof is the second
+   * factor when one is enabled, and a recent sign-in otherwise.
+   *
+   * @returns false when the proof is missing or wrong, after sending the refusal
+   */
+  private async setFirstPassword(
+    ctx: HttpContext,
+    user: User,
+    newPassword: string,
+    mfaCode: string | undefined
+  ): Promise<boolean> {
+    const { response } = ctx
+    if (!user.mfaEnabled && !hasRecentSignIn(ctx)) {
+      response.forbidden({
+        error: 'RecentSignInRequired',
+        message: 'Sign out, then sign in again to set a password',
+      })
+      return false
+    }
+    if (user.mfaEnabled && !(mfaCode && (await this.mfaService.verifyUserMfa(user, mfaCode)))) {
+      response.badRequest({
+        error: 'InvalidCode',
+        message: mfaCode
+          ? 'Invalid verification code'
+          : 'Enter an authenticator or backup code to set a password',
+      })
+      return false
+    }
+
+    user.password = newPassword
+    await user.save()
+    return true
   }
 
   /**

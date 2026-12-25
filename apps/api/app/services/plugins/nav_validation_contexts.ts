@@ -115,3 +115,36 @@ export function buildNavValidationContexts(options: {
 
   return contexts
 }
+
+/**
+ * Build the context matrix within a size limit.
+ *
+ * When the full matrix is too large, entitlement sets are dropped from the end of
+ * the list (callers order them from most to least significant), so every role,
+ * tenant mode and tier level stays covered.
+ */
+export function buildBoundedNavValidationContexts(options: {
+  tierLevels: readonly number[]
+  entitlementSets: readonly ReadonlySet<string>[]
+  maxContexts: number
+}): { contexts: NavValidationContextDescriptor[]; fullSize: number } {
+  const contexts = buildNavValidationContexts(options)
+  const fullSize = contexts.length
+  if (fullSize <= options.maxContexts) {
+    return { contexts, fullSize }
+  }
+
+  const contextsPerSet = buildNavValidationContexts({
+    tierLevels: options.tierLevels,
+    entitlementSets: [new Set()],
+  }).length
+  const maxSets = Math.max(1, Math.floor(options.maxContexts / contextsPerSet))
+
+  return {
+    contexts: buildNavValidationContexts({
+      tierLevels: options.tierLevels,
+      entitlementSets: options.entitlementSets.slice(0, maxSets),
+    }),
+    fullSize,
+  }
+}

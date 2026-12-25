@@ -13,6 +13,7 @@ import type {
   PluginTenantSubscriptionDTO,
 } from '@saas/plugins-core'
 import PluginPurchasablePrice from '#models/plugin_purchasable_price'
+import { FREE_TIER_SLUG } from '#models/subscription_tier'
 import PaymentService from '#services/payment_service'
 import { configuredPaymentProvider } from '#services/providers/payment_provider_factory'
 import { can } from '#services/rbac_service'
@@ -102,7 +103,6 @@ const defaultDeps: PluginBillingDeps = {
 }
 
 const READ_CAPABILITY = 'app:billing:read'
-const FREE_TIER_SLUG = 'free'
 const PURCHASE_CAPABILITY = 'app:billing:purchase'
 
 class DefaultPluginBillingService implements PluginBillingService {

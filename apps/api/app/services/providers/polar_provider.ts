@@ -2,11 +2,11 @@ import { Polar } from '@polar-sh/sdk'
 import crypto from 'node:crypto'
 import app from '@adonisjs/core/services/app'
 import env from '#start/env'
-import db from '@adonisjs/lucid/services/db'
 import { DateTime } from 'luxon'
 import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
 import type {
   PaymentProvider,
+  CheckoutDiscount,
   CheckoutSessionParams,
   CheckoutSessionResult,
   PurchaseCheckoutParams,
@@ -17,12 +17,23 @@ import type {
 } from '#services/types/payment_provider'
 import PaymentCustomer from '#models/payment_customer'
 import Price from '#models/price'
-import Subscription from '#models/subscription'
-import ProcessedWebhookEvent from '#models/processed_webhook_event'
-import { auditEventEmitter } from '#services/audit_event_emitter'
-import { AUDIT_EVENT_TYPES } from '#constants/audit_events'
-import { setRlsContext, setSystemRlsContext } from '#utils/rls_context'
-import { hookRegistry } from '@saas/plugins-core'
+import type { WebhookEventClaim } from '#models/processed_webhook_event'
+import { discountNotSupported, readDiscountRedemption } from '#services/providers/checkout_discount'
+import {
+  applySubscriptionState,
+  endProviderSubscription,
+  extendPaidPeriod,
+  findProviderSubscription,
+  mapProviderStatus,
+  parseProviderDate,
+  processWebhookEvent,
+  provisionSubscription,
+} from '#services/providers/subscription_webhook_sync'
+import {
+  announceInvoicePaid,
+  announceSubscriptionCreated,
+  announceSubscriptionUpdated,
+} from '#services/providers/subscription_announcements'
 import { extractPolarPurchase } from '#services/plugin_purchases/provider_purchase_extractors'
 import { isPurchaseMetadata } from '#services/plugin_purchases/purchase_metadata'
 import { pluginPurchaseFulfillmentService } from '#services/plugin_purchases/plugin_purchase_fulfillment_service'
@@ -37,7 +48,8 @@ const WEBHOOK_TIMESTAMP_TOLERANCE_SECONDS = (() => {
 
 /**
  * Polar webhook event data shape
- * Polar uses the Standard Webhooks (Svix) format for signatures.
+ * Polar uses the Standard Webhooks (Svix) format for signatures. The payload is snake_case;
+ * only the SDK translates fields to camelCase.
  */
 interface PolarWebhookPayload {
   type: string
@@ -89,16 +101,10 @@ export default class PolarProvider implements PaymentProvider {
    * Tenant is the billing unit - no user-level subscriptions
    */
   async createCheckoutSession(params: CheckoutSessionParams): Promise<CheckoutSessionResult> {
-    const { tenant, priceId, successUrl, metadata } = params
+    const { tenant, priceId, successUrl, metadata, discount } = params
 
     // Get the price from our database
-    const price = await Price.query()
-      .where('id', priceId)
-      .where('provider', this.name)
-      .preload('product', (query) => {
-        query.preload('tier')
-      })
-      .firstOrFail()
+    const price = await Price.findForProviderOrFail(priceId, this.name)
 
     if (app.inTest) {
       return { sessionId: 'test_session', url: successUrl }
@@ -108,6 +114,9 @@ export default class PolarProvider implements PaymentProvider {
     // The providerProductId on our Product model maps to Polar's product ID
     const result = await this.polar.checkouts.create({
       products: [price.product.providerProductId],
+      discountId: discount
+        ? await this.createDiscount(discount, price.product.providerProductId)
+        : undefined,
       successUrl,
       customerEmail: tenant.email,
       metadata: {
@@ -121,6 +130,33 @@ export default class PolarProvider implements PaymentProvider {
       sessionId: result.id,
       url: result.url,
     }
+  }
+
+  /**
+   * Create a single-use Polar discount for the first payment; returns its ID
+   */
+  private async createDiscount(
+    { code, type, value, currency }: CheckoutDiscount,
+    providerProductId: string
+  ): Promise<string> {
+    if (type === 'fixed' && currency !== 'usd') {
+      // The installed SDK only creates fixed discounts in US dollars
+      throw discountNotSupported('This discount code can only be used for prices in USD')
+    }
+
+    const shared = {
+      name: code,
+      duration: 'once' as const,
+      maxRedemptions: 1,
+      products: [providerProductId],
+      organizationId: this.organizationId,
+    }
+    const discount = await this.polar.discounts.create(
+      type === 'percent'
+        ? { ...shared, type: 'percentage', basisPoints: Math.round(value * 100) }
+        : { ...shared, type: 'fixed', amount: value, currency }
+    )
+    return discount.id
   }
 
   /**
@@ -152,12 +188,7 @@ export default class PolarProvider implements PaymentProvider {
   async createCustomerPortalSession(params: CustomerPortalParams): Promise<CustomerPortalResult> {
     const { tenant, returnUrl } = params
 
-    // Find existing payment customer
-    const paymentCustomer = await PaymentCustomer.findByTenant(tenant.tenantId, this.name)
-
-    if (!paymentCustomer) {
-      throw new Error('No payment customer found for this tenant')
-    }
+    const paymentCustomer = await PaymentCustomer.requireByTenant(tenant.tenantId, this.name)
 
     if (app.inTest) {
       return { url: returnUrl }
@@ -274,39 +305,38 @@ export default class PolarProvider implements PaymentProvider {
      */
     const eventId = parsedSignature.webhookId
 
-    // Check idempotency
-    const alreadyProcessed = await ProcessedWebhookEvent.hasBeenProcessed(eventId, this.name)
-    if (alreadyProcessed) {
-      return {
-        processed: false,
-        eventType,
-        message: 'Event already processed',
-      }
+    const subjectId = this.eventSubscriptionId(eventType, data)
+    const claim: WebhookEventClaim = {
+      provider: this.name,
+      eventId,
+      eventType,
+      subjectId,
+      occurredAt: subjectId ? parseProviderDate(payload.timestamp) : null,
     }
 
-    // Process the event within a transaction
-    await db.transaction(async (trx) => {
+    return processWebhookEvent(claim, async (trx) => {
       switch (eventType) {
-        case 'checkout.created':
-          await this.handleCheckoutCompleted(data, trx)
+        case 'checkout.updated':
+          await this.handleCheckoutUpdated(data, trx)
           break
 
         case 'subscription.updated':
         case 'subscription.active':
-          await this.handleSubscriptionUpdated(data, trx)
+        case 'subscription.canceled':
+        case 'subscription.uncanceled':
+          await this.handleSubscriptionUpdated(data, claim, trx)
           break
 
         case 'subscription.revoked':
-        case 'subscription.canceled':
-          await this.handleSubscriptionDeleted(data, trx)
+          await this.handleSubscriptionRevoked(data, claim, trx)
           break
 
         case 'order.created':
-          await this.handlePaymentSucceeded(data, trx)
+          await this.handlePurchaseOrder(data, trx)
           break
 
         case 'order.paid':
-          await this.handlePurchaseOrderPaid(data, trx)
+          await this.handleOrderPaid(data, trx)
           break
 
         case 'order.refunded':
@@ -317,39 +347,50 @@ export default class PolarProvider implements PaymentProvider {
           // Unhandled event type - still mark as processed
           break
       }
-
-      // Mark event as processed (within transaction)
-      await ProcessedWebhookEvent.create(
-        {
-          eventId,
-          provider: this.name,
-          eventType,
-          processedAt: DateTime.now(),
-        },
-        { client: trx }
-      )
     })
+  }
 
-    return {
-      processed: true,
-      eventType,
+  /**
+   * Subscription whose state an event reports, used to put events in order
+   */
+  private eventSubscriptionId(eventType: string, data: Record<string, unknown>): string | null {
+    switch (eventType) {
+      case 'subscription.updated':
+      case 'subscription.active':
+      case 'subscription.canceled':
+      case 'subscription.uncanceled':
+      case 'subscription.revoked':
+        return data.id as string
+      case 'checkout.updated':
+        return data.status === 'succeeded' ? (data.subscription_id as string | null) : null
+      default:
+        return null
     }
   }
 
   /**
-   * Cancel a subscription at the provider
+   * Cancel a subscription at the end of the paid period
    */
   async cancelSubscription(providerSubscriptionId: string): Promise<void> {
-    await this.polar.subscriptions.revoke({
+    await this.polar.subscriptions.update({
       id: providerSubscriptionId,
+      subscriptionUpdate: { cancelAtPeriodEnd: true },
     })
   }
 
   /**
-   * Handle checkout.created event (when checkout status is succeeded)
+   * Whether the subscription ended, or will not renew
+   */
+  async isSubscriptionCancelled(providerSubscriptionId: string): Promise<boolean> {
+    const subscription = await this.polar.subscriptions.get({ id: providerSubscriptionId })
+    return subscription.status === 'canceled' || subscription.cancelAtPeriodEnd
+  }
+
+  /**
+   * Handle checkout.updated event, sent when a checkout succeeds
    * Tenant is the billing unit - extract tenantId from metadata
    */
-  private async handleCheckoutCompleted(
+  private async handleCheckoutUpdated(
     data: Record<string, unknown>,
     trx: TransactionClientContract
   ): Promise<void> {
@@ -358,9 +399,8 @@ export default class PolarProvider implements PaymentProvider {
       return
     }
 
-    // Only process completed/succeeded checkouts
-    const status = data.status as string | undefined
-    if (status !== 'succeeded' && status !== 'confirmed') {
+    // A confirmed checkout is not paid yet
+    if (data.status !== 'succeeded') {
       return
     }
 
@@ -377,20 +417,24 @@ export default class PolarProvider implements PaymentProvider {
     }
 
     // Extract subscription and customer info from checkout data
-    const customerId = (data.customerId as string) || (data.customer_id as string)
+    const customerId = data.customer_id as string | null
     if (!customerId) {
-      throw new Error('Missing customerId in checkout data')
+      throw new Error('Missing customer_id in checkout data')
     }
 
-    const subscriptionId = (data.subscriptionId as string) || (data.subscription_id as string)
+    const subscriptionId = data.subscription_id as string | null
     if (!subscriptionId) {
-      throw new Error('Missing subscriptionId in checkout data')
+      throw new Error('Missing subscription_id in checkout data')
     }
 
-    // Find the price from checkout data
-    const productPriceId = (data.productPriceId as string) || (data.product_price_id as string)
+    // The checkout has neither the subscription status nor the end of the paid period
+    const polarSubscription = await this.polar.subscriptions.get({ id: subscriptionId })
+
+    // product_price_id is deprecated on checkouts and may be null
+    const productPriceId =
+      (data.product_price_id as string | null) ?? polarSubscription.prices[0]?.id
     if (!productPriceId) {
-      throw new Error('Missing productPriceId in checkout data')
+      throw new Error('Missing product_price_id in checkout data')
     }
 
     const price = await Price.findByProviderPriceId(this.name, productPriceId)
@@ -398,77 +442,49 @@ export default class PolarProvider implements PaymentProvider {
       throw new Error(`Price not found for Polar price ID: ${productPriceId}`)
     }
 
-    // Set RLS context for this tenant operation
-    // Webhooks run outside HttpContext, so we must set context explicitly
-    await setRlsContext(trx, tenantId)
-
-    // Create or update payment customer for the tenant
-    await PaymentCustomer.upsertByTenant(tenantId, this.name, customerId)
-
-    // Cancel existing active subscriptions via instance methods (RLS-aware)
-    const activeSubscriptions = await Subscription.query({ client: trx })
-      .where('tenantId', tenantId)
-      .where('status', 'active')
-
-    for (const sub of activeSubscriptions) {
-      sub.status = 'cancelled'
-      sub.useTransaction(trx)
-      await sub.save()
+    const { currentPeriodEnd } = polarSubscription
+    const newSubscription = await provisionSubscription(
+      {
+        provider: this.name,
+        tenantId,
+        tierId: price.product.tierId,
+        customerId,
+        providerSubscriptionId: subscriptionId,
+        status: mapProviderStatus(this.name, polarSubscription.status),
+        expiresAt: currentPeriodEnd ? DateTime.fromJSDate(currentPeriodEnd) : null,
+        cancelAtPeriodEnd: polarSubscription.cancelAtPeriodEnd,
+        discount: readDiscountRedemption(metadata, data.id as string),
+        cancelAtProvider: (id) => this.cancelSubscription(id),
+      },
+      trx
+    )
+    if (!newSubscription) {
+      return
     }
 
-    // Calculate expiration from subscription data if available
-    const currentPeriodEnd = data.currentPeriodEnd as string | undefined
-    const expiresAt = currentPeriodEnd ? DateTime.fromISO(currentPeriodEnd) : null
-
-    // Create new subscription
-    const newSubscription = await Subscription.create(
+    announceSubscriptionCreated(
+      this.name,
+      newSubscription,
       {
-        tenantId,
-        tierId: price.product.tierId,
-        status: 'active',
-        startsAt: DateTime.now(),
-        expiresAt,
-        providerName: this.name,
-        providerSubscriptionId: subscriptionId,
-      },
-      { client: trx }
-    )
-
-    // Emit audit event for subscription creation
-    auditEventEmitter.emit({
-      type: AUDIT_EVENT_TYPES.SUBSCRIPTION_CREATE,
-      tenantId,
-      actor: auditEventEmitter.createServiceActor('polar'),
-      resource: { type: 'subscription', id: newSubscription.id },
-      meta: { tierId: price.product.tierId, polarSubscriptionId: subscriptionId },
-    })
-
-    // Emit plugin hooks
-    hookRegistry
-      .doAction('billing:customer_created', {
-        tenantId,
         customerId,
-      })
-      .catch(() => {})
-
-    hookRegistry
-      .doAction('billing:subscription_created', {
-        tenantId,
-        subscriptionId: newSubscription.id,
-        tierId: price.product.tierId,
-        providerSubscriptionId: subscriptionId,
-        amount: data.amount as number | undefined,
-        currency: data.currency as string | undefined,
-        interval: data.recurringInterval as string | undefined,
-      })
-      .catch(() => {})
+        price: {
+          amount: polarSubscription.amount,
+          currency: polarSubscription.currency,
+          interval: polarSubscription.recurringInterval,
+        },
+        meta: { polarSubscriptionId: subscriptionId },
+      },
+      trx
+    )
   }
 
   /**
-   * Handle subscription.updated / subscription.active event
+   * Handle subscription.updated / active / canceled / uncanceled event. A canceled subscription
+   * keeps its status until it ends; subscription.revoked reports the end.
    */
   private async handleSubscriptionUpdated(
     data: Record<string, unknown>,
+    event: WebhookEventClaim,
     trx: TransactionClientContract
   ): Promise<void> {
     const polarSubscriptionId = data.id as string
@@ -476,87 +492,53 @@ export default class PolarProvider implements PaymentProvider {
       return
     }
 
-    // Set system RLS context for initial lookup (we don't know tenant yet)
-    // RLS policies must allow reads when user_id=0
-    await setSystemRlsContext(trx)
-
-    // Find our local subscription
-    const subscription = await Subscription.query({ client: trx })
-      .where('providerName', this.name)
-      .where('providerSubscriptionId', polarSubscriptionId)
-      .preload('tier')
-      .first()
-
+    const subscription = await findProviderSubscription(this.name, polarSubscriptionId, trx)
     if (!subscription) {
       // Subscription not found - might be created outside our system
       return
     }
 
-    // Switch to tenant-scoped RLS context for updates
-    await setRlsContext(trx, subscription.tenantId)
-
-    // Map Polar status to our status
     const polarStatus = data.status as string
-    let status: 'active' | 'expired' | 'cancelled' = 'active'
-    if (polarStatus === 'canceled' || polarStatus === 'revoked') {
-      status = 'cancelled'
-    } else if (polarStatus === 'past_due' || polarStatus === 'unpaid') {
-      // Keep as active but may want to handle differently
-      status = 'active'
-    } else if (polarStatus === 'active' || polarStatus === 'trialing') {
-      status = 'active'
-    }
+    const status = mapProviderStatus(this.name, polarStatus)
 
-    // Update expiration from Polar subscription period end
-    const currentPeriodEnd = data.currentPeriodEnd as string | undefined
-    const expiresAt = currentPeriodEnd ? DateTime.fromISO(currentPeriodEnd) : null
-
-    // Check if plan changed via prices array
+    // The plan may have changed
     const prices = data.prices as Array<Record<string, unknown>> | undefined
-    if (prices && prices.length > 0) {
-      const polarPriceId = prices[0]?.id as string | undefined
-      if (polarPriceId) {
-        const price = await Price.findByProviderPriceId(this.name, polarPriceId)
-        if (price && price.product.tierId !== subscription.tierId) {
-          subscription.tierId = price.product.tierId
-        }
-      }
+    const polarPriceId = prices?.[0]?.id as string | undefined
+    const price = polarPriceId ? await Price.findByProviderPriceId(this.name, polarPriceId) : null
+
+    const previousStatus = await applySubscriptionState(
+      subscription,
+      {
+        status,
+        expiresAt: parseProviderDate(data.ends_at) ?? parseProviderDate(data.current_period_end),
+        cancelAtPeriodEnd: data.cancel_at_period_end === true,
+        tierId: price?.product.tierId,
+      },
+      event,
+      trx
+    )
+    if (!previousStatus) {
+      return
     }
 
-    subscription.status = status
-    subscription.expiresAt = expiresAt
-    subscription.useTransaction(trx)
-    await subscription.save()
-
-    // Emit audit event for subscription update
-    auditEventEmitter.emit({
-      type: AUDIT_EVENT_TYPES.SUBSCRIPTION_UPDATE,
-      tenantId: subscription.tenantId,
-      actor: auditEventEmitter.createServiceActor('polar'),
-      resource: { type: 'subscription', id: subscription.id },
-      meta: { status, polarStatus },
-    })
-
-    // Emit plugin hook
-    hookRegistry
-      .doAction('billing:subscription_updated', {
-        tenantId: subscription.tenantId,
-        subscriptionId: subscription.id,
-        status,
-        previousStatus: polarStatus,
-        tierId: subscription.tierId,
-        amount: data.amount as number | undefined,
-        currency: data.currency as string | undefined,
-        interval: data.recurringInterval as string | undefined,
-      })
-      .catch(() => {})
+    announceSubscriptionUpdated(
+      this.name,
+      subscription,
+      {
+        previousStatus,
+        price: { amount: data.amount, currency: data.currency, interval: data.recurring_interval },
+        meta: { polarStatus },
+      },
+      trx
+    )
   }
 
   /**
-   * Handle subscription.revoked / subscription.canceled event
+   * Handle subscription.revoked event: the subscription is over
    */
-  private async handleSubscriptionDeleted(
+  private async handleSubscriptionRevoked(
     data: Record<string, unknown>,
+    event: WebhookEventClaim,
     trx: TransactionClientContract
   ): Promise<void> {
     const polarSubscriptionId = data.id as string
@@ -564,62 +546,23 @@ export default class PolarProvider implements PaymentProvider {
       return
     }
 
-    // Set system RLS context for initial lookup (we don't know tenant yet)
-    await setSystemRlsContext(trx)
-
-    // Find our local subscription
-    const subscription = await Subscription.query({ client: trx })
-      .where('providerName', this.name)
-      .where('providerSubscriptionId', polarSubscriptionId)
-      .preload('tier')
-      .first()
-
-    if (!subscription) {
-      return
-    }
-
-    // Switch to tenant-scoped RLS context for updates
-    await setRlsContext(trx, subscription.tenantId)
-
-    // Mark as cancelled
-    subscription.status = 'cancelled'
-    subscription.useTransaction(trx)
-    await subscription.save()
-
-    // Emit audit event for subscription cancellation
-    auditEventEmitter.emit({
-      type: AUDIT_EVENT_TYPES.SUBSCRIPTION_CANCEL,
-      tenantId: subscription.tenantId,
-      actor: auditEventEmitter.createServiceActor('polar'),
-      resource: { type: 'subscription', id: subscription.id },
-      meta: { polarSubscriptionId },
-    })
-
-    // Emit plugin hook
-    hookRegistry
-      .doAction('billing:subscription_cancelled', {
-        tenantId: subscription.tenantId,
-        subscriptionId: subscription.id,
-        tierId: subscription.tierId,
-      })
-      .catch(() => {})
-
-    // Downgrade tenant to free tier (pass transaction with RLS context)
-    await Subscription.downgradeTenantToFree(subscription.tenantId, trx)
+    await endProviderSubscription(polarSubscriptionId, event, { polarSubscriptionId }, trx)
   }
 
   /**
-   * Handle order.paid: fulfil plugin purchases (orders carrying the purchase
-   * metadata). Subscription orders are handled on order.created.
+   * Fulfil a plugin purchase order (an order carrying the purchase metadata). Returns false
+   * when the order is not a purchase.
    */
-  private async handlePurchaseOrderPaid(
+  private async handlePurchaseOrder(
     data: Record<string, unknown>,
     trx: TransactionClientContract
-  ): Promise<void> {
+  ): Promise<boolean> {
     const purchase = extractPolarPurchase(data)
-    if (purchase) {
-      await pluginPurchaseFulfillmentService.fulfill(purchase, trx)
+    if (!purchase) {
+      return false
     }
+    await pluginPurchaseFulfillmentService.fulfill(purchase, trx)
+    return true
   }
 
   /**
@@ -637,72 +580,42 @@ export default class PolarProvider implements PaymentProvider {
   }
 
   /**
-   * Handle order.created event (payment succeeded / renewal)
+   * Handle order.paid event (purchase, first payment or renewal). order.created is also sent
+   * for orders that are still unpaid.
    */
-  private async handlePaymentSucceeded(
+  private async handleOrderPaid(
     data: Record<string, unknown>,
     trx: TransactionClientContract
   ): Promise<void> {
-    const purchase = extractPolarPurchase(data)
-    if (purchase) {
-      await pluginPurchaseFulfillmentService.fulfill(purchase, trx)
+    if (await this.handlePurchaseOrder(data, trx)) {
       return
     }
 
-    // Set system RLS context for initial lookup
-    await setSystemRlsContext(trx)
-
-    // Get subscription ID from order data
-    const subscriptionId =
-      (data.subscriptionId as string) || (data.subscription_id as string) || null
-
+    const subscriptionId = data.subscription_id as string | null
     if (!subscriptionId) {
       return
     }
 
-    const subscription = await Subscription.query({ client: trx })
-      .where('providerName', this.name)
-      .where('providerSubscriptionId', subscriptionId)
-      .preload('tier')
-      .first()
-
+    const subscription = await findProviderSubscription(this.name, subscriptionId, trx)
     if (!subscription) {
       return
     }
 
-    // Switch to tenant-scoped RLS context for updates
-    await setRlsContext(trx, subscription.tenantId)
-
-    // Update expiration based on subscription data in the order
     // Polar orders include subscription details with period info
-    const subscriptionData = data.subscription as Record<string, unknown> | undefined
-    const currentPeriodEnd = subscriptionData?.currentPeriodEnd as string | undefined
-    if (currentPeriodEnd) {
-      subscription.expiresAt = DateTime.fromISO(currentPeriodEnd)
-      subscription.useTransaction(trx)
-      await subscription.save()
-    }
+    const subscriptionData = data.subscription as Record<string, unknown> | null
+    await extendPaidPeriod(subscription, parseProviderDate(subscriptionData?.current_period_end))
 
-    // Emit audit event for payment success
     const orderId = (data.id as string) || 'unknown'
-    const amountPaid = data.amount as number | undefined
-    auditEventEmitter.emit({
-      type: AUDIT_EVENT_TYPES.BILLING_PAYMENT_SUCCESS,
-      tenantId: subscription.tenantId,
-      actor: auditEventEmitter.createServiceActor('polar'),
-      resource: { type: 'subscription', id: subscription.id },
-      meta: { orderId, amountPaid },
-    })
-
-    // Emit plugin hook
-    hookRegistry
-      .doAction('billing:invoice_paid', {
-        tenantId: subscription.tenantId,
-        subscriptionId: subscription.id,
-        amountPaid,
-        currency: data.currency as string | undefined,
+    announceInvoicePaid(
+      this.name,
+      subscription,
+      {
         invoiceId: orderId,
-      })
-      .catch(() => {})
+        amountPaid: data.total_amount as number | undefined,
+        currency: data.currency as string | undefined,
+        meta: { orderId },
+      },
+      trx
+    )
   }
 }

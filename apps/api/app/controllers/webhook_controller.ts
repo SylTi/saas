@@ -1,155 +1,74 @@
 import type { HttpContext } from '@adonisjs/core/http'
+import type { PaymentProviderName } from '@saas/shared'
 import PaymentService from '#services/payment_service'
-import StripeProvider from '#services/providers/stripe_provider'
+import { createPaymentProvider } from '#services/providers/payment_provider_factory'
 import logger from '@adonisjs/core/services/logger'
+
+interface SignedWebhook {
+  provider: PaymentProviderName
+  /** Name of the provider in responses and logs */
+  label: string
+  signature: string | undefined
+  /** Added to the log entry of a failed webhook */
+  logDetails?: Record<string, unknown>
+}
 
 export default class WebhookController {
   /**
    * Handle Stripe webhooks
    * POST /api/v1/webhooks/stripe
    */
-  async handleStripe({ request, response }: HttpContext): Promise<void> {
-    try {
-      const rawBody = request.raw()
-
-      if (!rawBody) {
-        return response.badRequest({
-          error: 'InvalidPayload',
-          message: 'Missing request body',
-        })
-      }
-
-      const signature = request.header('stripe-signature')
-
-      if (!signature) {
-        return response.badRequest({
-          error: 'InvalidSignature',
-          message: 'Missing Stripe signature header',
-        })
-      }
-
-      const paymentService = new PaymentService(new StripeProvider())
-      const result = await paymentService.processWebhook(rawBody, signature)
-
-      response.json({
-        data: {
-          received: true,
-          processed: result.processed,
-          eventType: result.eventType,
-        },
-        message: result.message,
-      })
-    } catch (error) {
-      logger.error(
-        { err: error, signature: request.header('stripe-signature')?.substring(0, 20) + '...' },
-        'Stripe webhook processing failed'
-      )
-
-      return response.badRequest({
-        error: 'WebhookError',
-        message: 'Webhook processing failed',
-      })
-    }
+  async handleStripe(ctx: HttpContext): Promise<void> {
+    const signature = ctx.request.header('stripe-signature')
+    await this.receive(ctx, {
+      provider: 'stripe',
+      label: 'Stripe',
+      signature,
+      logDetails: { signature: signature?.substring(0, 20) + '...' },
+    })
   }
 
   /**
    * Handle Paddle webhooks
    * POST /api/v1/webhooks/paddle
    */
-  async handlePaddle({ request, response }: HttpContext): Promise<void> {
-    try {
-      const rawBody = request.raw()
-
-      if (!rawBody) {
-        return response.badRequest({
-          error: 'InvalidPayload',
-          message: 'Missing request body',
-        })
-      }
-
-      const signature = request.header('paddle-signature')
-
-      if (!signature) {
-        return response.badRequest({
-          error: 'InvalidSignature',
-          message: 'Missing Paddle signature header',
-        })
-      }
-
-      const { default: PaddleProvider } = await import('#services/providers/paddle_provider')
-      const paymentService = new PaymentService(new PaddleProvider())
-      const result = await paymentService.processWebhook(rawBody, signature)
-
-      response.json({
-        data: {
-          received: true,
-          processed: result.processed,
-          eventType: result.eventType,
-        },
-        message: result.message,
-      })
-    } catch (error) {
-      logger.error({ err: error }, 'Paddle webhook processing failed')
-
-      return response.badRequest({
-        error: 'WebhookError',
-        message: 'Webhook processing failed',
-      })
-    }
+  async handlePaddle(ctx: HttpContext): Promise<void> {
+    const signature = ctx.request.header('paddle-signature')
+    await this.receive(ctx, { provider: 'paddle', label: 'Paddle', signature })
   }
 
   /**
    * Handle LemonSqueezy webhooks
    * POST /api/v1/webhooks/lemonsqueezy
    */
-  async handleLemonSqueezy({ request, response }: HttpContext): Promise<void> {
-    try {
-      const rawBody = request.raw()
-
-      if (!rawBody) {
-        return response.badRequest({
-          error: 'InvalidPayload',
-          message: 'Missing request body',
-        })
-      }
-
-      const signature = request.header('x-signature')
-
-      if (!signature) {
-        return response.badRequest({
-          error: 'InvalidSignature',
-          message: 'Missing LemonSqueezy signature header',
-        })
-      }
-
-      const { default: LemonSqueezyProvider } =
-        await import('#services/providers/lemonsqueezy_provider')
-      const paymentService = new PaymentService(new LemonSqueezyProvider())
-      const result = await paymentService.processWebhook(rawBody, signature)
-
-      response.json({
-        data: {
-          received: true,
-          processed: result.processed,
-          eventType: result.eventType,
-        },
-        message: result.message,
-      })
-    } catch (error) {
-      logger.error({ err: error }, 'LemonSqueezy webhook processing failed')
-
-      return response.badRequest({
-        error: 'WebhookError',
-        message: 'Webhook processing failed',
-      })
-    }
+  async handleLemonSqueezy(ctx: HttpContext): Promise<void> {
+    const signature = ctx.request.header('x-signature')
+    await this.receive(ctx, { provider: 'lemonsqueezy', label: 'LemonSqueezy', signature })
   }
 
   /**
    * Handle Polar webhooks
    * POST /api/v1/webhooks/polar
    */
-  async handlePolar({ request, response }: HttpContext): Promise<void> {
+  async handlePolar(ctx: HttpContext): Promise<void> {
+    const webhookId = ctx.request.header('webhook-id')
+    const webhookTimestamp = ctx.request.header('webhook-timestamp')
+    const webhookSignature = ctx.request.header('webhook-signature')
+
+    // Encode all three Standard Webhooks headers as pipe-delimited string
+    // for the PaymentProvider interface that accepts a single signature param
+    const signature =
+      webhookSignature && `${webhookId ?? ''}|${webhookTimestamp ?? ''}|${webhookSignature}`
+    await this.receive(ctx, { provider: 'polar', label: 'Polar', signature })
+  }
+
+  /**
+   * Pass a webhook to its provider. Providers send an event again after any status outside 2xx.
+   */
+  private async receive(
+    { request, response }: HttpContext,
+    { provider, label, signature, logDetails }: SignedWebhook
+  ): Promise<void> {
     try {
       const rawBody = request.raw()
 
@@ -160,23 +79,14 @@ export default class WebhookController {
         })
       }
 
-      const webhookId = request.header('webhook-id')
-      const webhookTimestamp = request.header('webhook-timestamp')
-      const webhookSignature = request.header('webhook-signature')
-
-      if (!webhookSignature) {
+      if (!signature) {
         return response.badRequest({
           error: 'InvalidSignature',
-          message: 'Missing Polar signature header',
+          message: `Missing ${label} signature header`,
         })
       }
 
-      // Encode all three Standard Webhooks headers as pipe-delimited string
-      // for the PaymentProvider interface that accepts a single signature param
-      const signature = `${webhookId ?? ''}|${webhookTimestamp ?? ''}|${webhookSignature}`
-
-      const { default: PolarProvider } = await import('#services/providers/polar_provider')
-      const paymentService = new PaymentService(new PolarProvider())
+      const paymentService = new PaymentService(await createPaymentProvider(provider))
       const result = await paymentService.processWebhook(rawBody, signature)
 
       response.json({
@@ -188,7 +98,7 @@ export default class WebhookController {
         message: result.message,
       })
     } catch (error) {
-      logger.error({ err: error }, 'Polar webhook processing failed')
+      logger.error({ err: error, ...logDetails }, `${label} webhook processing failed`)
 
       return response.badRequest({
         error: 'WebhookError',

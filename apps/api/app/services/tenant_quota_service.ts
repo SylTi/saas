@@ -1,9 +1,10 @@
+import { DateTime } from 'luxon'
 import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
+import type { ModelQueryBuilderContract } from '@adonisjs/lucid/types/model'
 import AuthToken from '#models/auth_token'
 import Tenant from '#models/tenant'
 import TenantInvitation from '#models/tenant_invitation'
 import TenantMembership from '#models/tenant_membership'
-import type SubscriptionTier from '#models/subscription_tier'
 
 export interface TenantQuotaLimits {
   members: number | null
@@ -154,25 +155,13 @@ export class TenantQuotaService {
     tenant: Tenant,
     trx?: TransactionClientContract
   ): Promise<TenantQuotaLimits> {
-    let memberLimit: number | null = tenant.maxMembers
-    let subscriptionLevel = 0
-    let tierDefaults: TierQuotaDefaults = {}
+    const subscriptionTier = await tenant.getSubscriptionTier(trx)
+    // A limit set on the tenant wins over the one of its tier
+    const memberLimit =
+      tenant.maxMembers !== null ? tenant.maxMembers : subscriptionTier.maxTeamMembers
+    const tierDefaults = extractTierQuotaDefaults(subscriptionTier.features)
 
-    try {
-      memberLimit = await tenant.getEffectiveMaxMembers(trx)
-    } catch {
-      // Keep fallback from tenant.maxMembers
-    }
-
-    try {
-      const subscriptionTier: SubscriptionTier = await tenant.getSubscriptionTier(trx)
-      subscriptionLevel = subscriptionTier.level
-      tierDefaults = extractTierQuotaDefaults(subscriptionTier.features)
-    } catch {
-      // Keep free-tier fallback level
-    }
-
-    const defaults = this.getDefaultTokenLimitsByTierLevel(subscriptionLevel)
+    const defaults = this.getDefaultTokenLimitsByTierLevel(subscriptionTier.level)
     const overrides = normalizeOverrides(tenant.quotaOverrides)
 
     return {
@@ -188,6 +177,20 @@ export class TenantQuotaService {
     }
   }
 
+  /**
+   * Invitations that can still be accepted. An expired invitation keeps the status
+   * 'pending' until someone opens it, so the expiry date must be checked too.
+   */
+  pendingInvitationsQuery(
+    tenantId: number,
+    trx?: TransactionClientContract
+  ): ModelQueryBuilderContract<typeof TenantInvitation> {
+    return TenantInvitation.query(trx ? { client: trx } : {})
+      .where('tenantId', tenantId)
+      .where('status', 'pending')
+      .where('expiresAt', '>', DateTime.now().toSQL())
+  }
+
   async getUsage(
     tenantId: number,
     userId: number,
@@ -201,11 +204,7 @@ export class TenantQuotaService {
           .where('tenantId', tenantId)
           .count('* as total')
           .first(),
-        TenantInvitation.query(queryOptions)
-          .where('tenantId', tenantId)
-          .where('status', 'pending')
-          .count('* as total')
-          .first(),
+        this.pendingInvitationsQuery(tenantId, trx).count('* as total').first(),
         AuthToken.query(queryOptions).where('tenantId', tenantId).count('* as total').first(),
         AuthToken.query(queryOptions)
           .where('tenantId', tenantId)

@@ -1,9 +1,8 @@
-import { indexPolicies } from '@adonisjs/bouncer'
 import { defineConfig } from '@adonisjs/core/app'
 import { indexEntities } from '@adonisjs/core/generators'
 
 export default defineConfig({
-  hooks: { init: [indexEntities(), indexPolicies()] },
+  hooks: { init: [indexEntities()] },
   /*
   |--------------------------------------------------------------------------
   | Experimental flags
@@ -32,7 +31,6 @@ export default defineConfig({
     () => import('@adonisjs/core/commands'),
     () => import('@adonisjs/lucid/commands'),
     () => import('@adonisjs/session/commands'),
-    () => import('@adonisjs/bouncer/commands'),
   ],
 
   /*
@@ -57,9 +55,18 @@ export default defineConfig({
     () => import('@adonisjs/session/session_provider'),
     () => import('@adonisjs/auth/auth_provider'),
     () => import('@adonisjs/ally/ally_provider'),
-    () => import('@adonisjs/bouncer/bouncer_provider'),
     () => import('@adonisjs/limiter/limiter_provider'),
     () => import('@adonisjs/shield/shield_provider'),
+    // Warns when the database role bypasses RLS, refuses to start when DB_ENFORCE_RLS is on
+    {
+      file: () => import('#providers/database_role_provider'),
+      environment: ['web'],
+    },
+    // Keeps plugin migration history valid when the checkout directory changes
+    {
+      file: () => import('#providers/plugin_migration_history_provider'),
+      environment: ['console'],
+    },
     // Plugin system boot - loads plugins, validates capabilities, mounts routes
     // Runs in web and test environments. In test, boot is skipped unless PLUGINS_BOOT_IN_TESTS=true.
     // Migrations run independently via database.ts config.
@@ -83,6 +90,11 @@ export default defineConfig({
     () => import('#start/limiter'),
     // Plugin routes mounting - MUST be after kernel.ts so named middleware are available
     () => import('#start/plugin_routes_mount'),
+    // Reports secrets that fall back to APP_KEY in production
+    {
+      file: () => import('#start/secret_warnings'),
+      environment: ['web'],
+    },
     // Dev: sync API port to frontend .env file
     () => import('#start/dev_port_sync').catch(() => {}),
   ],
@@ -99,12 +111,15 @@ export default defineConfig({
   tests: {
     suites: [
       {
-        files: ['tests/unit/**/*.spec.{ts,js}', '../plugins/*/tests/unit/**/*.spec.{ts,js}'],
+        files: ['tests/unit/**/*.spec.{ts,js}', '../../plugins/*/tests/unit/**/*.spec.{ts,js}'],
         name: 'unit',
         timeout: 2000,
       },
       {
-        files: ['tests/functional/**/*.spec.{ts,js}', '../plugins/*/tests/api/**/*.spec.{ts,js}'],
+        files: [
+          'tests/functional/**/*.spec.{ts,js}',
+          '../../plugins/*/tests/api/**/*.spec.{ts,js}',
+        ],
         name: 'functional',
         timeout: 30000,
       },

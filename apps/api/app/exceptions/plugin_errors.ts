@@ -66,13 +66,6 @@ export class PluginBootError extends Error {
 }
 
 /**
- * Type guard to check if error is PluginBootError.
- */
-export function isPluginBootError(error: unknown): error is PluginBootError {
-  return error instanceof PluginBootError
-}
-
-/**
  * Thrown when a plugin is not found.
  */
 export class PluginNotFoundError extends Error {
@@ -84,36 +77,6 @@ export class PluginNotFoundError extends Error {
     this.name = 'PluginNotFoundError'
     this.pluginId = pluginId
   }
-}
-
-/**
- * Type guard to check if error is PluginNotFoundError.
- */
-export function isPluginNotFoundError(error: unknown): error is PluginNotFoundError {
-  return error instanceof PluginNotFoundError
-}
-
-/**
- * Thrown when a plugin is disabled for a tenant.
- */
-export class PluginDisabledError extends Error {
-  readonly code = 'PLUGIN_DISABLED' as const
-  readonly pluginId: string
-  readonly tenantId: number
-
-  constructor(pluginId: string, tenantId: number) {
-    super(`Plugin "${pluginId}" is not enabled for tenant ${tenantId}`)
-    this.name = 'PluginDisabledError'
-    this.pluginId = pluginId
-    this.tenantId = tenantId
-  }
-}
-
-/**
- * Type guard to check if error is PluginDisabledError.
- */
-export function isPluginDisabledError(error: unknown): error is PluginDisabledError {
-  return error instanceof PluginDisabledError
 }
 
 /**
@@ -130,34 +93,4 @@ export class PluginCapabilityError extends Error {
     this.pluginId = pluginId
     this.capability = capability
   }
-}
-
-/**
- * Type guard to check if error is PluginCapabilityError.
- */
-export function isPluginCapabilityError(error: unknown): error is PluginCapabilityError {
-  return error instanceof PluginCapabilityError
-}
-
-/**
- * Thrown when a plugin is quarantined (failed boot).
- */
-export class PluginQuarantinedError extends Error {
-  readonly code = 'PLUGIN_QUARANTINED' as const
-  readonly pluginId: string
-  readonly reason: string
-
-  constructor(pluginId: string, reason: string) {
-    super(`Plugin "${pluginId}" is quarantined: ${reason}`)
-    this.name = 'PluginQuarantinedError'
-    this.pluginId = pluginId
-    this.reason = reason
-  }
-}
-
-/**
- * Type guard to check if error is PluginQuarantinedError.
- */
-export function isPluginQuarantinedError(error: unknown): error is PluginQuarantinedError {
-  return error instanceof PluginQuarantinedError
 }

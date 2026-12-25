@@ -119,29 +119,6 @@ export class NamespaceRegistry {
   }
 
   /**
-   * Get all registered namespaces.
-   */
-  getAllNamespaces(): string[] {
-    return Array.from(this.namespaces.keys())
-  }
-
-  /**
-   * Get all registrations.
-   */
-  getAllRegistrations(): NamespaceRegistration[] {
-    return Array.from(this.namespaces.values())
-  }
-
-  /**
-   * Get namespaces registered by a specific plugin.
-   */
-  getPluginNamespaces(pluginId: string): string[] {
-    return this.getAllRegistrations()
-      .filter((r) => r.pluginId === pluginId)
-      .map((r) => r.namespace)
-  }
-
-  /**
    * Clear all registrations. Used for testing.
    */
   clear(): void {

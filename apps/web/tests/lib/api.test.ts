@@ -1,5 +1,16 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { api, ApiError, billingApi, setTenantId } from '@/lib/api'
+import {
+  adminTenantsApi,
+  adminUsersApi,
+  api,
+  ApiError,
+  authTokensApi,
+  billingApi,
+  invitationsApi,
+  logoutEverywhere,
+  setTenantId,
+  tenantsApi,
+} from '@/lib/api'
 
 const mockFetch = vi.fn()
 const originalFetch = globalThis.fetch
@@ -93,6 +104,52 @@ describe('api client essentials', () => {
     )
   })
 
+  it('PUT includes XSRF header and body', async () => {
+    mockFetch.mockResolvedValue({ ok: true, json: async () => ({ data: { id: 1 } }) })
+
+    await expect(api.put('/api/v1/tenants/1', { name: 'New' })).resolves.toEqual({ data: { id: 1 } })
+
+    expect(mockFetch).toHaveBeenCalledWith('http://localhost:3333/api/v1/tenants/1', {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        'X-XSRF-TOKEN': 'test-xsrf',
+      },
+      credentials: 'include',
+      body: JSON.stringify({ name: 'New' }),
+    })
+  })
+
+  it('GET sends no XSRF token', async () => {
+    mockFetch.mockResolvedValue({ ok: true, json: async () => ({ data: [] }) })
+
+    await api.get('/api/v1/tenants')
+
+    expect(mockFetch).toHaveBeenCalledTimes(1)
+    expect(mockFetch.mock.calls[0][1].headers).not.toHaveProperty('X-XSRF-TOKEN')
+  })
+
+  it('reads a missing list as empty and refuses a missing object', async () => {
+    mockFetch.mockResolvedValue({ ok: true, json: async () => ({}) })
+
+    await expect(tenantsApi.list()).resolves.toEqual([])
+    await expect(tenantsApi.get(1)).rejects.toThrow('Failed to get tenant')
+  })
+
+  it.each([
+    [{ pluginId: 'a&b' }, 'pluginId=a%26b'],
+    [{ pluginId: 'notes', kind: 'mcp' }, 'pluginId=notes&kind=mcp'],
+  ])('names the plugin and kind of auth tokens in the query', async (params, query) => {
+    mockFetch.mockResolvedValue({ ok: true, json: async () => ({ data: [] }) })
+
+    await authTokensApi.list(params)
+    await authTokensApi.revoke('t1', params)
+
+    const base = 'http://localhost:3333/api/v1/auth-tokens'
+    expect(mockFetch.mock.calls.map(([url]) => url)).toEqual([`${base}?${query}`, `${base}/t1?${query}`])
+  })
+
   it('throws ApiError and preserves validation payload on non-2xx', async () => {
     mockFetch.mockResolvedValue({
       ok: false,
@@ -122,6 +179,60 @@ describe('api client essentials', () => {
     expect(mockFetch).toHaveBeenCalledWith(
       'http://localhost:3333/api/v1/users/1',
       expect.objectContaining({ method: 'DELETE' })
+    )
+  })
+
+  it('keeps the status code when an error response is not JSON', async () => {
+    mockFetch.mockResolvedValue(new Response('<html>Bad Gateway</html>', { status: 502 }))
+
+    await expect(api.get('/api/v1/auth/me')).rejects.toMatchObject({
+      name: 'ApiError',
+      statusCode: 502,
+      message: 'An error occurred',
+    })
+  })
+
+  it('encodes invitation tokens in every invitation path', async () => {
+    mockFetch.mockImplementation(async () => new Response('{"data":{}}', { status: 200 }))
+
+    await invitationsApi.getByToken('../x?y')
+    await invitationsApi.accept('../x?y')
+    await invitationsApi.decline('../x?y')
+
+    const base = 'http://localhost:3333/api/v1/invitations/..%2Fx%3Fy'
+    expect(mockFetch.mock.calls.map(([url]) => url)).toEqual([base, `${base}/accept`, `${base}/decline`])
+  })
+
+  it.each([
+    ['users', adminUsersApi],
+    ['tenants', adminTenantsApi],
+  ])('lists one page of %s with its position in the list', async (path, client) => {
+    const page = { data: [{ id: 1 }], meta: { total: 21, perPage: 20, currentPage: 2, lastPage: 2 } }
+    mockFetch.mockResolvedValue({ ok: true, json: async () => page })
+
+    await expect(client.listPage(2)).resolves.toEqual(page)
+    expect(mockFetch.mock.calls[0][0]).toBe(`http://localhost:3333/api/v1/admin/${path}?page=2`)
+  })
+
+  it('names the tenant when it validates a discount code', async () => {
+    mockFetch.mockResolvedValue({ ok: true, json: async () => ({ data: { valid: true } }) })
+
+    await billingApi.validateDiscountCode('SAVE10', 31, 7)
+
+    expect(mockFetch).toHaveBeenCalledWith(
+      'http://localhost:3333/api/v1/billing/validate-discount-code',
+      expect.objectContaining({ body: JSON.stringify({ code: 'SAVE10', priceId: 31, tenantId: 7 }) })
+    )
+  })
+
+  it('signs out everywhere', async () => {
+    mockFetch.mockResolvedValue({ ok: true, json: async () => ({ message: 'done' }) })
+
+    await logoutEverywhere()
+
+    expect(mockFetch).toHaveBeenCalledWith(
+      'http://localhost:3333/api/v1/auth/logout-all',
+      expect.objectContaining({ method: 'POST' })
     )
   })
 })

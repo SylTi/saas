@@ -6,21 +6,13 @@
  */
 
 import type { NavItem, NavItemsContext, NavLinksConfig } from './types.js'
-import { navLinksText, translations } from './translations.js'
+import { translations } from './translations.js'
 
 /**
  * Default configuration.
  */
 const defaultConfig: NavLinksConfig = {
-  links: [
-    {
-      id: 'custom-docs',
-      label: navLinksText('defaults.documentation'),
-      href: '/docs',
-      icon: 'book',
-      order: 100,
-    },
-  ],
+  links: [],
   position: 'end',
 }
 

@@ -85,4 +85,12 @@ describe('auth lib essentials', () => {
     )
     expect(oauthApi.getLinkUrl('github')).toBe('http://localhost:3333/api/v1/auth/oauth/github/link')
   })
+
+  it('encodes the verification token so it cannot change the endpoint', async () => {
+    vi.mocked(api.get).mockResolvedValue({})
+
+    await authApi.verifyEmail('../x?y')
+
+    expect(api.get).toHaveBeenCalledWith('/api/v1/auth/verify-email/..%2Fx%3Fy')
+  })
 })

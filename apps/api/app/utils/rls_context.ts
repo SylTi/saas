@@ -1,3 +1,5 @@
+import { HttpContext } from '@adonisjs/core/http'
+import logger from '@adonisjs/core/services/logger'
 import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
 
 /**
@@ -30,7 +32,9 @@ import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
  *
  * @param trx - The transaction to set context on
  * @param tenantId - The tenant ID to set (required for tenant-scoped tables)
- * @param userId - Optional user ID (for user-scoped tables, defaults to 0 = system)
+ * @param userId - Optional user ID (for user-scoped tables, defaults to 0 = system).
+ *   The system identity reaches the core tables of every tenant: never hand such a
+ *   transaction to code that serves an anonymous request, see setTenantOnlyRlsContext()
  */
 export async function setRlsContext(
   trx: TransactionClientContract,
@@ -47,6 +51,49 @@ export async function setRlsContext(
 }
 
 /**
+ * Set RLS context for work of a tenant that has no acting user: anonymous requests, plugin
+ * jobs. It is not the system identity, whose user ID (0) opens the core tables of every
+ * tenant. An empty user ID reads as NULL in the policies, which matches nobody, so only the
+ * conditions on the tenant can grant access.
+ */
+export async function setTenantOnlyRlsContext(
+  trx: TransactionClientContract,
+  tenantId: number
+): Promise<void> {
+  await trx.rawQuery(
+    "SELECT set_config('app.tenant_id', ?, true), set_config('app.user_id', '', true)",
+    [String(tenantId)]
+  )
+}
+
+/**
+ * Set RLS context for work on a tenant that does not need the system identity.
+ *
+ * A transaction that is already bound to the tenant keeps its context: it may be the one that
+ * a plugin queries in parallel, and those queries would run with whatever is set here.
+ *
+ * @param userId - User to act for when the context has to be set; nobody when omitted
+ */
+export async function ensureTenantRlsContext(
+  trx: TransactionClientContract,
+  tenantId: number,
+  userId?: number
+): Promise<void> {
+  const { rows } = await trx.rawQuery<{ rows: Array<{ tenant_id: string | null }> }>(
+    "SELECT current_setting('app.tenant_id', true) AS tenant_id"
+  )
+  if (rows[0]?.tenant_id === String(tenantId)) {
+    return
+  }
+
+  if (userId === undefined) {
+    await setTenantOnlyRlsContext(trx, tenantId)
+  } else {
+    await setRlsContext(trx, tenantId, userId)
+  }
+}
+
+/**
  * Set RLS context for system operations that don't have a specific tenant.
  * This sets user_id=0 and tenant_id=0 as the SYSTEM IDENTITY.
  *
@@ -60,8 +107,23 @@ export async function setRlsContext(
  *
  * After determining the tenant, call setRlsContext(trx, tenantId) to
  * switch to proper tenant-scoped context.
+ *
+ * This is the only way to get cross-tenant access, so every use is logged with the
+ * request and the user it was made for.
  */
 export async function setSystemRlsContext(trx: TransactionClientContract): Promise<void> {
   await trx.rawQuery("SELECT set_config('app.user_id', '0', true)")
   await trx.rawQuery("SELECT set_config('app.tenant_id', '0', true)")
+
+  const ctx = HttpContext.get()
+  logger.info(
+    {
+      event: 'rls.system_context',
+      requestId: ctx?.request.id(),
+      userId: ctx?.auth?.user?.id,
+      // The pattern, not the URL: some URLs contain a secret token
+      route: ctx?.route?.pattern,
+    },
+    'Cross-tenant database context opened'
+  )
 }

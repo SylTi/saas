@@ -66,7 +66,8 @@ export default class Tenant extends BaseModel {
   })
   declare quotaOverrides: TenantQuotaOverrides | null
 
-  @column()
+  // PostgreSQL returns numeric columns as strings
+  @column({ consume: (value: string | number) => Number(value) })
   declare balance: number
 
   @column()
@@ -94,43 +95,16 @@ export default class Tenant extends BaseModel {
   }
 
   /**
-   * Get all subscriptions for this tenant (including history)
-   *
-   * @param trx - Optional transaction client with RLS context set
-   */
-  async getSubscriptions(trx?: TransactionClientContract): Promise<Subscription[]> {
-    return Subscription.getAllForTenant(this.id, trx)
-  }
-
-  /**
-   * Get the active subscription tier for this tenant
+   * Get the tier of the active, unexpired subscription of this tenant, else the default tier
    *
    * @param trx - Optional transaction client with RLS context set
    */
   async getSubscriptionTier(trx?: TransactionClientContract): Promise<SubscriptionTier> {
-    const queryOptions = trx ? { client: trx } : {}
-    const subscription = await Subscription.query(queryOptions)
-      .where('tenantId', this.id)
-      .where('status', 'active')
-      .preload('tier')
-      .orderBy('createdAt', 'desc')
-      .first()
-
-    if (subscription && subscription.tier) {
+    const subscription = await this.getActiveSubscription(trx)
+    if (subscription?.tier && !subscription.isExpired()) {
       return subscription.tier
     }
-    return SubscriptionTier.getFreeTier(trx)
-  }
-
-  /**
-   * Check if tenant's subscription is expired
-   *
-   * @param trx - Optional transaction client with RLS context set
-   */
-  async isSubscriptionExpired(trx?: TransactionClientContract): Promise<boolean> {
-    const subscription = await this.getActiveSubscription(trx)
-    if (!subscription) return false
-    return subscription.isExpired()
+    return SubscriptionTier.getDefaultTier(trx)
   }
 
   /**
@@ -141,63 +115,22 @@ export default class Tenant extends BaseModel {
    */
   async hasAccessToTier(tier: SubscriptionTier, trx?: TransactionClientContract): Promise<boolean> {
     const currentTier = await this.getSubscriptionTier(trx)
-    if (await this.isSubscriptionExpired(trx)) {
-      const freeTier = await SubscriptionTier.getFreeTier(trx)
-      return freeTier.hasAccessToTier(tier)
-    }
     return currentTier.hasAccessToTier(tier)
   }
 
   /**
-   * Check if tenant has access to a tier by slug
-   *
-   * @param tierSlug - The tier slug to check access for
-   * @param trx - Optional transaction client with RLS context set
-   */
-  async hasAccessToTierBySlug(tierSlug: string, trx?: TransactionClientContract): Promise<boolean> {
-    const tier = await SubscriptionTier.findBySlugOrFail(tierSlug, trx)
-    return this.hasAccessToTier(tier, trx)
-  }
-
-  /**
-   * Get effective max members based on subscription tier
-   *
-   * @param trx - Optional transaction client with RLS context set
-   */
-  async getEffectiveMaxMembers(trx?: TransactionClientContract): Promise<number | null> {
-    if (this.maxMembers !== null) return this.maxMembers
-    const tier = await this.getSubscriptionTier(trx)
-    return tier.maxTeamMembers
-  }
-
-  /**
-   * Check if tenant can add more members
-   *
-   * @param currentMemberCount - Current number of members
-   * @param trx - Optional transaction client with RLS context set
-   */
-  async canAddMember(
-    currentMemberCount: number,
-    trx?: TransactionClientContract
-  ): Promise<boolean> {
-    const max = await this.getEffectiveMaxMembers(trx)
-    if (max === null) return true // unlimited
-    return currentMemberCount < max
-  }
-
-  /**
-   * Add credit to tenant's balance
+   * Add credit to tenant's balance. Amounts in different currencies are never added up: a
+   * balance only takes on another currency while it is empty.
    */
   async addCredit(amount: number, currency?: string): Promise<number> {
-    if (this.balanceCurrency && currency && currency !== this.balanceCurrency) {
-      throw new CurrencyMismatchError(this.balanceCurrency, currency)
-    }
+    const creditCurrency = (currency || this.balanceCurrency || 'usd').toLowerCase()
     const currentBalance = Number(this.balance) || 0
+    if (currentBalance !== 0 && this.balanceCurrency?.toLowerCase() !== creditCurrency) {
+      throw new CurrencyMismatchError(this.balanceCurrency, creditCurrency)
+    }
     const creditAmount = Number(amount) || 0
     this.balance = currentBalance + creditAmount
-    if (!this.balanceCurrency) {
-      this.balanceCurrency = currency || 'usd'
-    }
+    this.balanceCurrency = creditCurrency
     await this.save()
     return this.balance
   }
@@ -217,12 +150,5 @@ export default class Tenant extends BaseModel {
    */
   isPersonal(): boolean {
     return this.type === 'personal'
-  }
-
-  /**
-   * Check if this is a team tenant
-   */
-  isTeam(): boolean {
-    return this.type === 'team'
   }
 }

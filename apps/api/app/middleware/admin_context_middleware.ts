@@ -1,6 +1,7 @@
 import type { HttpContext } from '@adonisjs/core/http'
 import type { NextFn } from '@adonisjs/core/types/http'
-import db from '@adonisjs/lucid/services/db'
+import { runRequestTransaction } from '#utils/request_transaction'
+import { setSystemRlsContext } from '#utils/rls_context'
 
 /**
  * Admin Context Middleware
@@ -17,8 +18,8 @@ import db from '@adonisjs/lucid/services/db'
  *
  * IMPLEMENTATION:
  * Sets ctx.tenantDb which BaseModel uses automatically for all queries.
- * This overrides any authDb set by AuthContextMiddleware since BaseModel
- * prefers tenantDb over authDb (see base_model.ts line 26).
+ * When AuthContextMiddleware already opened the request transaction, that
+ * transaction is reused and switched to the system context.
  *
  * USAGE:
  * Apply after auth and admin middleware to ensure user is authenticated admin:
@@ -29,12 +30,10 @@ export default class AdminContextMiddleware {
     // Wrap entire request in a transaction with system RLS context
     // Using is_local=true ensures context is transaction-scoped, not connection-scoped
     // This prevents privilege leakage if the connection is returned to the pool
-    await db.transaction(async (trx) => {
-      await trx.rawQuery("SELECT set_config('app.user_id', '0', true)")
-      await trx.rawQuery("SELECT set_config('app.tenant_id', '0', true)")
+    await runRequestTransaction(ctx, async (trx) => {
+      await setSystemRlsContext(trx)
 
       // Set tenantDb which BaseModel uses for automatic RLS binding
-      // This overrides authDb since BaseModel prefers tenantDb
       ctx.tenantDb = trx
 
       await next()

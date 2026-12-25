@@ -69,6 +69,10 @@ describe('FILTER_HOOKS constants', () => {
     expect(FILTER_HOOKS['dashboard:widgets']).toBe('dashboard:widgets')
     expect(FILTER_HOOKS['dashboard:stats']).toBe('dashboard:stats')
   })
+
+  it('has the notification delivery hook', () => {
+    expect(FILTER_HOOKS['notification:deliver']).toBe('notification:deliver')
+  })
 })
 
 describe('HOOK_PRIORITY constants', () => {

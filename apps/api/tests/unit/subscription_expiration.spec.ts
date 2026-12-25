@@ -1,8 +1,11 @@
 import { test } from '@japa/runner'
 import db from '@adonisjs/lucid/services/db'
+import logger from '@adonisjs/core/services/logger'
+import { DateTime } from 'luxon'
 import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
 import Subscription from '#models/subscription'
 import SubscriptionTier from '#models/subscription_tier'
+import Tenant from '#models/tenant'
 import sinon from 'sinon'
 import MailService from '#services/mail_service'
 import SubscriptionService from '#services/subscription_service'
@@ -27,19 +30,11 @@ test.group('Subscription expiration notification', (group) => {
 
     const defaultTier = new SubscriptionTier()
     defaultTier.id = 1
-    const tierQuery = {
-      where: sinon.stub().returnsThis(),
-      orderBy: sinon.stub().returnsThis(),
-      first: sinon.stub().resolves(defaultTier),
-      firstOrFail: sinon.stub().resolves(defaultTier),
-    }
-    sinon
-      .stub(SubscriptionTier, 'query')
-      .returns(tierQuery as unknown as ReturnType<typeof SubscriptionTier.query>)
+    sinon.stub(SubscriptionTier, 'getFreeTierOrNull').resolves(defaultTier)
     const selected = Promise.resolve([])
     const query = {
       where: sinon.stub().returnsThis(),
-      whereNot: sinon.stub().returnsThis(),
+      whereHas: sinon.stub().returnsThis(),
       whereNotNull: sinon.stub().returnsThis(),
       orderBy: sinon.stub().returnsThis(),
       forUpdate: sinon.stub().returnsThis(),
@@ -55,6 +50,73 @@ test.group('Subscription expiration notification', (group) => {
     assert.isTrue(select.calledOnceWithExactly({ client: trx }))
     assert.isTrue(query.orderBy.calledOnceWithExactly('id', 'asc'))
     assert.isTrue(query.forUpdate.calledOnceWithExactly())
+  })
+
+  test('expires local subscriptions and only reports overdue provider subscriptions', async ({
+    assert,
+  }) => {
+    const trx = { rawQuery: sinon.stub().resolves() } as unknown as TransactionClientContract
+    sinon
+      .stub(db, 'transaction')
+      .callsFake((async (callback: (client: TransactionClientContract) => Promise<void>) =>
+        callback(trx)) as typeof db.transaction)
+    const defaultTier = Object.assign(new SubscriptionTier(), { id: 1 })
+    sinon.stub(SubscriptionTier, 'getFreeTierOrNull').resolves(defaultTier)
+
+    const createRow = (
+      id: number,
+      daysOverdue: number,
+      providerId: string | null
+    ): Subscription => {
+      const row = new Subscription()
+      Object.assign(row, {
+        id,
+        status: 'active',
+        expiresAt: DateTime.now().minus({ days: daysOverdue }),
+        providerSubscriptionId: providerId,
+      })
+      row.$setRelated('tier', Object.assign(new SubscriptionTier(), { name: 'Professional' }))
+      row.$setRelated(
+        'tenant',
+        Object.assign(new Tenant(), {
+          id: id * 10,
+          name: `Workspace ${id}`,
+          owner: { email: `owner${id}@example.test`, fullName: null },
+        })
+      )
+      return row
+    }
+    const local = createRow(1, 1, null)
+    const renewing = createRow(2, 1, 'sub_renewing')
+    const overdue = createRow(3, 5, 'sub_overdue')
+    const selected = Promise.resolve([local, renewing, overdue])
+    sinon.stub(Subscription, 'query').returns({
+      where: sinon.stub().returnsThis(),
+      whereHas: sinon.stub().returnsThis(),
+      whereNotNull: sinon.stub().returnsThis(),
+      orderBy: sinon.stub().returnsThis(),
+      forUpdate: sinon.stub().returnsThis(),
+      preload: sinon.stub().returnsThis(),
+      then: selected.then.bind(selected),
+    } as unknown as ReturnType<typeof Subscription.query>)
+    sinon.stub(Subscription.prototype, 'useTransaction').returnsThis()
+    const save = sinon.stub(Subscription.prototype, 'save').resolvesThis()
+    const warn = sinon.stub(logger, 'warn')
+
+    const expired = await new SubscriptionService().processExpiredSubscriptions()
+
+    assert.deepEqual(
+      expired.map(({ tenantId }) => tenantId),
+      [10]
+    )
+    assert.deepEqual(
+      [local, renewing, overdue].map(({ status }) => status),
+      ['expired', 'active', 'active']
+    )
+    // The expired row and the free one that replaces it
+    assert.equal(save.callCount, 2)
+    assert.isTrue(warn.calledOnce)
+    assert.deepEqual(warn.firstCall.args[0], { subscriptionIds: [3] })
   })
 
   test('sends notice through the mail service', async ({ assert }) => {
@@ -89,7 +151,7 @@ test.group('Subscription expiration notification', (group) => {
     )
   })
 
-  test('names the default plan and explains how to select the workspace', async ({ assert }) => {
+  test('says the paid plan ended and how to select the workspace', async ({ assert }) => {
     const send = sinon.stub(MailService.prototype, 'send').resolves({ success: true })
     sinon.stub(console, 'warn')
 
@@ -101,8 +163,8 @@ test.group('Subscription expiration notification', (group) => {
     )
 
     const [{ html, text }] = send.firstCall.args
-    assert.include(html, 'default plan')
-    assert.include(text, 'default plan')
+    assert.include(html, 'no longer has a paid plan')
+    assert.include(text, 'no longer has a paid plan')
     assert.include(html, 'Professional')
     assert.include(text, 'Professional')
     assert.include(

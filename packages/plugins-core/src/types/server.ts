@@ -6,7 +6,7 @@
  */
 
 import type { PluginManifest } from './manifest.js'
-import type { HookListenerRegistry } from './hooks.js'
+import type { HookDispatchResult, HookListenerRegistry } from './hooks.js'
 
 /**
  * Opaque DB client bound to tenant RLS context by the host runtime.
@@ -18,11 +18,18 @@ export type TenantScopedDbClient = unknown
  * Host runtimes may provide a richer object.
  */
 export interface PluginHttpContext {
+  /** Tenant the signed-in user is a member of. Absent on public routes: see plugin.tenantId */
   tenant?: { id: number }
   auth?: { user?: { id: number } }
+  /**
+   * Request transaction bound to the tenant. Absent on tenantless public routes. On public
+   * tenant routes and in jobs it has no acting user, so it does not reach the `tenants` table
+   */
   tenantDb?: TenantScopedDbClient
   plugin?: {
     id: string
+    /** Set on public tenant routes, where `tenant` is absent: the tenant of the request. It has the plugin enabled */
+    tenantId?: number
     grantedCapabilities: string[]
     state?: {
       config?: Record<string, unknown> | null
@@ -33,7 +40,10 @@ export interface PluginHttpContext {
 
 export type RouteFeatureOptions = {
   requiredFeatures?: string[]
+  /** Reachable without signing in. The tenant comes from the request and must have the plugin enabled. */
   public?: boolean
+  /** Public route that serves no tenant: the handler gets neither a tenant nor a tenantDb */
+  tenantless?: boolean
 }
 
 /**
@@ -67,11 +77,93 @@ export interface RoutesRegistrar {
   ): Promise<void>
 }
 
+export interface PluginLogMethod {
+  (message: string): void
+  (details: object, message: string): void
+}
+
+export interface PluginLogger {
+  info: PluginLogMethod
+  warn: PluginLogMethod
+  error: PluginLogMethod
+}
+
 /**
- * Background job registration contract (implementation-defined).
+ * What a job handler receives: one run for one tenant. `core.forRequest()`, `featurePolicy`
+ * and `audit` accept it like a route context. There is no signed-in user, so `billing` and
+ * `authTokens` refuse it.
+ */
+export interface PluginJobContext extends PluginHttpContext {
+  jobName: string
+  tenant: { id: number }
+  plugin: NonNullable<PluginHttpContext['plugin']> & { tenantId: number }
+  /** Names the plugin, the job and the tenant in every line */
+  logger: PluginLogger
+}
+
+/**
+ * Background job registration contract ("app:jobs").
  */
 export interface JobsRegistrar {
-  register(name: string, handler: (payload: unknown) => Promise<void> | void): void
+  /**
+   * The handler is called once per run for each tenant that has the plugin enabled, in a
+   * transaction of its own (`tenantDb`) that is rolled back when the handler throws.
+   * Throws when the plugin already registered a job with this name.
+   */
+  register(name: string, handler: (job: PluginJobContext) => Promise<void> | void): void
+}
+
+export type PluginHttpRequestOptions = {
+  /** Defaults to GET */
+  method?: 'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'OPTIONS'
+  headers?: Record<string, string>
+  body?: string | Uint8Array
+  /** For the whole exchange, name resolution and body included. Default 10 000, at most 60 000 */
+  timeoutMs?: number
+  /** Default 1 MiB, at most 10 MiB */
+  maxResponseBytes?: number
+}
+
+export type PluginHttpResponse = {
+  status: number
+  /** True for a 2xx status. Redirects are returned, not followed */
+  ok: boolean
+  /** Lower-case names; repeated headers are joined with ", " */
+  headers: Record<string, string>
+  /** Decoded as UTF-8 */
+  body: string
+  /** True when the body was longer than maxResponseBytes: `body` holds its beginning */
+  truncated: boolean
+}
+
+/**
+ * Outbound HTTP for plugins ("app:http"). Use it instead of `fetch` for every URL that a
+ * tenant or a user can influence. Failures are OutboundRequestErrors.
+ */
+export interface PluginHttpService {
+  request(url: string, options?: PluginHttpRequestOptions): Promise<PluginHttpResponse>
+  /** Runs the checks of `request` without sending anything, to validate a URL being saved */
+  assertUrlAllowed(url: string): Promise<void>
+}
+
+export type OutboundRequestErrorCode =
+  /** The host policy refuses this request: sending it again cannot succeed */
+  | 'E_OUTBOUND_REFUSED'
+  | 'E_OUTBOUND_TIMEOUT'
+  /** Name resolution, connection, TLS or protocol failure */
+  | 'E_OUTBOUND_NETWORK'
+
+/**
+ * Error of an outbound request that got no response.
+ */
+export class OutboundRequestError extends Error {
+  readonly code: OutboundRequestErrorCode
+
+  constructor(code: OutboundRequestErrorCode, message: string) {
+    super(message)
+    this.name = 'OutboundRequestError'
+    this.code = code
+  }
 }
 
 /**
@@ -185,16 +277,41 @@ export type NotificationPayload = {
   meta?: Record<string, unknown>
 }
 
-export interface NotificationsFacade {
-  send(notification: NotificationPayload): Promise<void>
-  sendBatch(notifications: NotificationPayload[]): Promise<void>
+export type NotificationResult = {
+  /** 'suppressed' when a listener of `notification:deliver` refused it: nothing was created */
+  status: 'delivered' | 'suppressed'
 }
 
+/**
+ * The notification a listener of the `notification:deliver` filter decides about.
+ */
+export type NotificationDeliveryRequest = {
+  tenantId: number
+  recipientId: number
+  type: string
+}
+
+export interface NotificationsFacade {
+  send(notification: NotificationPayload): Promise<NotificationResult>
+  /** One result per notification, in the same order */
+  sendBatch(notifications: NotificationPayload[]): Promise<NotificationResult[]>
+}
+
+/**
+ * Hooks dispatched here belong to the tenant of the request: only the plugins enabled for
+ * it handle them, whatever tenant the arguments name.
+ */
 export interface HooksFacade {
-  dispatchAction(hook: string, ...args: unknown[]): Promise<void>
+  /** Tells how many handlers ran. Never rejects because of a handler */
+  dispatchAction(hook: string, ...args: unknown[]): Promise<HookDispatchResult>
   applyFilters<T>(hook: string, initial: T, ...args: unknown[]): Promise<T>
 }
 
+/**
+ * A facade is null when its capability is not granted. On public tenant routes `hooks` and
+ * `notifications` work as usual; the methods of `users`, `resources` and `permissions` throw
+ * PluginActorRequiredError. On tenantless routes every facade is null.
+ */
 export interface RequestScopedFacades {
   grantedCapabilities: ReadonlySet<string>
   hasCapability(capabilityId: string): boolean
@@ -209,6 +326,18 @@ export interface CoreFacadeFactory {
   forRequest(ctx: PluginHttpContext): RequestScopedFacades
   permissions: BootPermissionsRegistrar | null
   deploymentGrantedCapabilities: ReadonlySet<string>
+}
+
+/**
+ * Tells whether the plugin is enabled for a tenant. For code the core does not check: the
+ * handlers of tenantless hooks and routes.
+ */
+export interface PluginStateService {
+  /**
+   * Only about the calling plugin. False for an unknown or deleted tenant. For another tenant
+   * than the caller's it uses one of a few connections kept for this: do not call it in a loop.
+   */
+  isEnabledForTenant(tenantId: number): Promise<boolean>
 }
 
 export interface PluginFeaturePolicyService {
@@ -273,7 +402,8 @@ export type PluginPurchaseDTO = {
 
 export type PluginPurchaseFulfillmentContext = {
   /**
-   * The webhook transaction, with RLS bound to the purchase tenant.
+   * The webhook transaction, with RLS bound to the purchase tenant and no acting user:
+   * like in a public route, it only reaches rows that belong to the tenant.
    * Write fulfilment (e.g. credits) through it: if the handler throws, the
    * purchase and the webhook are rolled back and the provider retries.
    */
@@ -336,6 +466,76 @@ export interface PluginBillingService {
 }
 
 /**
+ * Checks the capabilities granted to the plugin for the current request.
+ */
+export interface PluginEntitlementsService {
+  has(capability: string, ctx: Pick<PluginHttpContext, 'plugin'>): boolean
+  /** Throws when the capability is not granted */
+  require(capability: string, ctx: Pick<PluginHttpContext, 'plugin'>): void
+}
+
+export type PluginAuditEvent = {
+  action: string
+  resourceType: string
+  resourceId?: string | number
+  metadata?: Record<string, unknown>
+}
+
+/**
+ * Records audit events of the plugin. Only accepts the host-issued route context, which
+ * names the tenant.
+ */
+export interface PluginAuditService {
+  record(ctx: PluginHttpContext, event: PluginAuditEvent): Promise<void>
+}
+
+export type PluginAuthTokenDTO = {
+  id: string
+  kind: string
+  name: string
+  scopes: string[]
+  metadata: Record<string, unknown> | null
+  lastUsedAt: string | null
+  expiresAt: string | null
+  createdAt: string
+}
+
+export type PluginAuthTokenValidation =
+  | { valid: true; token: PluginAuthTokenDTO; tenantId: number; userId: number }
+  | { valid: false; error: string }
+
+/**
+ * Integration tokens owned by the plugin. Methods only accept the host-issued route context.
+ * Only tenant owners and admins may name another user.
+ */
+export interface PluginAuthTokensService {
+  listTokens(
+    ctx: PluginHttpContext,
+    input?: { kind?: string; userId?: number }
+  ): Promise<PluginAuthTokenDTO[]>
+  /** `tokenValue` is only available here */
+  createToken(
+    ctx: PluginHttpContext,
+    input: {
+      userId?: number
+      kind: string
+      name: string
+      scopes: string[]
+      expiresAt?: string | null
+      metadata?: Record<string, unknown> | null
+    }
+  ): Promise<{ token: PluginAuthTokenDTO; tokenValue: string }>
+  revokeToken(
+    ctx: PluginHttpContext,
+    input: { tokenId: string; kind?: string; userId?: number }
+  ): Promise<boolean>
+  validateToken(
+    ctx: PluginHttpContext,
+    input: { tokenValue: string; kind?: string; requiredScopes?: string[] }
+  ): Promise<PluginAuthTokenValidation>
+}
+
+/**
  * Plugin server registration context.
  */
 export interface ServerPluginContext {
@@ -343,12 +543,38 @@ export interface ServerPluginContext {
   manifest: PluginManifest
   routes: RoutesRegistrar
   hooks: HookListenerRegistry
+  pluginState: PluginStateService
+  entitlements: PluginEntitlementsService
+  audit: PluginAuditService
+  authTokens: PluginAuthTokensService
   authz: AuthzServiceContract
   db: TenantScopedDbClient
   jobs: JobsRegistrar
+  http: PluginHttpService
   featurePolicy: PluginFeaturePolicyService
   billing: PluginBillingService
   core: CoreFacadeFactory | null
+}
+
+/**
+ * Error thrown when a public route uses a service that needs a signed-in tenant member.
+ */
+export class PluginActorRequiredError extends Error {
+  readonly code = 'E_PLUGIN_ACTOR_REQUIRED' as const
+  readonly status = 403 as const
+  readonly pluginId: string
+  readonly service: string
+
+  constructor(pluginId: string, service: string) {
+    super(`Plugin service "${service}" needs a signed-in user and is not available on public routes`)
+    this.name = 'PluginActorRequiredError'
+    this.pluginId = pluginId
+    this.service = service
+  }
+
+  toResponse(): { error: string; message: string } {
+    return { error: this.code, message: this.message }
+  }
 }
 
 /**

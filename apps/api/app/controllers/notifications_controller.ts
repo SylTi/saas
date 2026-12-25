@@ -1,10 +1,11 @@
 import type { HttpContext } from '@adonisjs/core/http'
 import type Notification from '#models/notification'
 import { notificationService } from '#services/notifications/notification_service'
+import { MAX_DATABASE_ID } from '#utils/route_id'
 
 function parsePositiveInteger(value: unknown): number | null {
   const parsed = Number(value)
-  if (!Number.isInteger(parsed) || parsed < 1) {
+  if (!Number.isInteger(parsed) || parsed < 1 || parsed > MAX_DATABASE_ID) {
     return null
   }
   return parsed

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Building2, Check, ChevronsUpDown, Plus, User } from "lucide-react";
 import { Button } from "@saas/ui/button";
@@ -14,9 +14,10 @@ import {
 } from "@saas/ui/dropdown-menu";
 import { useAuth } from "@/contexts/auth-context";
 import { useI18n } from "@/contexts/i18n-context";
-import { tenantsApi, ApiError } from "@/lib/api";
+import { tenantsApi } from "@/lib/api";
+import { toastApiError } from "@/lib/api-error";
+import { useLoad } from "@/lib/use-load";
 import { toast } from "sonner";
-import type { TenantDTO } from "@saas/shared";
 
 interface TenantSwitcherProps {
   className?: string;
@@ -28,33 +29,14 @@ export function TenantSwitcher({
   const { t } = useI18n("skeleton");
   const router = useRouter();
   const { user, refreshUser } = useAuth();
-  const [tenants, setTenants] = useState<TenantDTO[]>([]);
-  const [isLoading, setIsLoading] = useState(false);
   const [isSwitching, setIsSwitching] = useState(false);
 
-  // Extract user ID to avoid re-fetching when user object reference changes
-  // but the user hasn't actually changed
-  const userId = user?.id;
-
-  const fetchTenants = useCallback(async (): Promise<void> => {
-    if (!userId) return;
-
-    setIsLoading(true);
-    try {
-      const data = await tenantsApi.list();
-      setTenants(data);
-    } catch (error) {
-      if (error instanceof ApiError) {
-        console.error("Failed to fetch tenants:", error.message);
-      }
-    } finally {
-      setIsLoading(false);
-    }
-  }, [userId]);
-
-  useEffect(() => {
-    fetchTenants();
-  }, [fetchTenants]);
+  // Creating or joining a workspace makes it the current one, so a change means a new list
+  const { data, error, isLoading, reload } = useLoad(
+    user ? `${user.id}:${user.currentTenantId}` : null,
+    () => tenantsApi.list(),
+  );
+  const tenants = data ?? [];
 
   const handleSwitchTenant = async (tenantId: number): Promise<void> => {
     if (tenantId === user?.currentTenantId) return;
@@ -66,11 +48,7 @@ export function TenantSwitcher({
       toast.success(t("tenantSwitcher.switchedWorkspace"));
       router.refresh();
     } catch (error) {
-      if (error instanceof ApiError) {
-        toast.error(error.message);
-      } else {
-        toast.error(t("tenantSwitcher.failedSwitchWorkspace"));
-      }
+      toastApiError(error, t("tenantSwitcher.failedSwitchWorkspace"));
     } finally {
       setIsSwitching(false);
     }
@@ -109,6 +87,12 @@ export function TenantSwitcher({
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className="w-[220px]">
+        {error !== null && (
+          <DropdownMenuItem onClick={() => void reload()} className="cursor-pointer text-destructive">
+            {t("tenantSwitcher.loadError")}
+          </DropdownMenuItem>
+        )}
+
         {personalTenants.length > 0 && (
           <>
             <DropdownMenuLabel className="text-xs text-muted-foreground">

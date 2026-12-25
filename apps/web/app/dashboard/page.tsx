@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import {
@@ -15,7 +15,11 @@ import { Badge } from "@saas/ui/badge";
 import { useAuth } from "@/contexts/auth-context";
 import { useI18n } from "@/contexts/i18n-context";
 import { api, ApiError, billingApi } from "@/lib/api";
-import { toast } from "sonner";
+import { getErrorMessage } from "@/lib/api-error";
+import { formatDate, formatDateTime } from "@/lib/format";
+import { useLoad } from "@/lib/use-load";
+import { LoadError } from "@/components/load-error";
+import { StatCard } from "@/components/stat-card";
 import {
   User,
   Shield,
@@ -34,7 +38,7 @@ import {
   Users,
   Building2,
 } from "lucide-react";
-import { type BillingTierDTO, type SubscriptionTierDTO } from "@saas/shared";
+import { type BillingTierDTO } from "@saas/shared";
 
 interface UserStats {
   accountAgeDays: number;
@@ -42,7 +46,7 @@ interface UserStats {
   lastLoginAt: string | null;
   emailVerified: boolean;
   mfaEnabled: boolean;
-  subscriptionTier: SubscriptionTierDTO;
+  subscriptionTier: string;
   connectedOAuthAccounts: number;
   recentActivity: Array<{
     method: string;
@@ -50,6 +54,19 @@ interface UserStats {
     ipAddress: string | null;
     createdAt: string;
   }>;
+}
+
+interface DashboardData {
+  stats: UserStats | null;
+  tiers: BillingTierDTO[];
+}
+
+async function loadDashboard(): Promise<DashboardData> {
+  const [stats, tiers] = await Promise.all([
+    api.get<UserStats>("/api/v1/dashboard/stats"),
+    billingApi.getTiers(),
+  ]);
+  return { stats: stats.data ?? null, tiers };
 }
 
 function hasAccessToLevel(userLevel: number, requiredLevel: number): boolean {
@@ -85,48 +102,19 @@ function formatTierFeatures(
 }
 
 export default function DashboardPage(): React.ReactElement {
-  const { t } = useI18n("skeleton");
+  const { locale, t } = useI18n("skeleton");
   const router = useRouter();
   const { user, isLoading: authLoading } = useAuth();
-  const [stats, setStats] = useState<UserStats | null>(null);
-  const [tiers, setTiers] = useState<BillingTierDTO[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
-
-  const fetchDashboardData = useCallback(async (): Promise<void> => {
-    try {
-      const [statsResponse, tiersResponse] = await Promise.all([
-        api.get<UserStats>("/api/v1/dashboard/stats"),
-        billingApi.getTiers(),
-      ]);
-      if (statsResponse.data) {
-        setStats(statsResponse.data);
-      }
-      setTiers(tiersResponse);
-    } catch (error) {
-      if (error instanceof ApiError) {
-        if (error.statusCode === 401) {
-          router.push("/login");
-          return;
-        }
-        toast.error(error.message);
-      } else {
-        toast.error(t("dashboard.fetchError"));
-      }
-    } finally {
-      setIsLoading(false);
-    }
-  }, [router, t]);
+  const userId = user?.id ?? null;
+  const { data, error, isLoading, reload } = useLoad(userId, loadDashboard);
+  const isSignedOut =
+    (!authLoading && !user) || (error instanceof ApiError && error.statusCode === 401);
 
   useEffect(() => {
-    if (!authLoading && !user) {
+    if (isSignedOut) {
       router.push("/login");
-      return;
     }
-
-    if (user) {
-      fetchDashboardData();
-    }
-  }, [user, authLoading, router, fetchDashboardData]);
+  }, [isSignedOut, router]);
 
   if (authLoading || isLoading) {
     return (
@@ -138,25 +126,23 @@ export default function DashboardPage(): React.ReactElement {
     );
   }
 
-  if (!user) {
+  if (!user || isSignedOut) {
     return <></>;
   }
 
+  if (!data) {
+    return (
+      <div className="container mx-auto py-8 px-4">
+        <LoadError message={getErrorMessage(error, t("dashboard.fetchError"))} onRetry={reload} />
+      </div>
+    );
+  }
+
+  const { stats, tiers } = data;
   const sortedTiers = [...tiers].sort((a, b) => a.tier.level - b.tier.level);
   const freeTierLevel =
     sortedTiers.find((tier) => tier.tier.slug === "free")?.tier.level ?? 0;
   const hasPaidTier = user.effectiveSubscriptionTier.level > freeTierLevel;
-
-  function formatDate(dateString: string | null): string {
-    if (!dateString) return t("dashboard.never");
-    return new Date(dateString).toLocaleDateString("en-US", {
-      year: "numeric",
-      month: "short",
-      day: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-    });
-  }
 
   function formatAccountAge(days: number): string {
     if (days === 0) return t("dashboard.today");
@@ -179,61 +165,36 @@ export default function DashboardPage(): React.ReactElement {
 
       {/* Account Status Cards */}
       <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4 mb-8">
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-            <CardTitle className="text-sm font-medium">{t("dashboard.accountAge")}</CardTitle>
-            <Calendar className="h-4 w-4 text-muted-foreground" />
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold">
-              {stats ? formatAccountAge(stats.accountAgeDays) : "-"}
-            </div>
-            <p className="text-xs text-muted-foreground">{t("dashboard.memberSinceSignup")}</p>
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-            <CardTitle className="text-sm font-medium">{t("dashboard.totalLogins")}</CardTitle>
-            <Activity className="h-4 w-4 text-muted-foreground" />
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold">{stats?.totalLogins ?? 0}</div>
-            <p className="text-xs text-muted-foreground">{t("dashboard.successfulSignIns")}</p>
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-            <CardTitle className="text-sm font-medium">{t("dashboard.emailStatus")}</CardTitle>
-            {user.emailVerified ? (
+        <StatCard
+          title={t("dashboard.accountAge")}
+          icon={<Calendar className="h-4 w-4 text-muted-foreground" />}
+          value={stats ? formatAccountAge(stats.accountAgeDays) : "-"}
+          note={t("dashboard.memberSinceSignup")}
+        />
+        <StatCard
+          title={t("dashboard.totalLogins")}
+          icon={<Activity className="h-4 w-4 text-muted-foreground" />}
+          value={stats?.totalLogins ?? 0}
+          note={t("dashboard.successfulSignIns")}
+        />
+        <StatCard
+          title={t("dashboard.emailStatus")}
+          icon={
+            user.emailVerified ? (
               <CheckCircle className="h-4 w-4 text-green-600" />
             ) : (
               <XCircle className="h-4 w-4 text-red-600" />
-            )}
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold">
-              {user.emailVerified ? t("dashboard.verified") : t("dashboard.unverified")}
-            </div>
-            <p className="text-xs text-muted-foreground">{user.email}</p>
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-            <CardTitle className="text-sm font-medium">{t("dashboard.security")}</CardTitle>
-            <Shield className="h-4 w-4 text-muted-foreground" />
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold">
-              {user.mfaEnabled ? t("dashboard.protected") : t("dashboard.basic")}
-            </div>
-            <p className="text-xs text-muted-foreground">
-              {user.mfaEnabled ? t("dashboard.twoFactorEnabled") : t("dashboard.twoFactorDisabled")}
-            </p>
-          </CardContent>
-        </Card>
+            )
+          }
+          value={user.emailVerified ? t("dashboard.verified") : t("dashboard.unverified")}
+          note={user.email}
+        />
+        <StatCard
+          title={t("dashboard.security")}
+          icon={<Shield className="h-4 w-4 text-muted-foreground" />}
+          value={user.mfaEnabled ? t("dashboard.protected") : t("dashboard.basic")}
+          note={user.mfaEnabled ? t("dashboard.twoFactorEnabled") : t("dashboard.twoFactorDisabled")}
+        />
       </div>
 
       {/* Team & Subscription Info */}
@@ -270,9 +231,7 @@ export default function DashboardPage(): React.ReactElement {
                   {user.currentTenant?.subscription?.expiresAt && (
                     <div className="text-sm text-muted-foreground">
                       {t("dashboard.expiresLabel")}{" "}
-                      {new Date(
-                        user.currentTenant.subscription.expiresAt,
-                      ).toLocaleDateString()}
+                      {formatDate(user.currentTenant.subscription.expiresAt, locale)}
                     </div>
                   )}
                 </div>
@@ -380,7 +339,7 @@ export default function DashboardPage(): React.ReactElement {
                       <span className="capitalize">{activity.method}</span>
                     </div>
                     <span className="text-muted-foreground text-xs">
-                      {formatDate(activity.createdAt)}
+                      {formatDateTime(activity.createdAt, locale)}
                     </span>
                   </div>
                 ))}
@@ -503,8 +462,8 @@ export default function DashboardPage(): React.ReactElement {
                         <p className="text-muted-foreground mb-4">
                           {t("dashboard.upgradeToUnlock", { tier: tier.name })}
                         </p>
-                        <Button variant="outline" size="sm">
-                          {t("dashboard.upgrade")}
+                        <Button asChild variant="outline" size="sm">
+                          <Link href="/billing">{t("dashboard.upgrade")}</Link>
                         </Button>
                       </div>
                     )}

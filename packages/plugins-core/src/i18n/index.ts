@@ -1,4 +1,5 @@
 import type { PluginTranslations, TranslationCatalog, TranslateOptions } from '../types/i18n.js'
+import type { NavLabelKey } from '../types/navigation.js'
 
 type LocaleListener = (locale: string) => void
 
@@ -111,4 +112,24 @@ export function translatePlugin(
   const englishCatalog = resolvePluginCatalog(pluginId, DEFAULT_LOCALE)
   const template = localizedCatalog?.[key] ?? englishCatalog?.[key] ?? options.defaultValue ?? key
   return interpolate(template, options.values)
+}
+
+/**
+ * Resolve the label of a navigation item or section for a locale.
+ * Falls back to the label when it has no key, when the catalog is not registered,
+ * or when a plugin filter replaced the label and the key no longer describes it.
+ */
+export function translateNavLabel(
+  entry: { label: string; labelKey?: NavLabelKey },
+  locale?: string
+): string {
+  if (!entry.labelKey) {
+    return entry.label
+  }
+
+  const { namespace, key } = entry.labelKey
+  if (translatePlugin(namespace, key, { locale: DEFAULT_LOCALE }) !== entry.label) {
+    return entry.label
+  }
+  return translatePlugin(namespace, key, { locale })
 }

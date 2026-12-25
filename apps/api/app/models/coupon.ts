@@ -3,7 +3,6 @@ import { column, belongsTo, beforeSave } from '@adonisjs/lucid/orm'
 import BaseModel from '#models/base_model'
 import type { BelongsTo } from '@adonisjs/lucid/types/relations'
 import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
-import db from '@adonisjs/lucid/services/db'
 import User from '#models/user'
 import Tenant from '#models/tenant'
 
@@ -96,71 +95,42 @@ export default class Coupon extends BaseModel {
    * Redeem coupon for a tenant (tenant is the billing unit)
    * Uses transaction with row locking to prevent race conditions (double-spending)
    *
-   * IMPORTANT: The caller must provide a transaction with RLS context set,
-   * OR the coupons and tenants tables must allow the operation under the current RLS policy.
-   *
    * @param tenantId - Which tenant receives the credit
    * @param userId - Who is performing the redemption (audit)
-   * @param existingTrx - Optional existing transaction with RLS context (recommended)
+   * @param trx - Transaction with RLS context
    * @returns New tenant balance
    */
   async redeemForTenant(
     tenantId: number,
     userId: number,
-    existingTrx?: TransactionClientContract
+    trx: TransactionClientContract
   ): Promise<number> {
-    const couponId = this.id
+    // Re-fetch coupon with row lock to prevent race conditions
+    const lockedCoupon = await Coupon.query({ client: trx })
+      .where('id', this.id)
+      .forUpdate()
+      .firstOrFail()
 
-    const executeWithTransaction = async (trx: TransactionClientContract) => {
-      // Re-fetch coupon with row lock to prevent race conditions
-      const lockedCoupon = await Coupon.query({ client: trx })
-        .where('id', couponId)
-        .forUpdate()
-        .firstOrFail()
-
-      if (!lockedCoupon.isRedeemable()) {
-        throw new Error('Coupon is not redeemable')
-      }
-
-      const tenant = await Tenant.query({ client: trx })
-        .where('id', tenantId)
-        .forUpdate()
-        .firstOrFail()
-
-      // Mark coupon as redeemed
-      lockedCoupon.redeemedForTenantId = tenantId
-      lockedCoupon.redeemedByUserId = userId
-      lockedCoupon.redeemedAt = DateTime.now()
-      lockedCoupon.isActive = false
-      lockedCoupon.useTransaction(trx)
-      await lockedCoupon.save()
-
-      // Add credit to tenant
-      const currentBalance = Number(tenant.balance) || 0
-      const creditAmount = Number(lockedCoupon.creditAmount) || 0
-      tenant.balance = currentBalance + creditAmount
-      if (!tenant.balanceCurrency) {
-        tenant.balanceCurrency = lockedCoupon.currency || 'usd'
-      }
-      tenant.useTransaction(trx)
-      await tenant.save()
-
-      return tenant.balance
+    if (!lockedCoupon.isRedeemable()) {
+      throw new Error('Coupon is not redeemable')
     }
 
-    // Use existing transaction if provided, otherwise create a new one
-    // WARNING: New transaction won't have RLS context - caller should provide transaction
-    if (existingTrx) {
-      return executeWithTransaction(existingTrx)
-    }
-    return db.transaction(executeWithTransaction)
+    const tenant = await Tenant.query({ client: trx })
+      .where('id', tenantId)
+      .forUpdate()
+      .firstOrFail()
+
+    // Before the coupon is marked: a refused currency must leave it usable
+    tenant.useTransaction(trx)
+    const newBalance = await tenant.addCredit(lockedCoupon.creditAmount, lockedCoupon.currency)
+
+    lockedCoupon.useTransaction(trx)
+    await lockedCoupon.redeem(tenantId, userId)
+
+    return newBalance
   }
 
   static async findByCode(code: string): Promise<Coupon | null> {
     return this.query().where('code', code.toUpperCase()).first()
-  }
-
-  static async findByCodeOrFail(code: string): Promise<Coupon> {
-    return this.query().where('code', code.toUpperCase()).firstOrFail()
   }
 }

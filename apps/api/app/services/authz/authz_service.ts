@@ -10,6 +10,7 @@
  * - Core abilities (no dot) are delegated to existing RBAC
  */
 
+import logger from '@adonisjs/core/services/logger'
 import type { AuthzCheck, AuthzContext, AuthzDecision } from '@saas/shared'
 import { parseNamespace, isCoreAbility } from '@saas/shared'
 import { AuthzDeniedError } from '#exceptions/authz_errors'
@@ -76,7 +77,7 @@ export default class AuthzService {
     } catch (error) {
       // FAIL-CLOSED: Resolver error = deny
       const errorMessage = error instanceof Error ? error.message : String(error)
-      console.error(`[AuthzService] Resolver error for ${check.ability}:`, error)
+      logger.error({ err: error }, `[AuthzService] Resolver error for ${check.ability}`)
 
       return {
         allow: false,
@@ -116,43 +117,6 @@ export default class AuthzService {
   }
 
   /**
-   * Check multiple abilities, at least one must be allowed.
-   */
-  async checkAny(ctx: AuthzContext, checks: AuthzCheck[]): Promise<AuthzDecision> {
-    const deniedReasons: string[] = []
-
-    for (const check of checks) {
-      const decision = await this.check(ctx, check)
-      if (decision.allow) {
-        return { allow: true }
-      }
-      if (decision.reason) {
-        deniedReasons.push(decision.reason)
-      }
-    }
-
-    return {
-      allow: false,
-      reason: `All checks denied: ${deniedReasons.join('; ')}`,
-    }
-  }
-
-  /**
-   * Check if a namespace has a registered resolver.
-   */
-  hasResolver(namespace: string): boolean {
-    const namespaceWithDot = namespace.endsWith('.') ? namespace : `${namespace}.`
-    return this.registry.has(namespaceWithDot)
-  }
-
-  /**
-   * Get all registered namespaces.
-   */
-  getRegisteredNamespaces(): string[] {
-    return this.registry.getAllNamespaces()
-  }
-
-  /**
    * Emit an audit event for denied authorization.
    */
   private async emitDeniedEvent(
@@ -182,7 +146,7 @@ export default class AuthzService {
       })
     } catch (error) {
       // Don't fail the authorization check if audit fails
-      console.error('[AuthzService] Failed to emit audit event:', error)
+      logger.error({ err: error }, '[AuthzService] Failed to emit audit event')
     }
   }
 }
