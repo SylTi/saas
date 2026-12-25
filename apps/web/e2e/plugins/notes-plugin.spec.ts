@@ -1,5 +1,5 @@
 import { test, expect, type Page, request as playwrightRequest, type APIRequestContext } from '@playwright/test'
-import { HOME_PATH } from '../setup/design'
+import { getHomePath } from '../setup/design'
 import { apiOrigin } from '../setup/targets'
 
 /**
@@ -20,6 +20,7 @@ const TEST_USER = {
 const NOTES_API = `/api/v1/apps/notes/notes`
 
 async function login(page: Page, email: string, password: string): Promise<void> {
+  const home = await getHomePath()
   await page.context().clearCookies()
   await page.goto('/login')
   await page.getByLabel(/email address/i).fill(email)
@@ -30,10 +31,10 @@ async function login(page: Page, email: string, password: string): Promise<void>
 
   // If still on login page after 5s, React hydration may not have been ready — retry click
   try {
-    await page.waitForURL(`**${HOME_PATH}`, { timeout: 5000 })
+    await page.waitForURL(`**${home}`, { timeout: 5000 })
   } catch {
     await submitButton.click()
-    await page.waitForURL(`**${HOME_PATH}`, { timeout: 45000 })
+    await page.waitForURL(`**${home}`, { timeout: 45000 })
   }
 }
 
@@ -407,7 +408,8 @@ test.describe('Notes Plugin - UI', () => {
   })
 
   test('navigates to notes via header link', async ({ page }) => {
-    await page.goto(HOME_PATH)
+    const home = await getHomePath()
+    await page.goto(home)
 
     // Click Notes link in header (only visible when tenant is selected)
     const notesLink = page.getByRole('link', { name: 'Notes' })

@@ -1,7 +1,10 @@
 import { SKELETON_TRANSLATIONS } from '../../lib/i18n/skeleton-translations'
 
 /** Where the app sends a signed-in user after login. */
-export const HOME_PATH = '/dashboard'
+export async function getHomePath(): Promise<string> {
+  // The single place to read the main-app design's home path once the design has one.
+  return '/dashboard'
+}
 
 /** Brand name the header shows: the main-app design's appName, else the skeleton title. */
 export async function getAppName(): Promise<string> {
