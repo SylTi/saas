@@ -5,6 +5,7 @@ import type { HttpContext } from '@adonisjs/core/http'
 import { ACTIONS } from '#constants/permissions'
 import HttpExceptionHandler from '#exceptions/handler'
 import { RbacDeniedError } from '#services/rbac_guard'
+import { AuthzDeniedError } from '#exceptions/authz_errors'
 
 class ProductionExceptionHandler extends HttpExceptionHandler {
   protected debug = false
@@ -65,6 +66,24 @@ test.group('HttpExceptionHandler', () => {
 
     assert.equal(ctx.response.getStatus(), 403)
     assert.equal(ctx.response.getBody().error, 'RbacDenied')
+  })
+
+  test('a denied ability answers 403 with the ability and its resource', async ({ assert }) => {
+    const ctx = await createCtx()
+
+    await new ProductionExceptionHandler().handle(
+      new AuthzDeniedError({ ability: 'notes.edit', resource: { type: 'note', id: 7 } }),
+      ctx
+    )
+
+    assert.equal(ctx.response.getStatus(), 403)
+    assert.deepEqual(ctx.response.getBody(), {
+      error: 'AuthzDenied',
+      message: 'Authorization denied for ability "notes.edit"',
+      ability: 'notes.edit',
+      resource: { type: 'note', id: 7 },
+      namespace: 'notes',
+    })
   })
 
   test('shows the message outside production', async ({ assert }) => {

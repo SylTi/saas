@@ -56,6 +56,17 @@ test.group('MfaService', (group) => {
     assert.equal(forUpdate.callCount, 2)
   })
 
+  test('an unknown backup code is refused and spends nothing', async ({ assert }) => {
+    assert.isFalse(await service.verifyUserMfa(storedUser, 'ZZZZZ-99999'))
+    assert.lengthOf(storedUser.getMfaBackupCodes(), 2)
+  })
+
+  test('a stored entry that is not a hash is refused without an error', async ({ assert }) => {
+    storedUser.setMfaBackupCodes(['ACDEFGHJKM'])
+
+    assert.isFalse(await service.verifyUserMfa(storedUser, 'ACDEF-GHJKM'))
+  })
+
   test('refuses the code that enabled MFA', async ({ assert }) => {
     const code = authenticator.generate(secret)
 

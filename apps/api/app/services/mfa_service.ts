@@ -1,6 +1,6 @@
 import { authenticator } from 'otplib'
 import * as QRCode from 'qrcode'
-import { randomBytes, createHash } from 'node:crypto'
+import { randomBytes, createHash, timingSafeEqual } from 'node:crypto'
 import db from '@adonisjs/lucid/services/db'
 import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
 import env from '#start/env'
@@ -145,8 +145,11 @@ export default class MfaService {
 
     // Then try backup codes (stored as hashes)
     const storedHashes = user.getMfaBackupCodes()
-    const inputHash = this.hashBackupCode(code)
-    const hashIndex = storedHashes.indexOf(inputHash)
+    const inputHash = Buffer.from(this.hashBackupCode(code), 'hex')
+    const hashIndex = storedHashes.findIndex((stored) => {
+      const storedHash = Buffer.from(stored, 'hex')
+      return storedHash.length === inputHash.length && timingSafeEqual(storedHash, inputHash)
+    })
 
     if (hashIndex !== -1) {
       // Remove used backup code hash
