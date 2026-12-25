@@ -13,6 +13,19 @@ const eslintConfig = defineConfig([
       "react-hooks/preserve-manual-memoization": "warn",
     },
   },
+  {
+    // User-facing text goes through the translation catalog (lib/i18n), not JSX literals.
+    files: ["app/**/*.tsx", "components/**/*.tsx", "contexts/**/*.tsx"],
+    rules: {
+      "no-restricted-syntax": [
+        "error",
+        {
+          selector: "JSXText[value=/[A-Za-z]/]",
+          message: "Put user-facing text in the translation catalog and render it with t().",
+        },
+      ],
+    },
+  },
   // Override default ignores of eslint-config-next.
   globalIgnores([
     // Default ignores of eslint-config-next:
