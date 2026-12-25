@@ -13,6 +13,7 @@ import { Label } from "@saas/ui/label";
 import { Alert, AlertDescription } from "@saas/ui/alert";
 import { useAuth } from "@/contexts/auth-context";
 import { useI18n } from "@/contexts/i18n-context";
+import { useHomePath } from "@/contexts/home-path-context";
 import { authApi } from "@/lib/auth";
 import { getErrorMessage } from "@/lib/api-error";
 import { registerSchema, type RegisterFormData } from "@/lib/validations";
@@ -20,6 +21,7 @@ import { registerSchema, type RegisterFormData } from "@/lib/validations";
 function RegisterForm(): React.ReactElement {
   const { t } = useI18n("skeleton");
   const router = useRouter();
+  const homePath = useHomePath();
   const searchParams = useSearchParams();
   const { isAuthenticated, isLoading: authLoading } = useAuth();
   const [error, setError] = useState<string | null>(null);
@@ -48,9 +50,9 @@ function RegisterForm(): React.ReactElement {
 
   useEffect(() => {
     if (!authLoading && isAuthenticated) {
-      router.push(invitationUrl ?? "/dashboard");
+      router.push(invitationUrl ?? homePath);
     }
-  }, [isAuthenticated, authLoading, router, invitationUrl]);
+  }, [isAuthenticated, authLoading, router, invitationUrl, homePath]);
 
   const onSubmit = async (data: RegisterFormData): Promise<void> => {
     try {

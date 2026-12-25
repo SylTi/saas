@@ -22,6 +22,7 @@ import { loadClientPluginManifest, hasClientEntrypoint } from '@saas/config/plug
 import Link from 'next/link'
 import { Suspense } from 'react'
 import { getServerI18n } from '@/lib/i18n/server'
+import { getHomePath } from '@/lib/server/home-path'
 import { loadPluginModule } from '@/lib/server/load-plugin-module'
 import { isSafeMode } from '@/lib/server/safe-mode'
 
@@ -92,7 +93,7 @@ export default async function PluginPage({ params }: PluginPageProps): Promise<R
             </p>
           )}
           <div className="mt-6">
-            <Link href="/dashboard" className="text-primary hover:underline">
+            <Link href={await getHomePath()} className="text-primary hover:underline">
               ← {t('plugin.backToDashboard')}
             </Link>
           </div>
@@ -142,7 +143,7 @@ export default async function PluginPage({ params }: PluginPageProps): Promise<R
             {t('plugin.integratedMessage')}
           </p>
           <div className="mt-6">
-            <Link href="/dashboard" className="text-primary hover:underline">
+            <Link href={await getHomePath()} className="text-primary hover:underline">
               ← {t('plugin.backToDashboard')}
             </Link>
           </div>

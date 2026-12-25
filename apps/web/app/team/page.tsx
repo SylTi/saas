@@ -40,6 +40,7 @@ import {
 } from "@saas/ui/alert-dialog";
 import { useAuth } from "@/contexts/auth-context";
 import { useI18n } from "@/contexts/i18n-context";
+import { useHomePath } from "@/contexts/home-path-context";
 import { tenantsApi, ApiError } from "@/lib/api";
 import { getErrorMessage, toastApiError } from "@/lib/api-error";
 import { formatDate } from "@/lib/format";
@@ -131,6 +132,7 @@ function TenantManagement({ user, authLoading }: {
 }): React.ReactElement {
   const { locale, t } = useI18n("skeleton");
   const router = useRouter();
+  const homePath = useHomePath();
   const tenantId = user?.currentTenantId ?? null;
   const hasPaidTier = (user?.effectiveSubscriptionTier.level ?? 0) > 0;
   const isSignedOut = !authLoading && !user;
@@ -166,9 +168,9 @@ function TenantManagement({ user, authLoading }: {
 
     if (refusalKey) {
       toast.error(t(refusalKey));
-      router.push("/dashboard");
+      router.push(homePath);
     }
-  }, [authLoading, mustSignIn, refusalKey, router, t]);
+  }, [authLoading, mustSignIn, refusalKey, router, t, homePath]);
 
   const tenant = data?.tenant;
 

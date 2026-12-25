@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import OAuthCallbackPage from '@/app/auth/callback/page'
+import { HomePathProvider } from '@/contexts/home-path-context'
 
 const { logout, refreshUser, router, navigation } = vi.hoisted(() => ({
   logout: vi.fn(),
@@ -41,6 +42,18 @@ describe('OAuth callback redirect', () => {
 
     await waitFor(() => expect(router.push).toHaveBeenCalledWith(destination))
     expect(router.push).toHaveBeenCalledTimes(1)
+  })
+
+  it('sends a returning user to the home path of the design', async () => {
+    navigation.query = new URLSearchParams('success=true')
+
+    render(
+      <HomePathProvider value="/app">
+        <OAuthCallbackPage />
+      </HomePathProvider>
+    )
+
+    await waitFor(() => expect(router.push).toHaveBeenCalledWith('/app'))
   })
 
   it('reports a failure without showing text from the URL', () => {

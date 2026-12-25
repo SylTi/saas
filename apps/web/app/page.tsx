@@ -2,9 +2,11 @@ import Link from 'next/link'
 import { Button } from '@saas/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@saas/ui/card'
 import { getServerI18n } from '@/lib/i18n/server'
+import { getHomePath } from '@/lib/server/home-path'
 
 export default async function Home(): Promise<React.ReactElement> {
   const { t } = await getServerI18n('skeleton')
+  const homePath = await getHomePath()
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-background">
@@ -19,7 +21,7 @@ export default async function Home(): Promise<React.ReactElement> {
 
           <div className="flex justify-center gap-4 mb-12">
             <Button asChild size="lg">
-              <Link href="/dashboard">{t('home.viewDashboard')}</Link>
+              <Link href={homePath}>{t('home.viewDashboard')}</Link>
             </Button>
             <Button asChild variant="outline" size="lg">
               <a href="https://github.com" target="_blank" rel="noopener noreferrer">
