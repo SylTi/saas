@@ -16,6 +16,7 @@ import type { NextFn } from '@adonisjs/core/types/http'
 import PluginState from '#models/plugin_state'
 import {
   checkRequiredFeatures,
+  checkRequiredRoles,
   isMissingPluginStatesTable,
   refuseDisabledPlugin,
   resolveActivePlugin,
@@ -37,7 +38,7 @@ export default class PluginEnforcementMiddleware {
   async handle(
     ctx: HttpContext,
     next: NextFn,
-    options: { guards?: string[]; requiredFeatures?: string[] } = {}
+    options: { guards?: string[]; requiredFeatures?: string[]; roles?: string[] } = {}
   ): Promise<void> {
     // 1-2. Check that the plugin exists in the registry and is active (not quarantined)
     const plugin = resolveActivePlugin(ctx, options.guards?.[0])
@@ -75,6 +76,10 @@ export default class PluginEnforcementMiddleware {
 
       // 4. Attach plugin context to request
       ctx.plugin = { ...plugin, state: pluginState }
+
+      if (!checkRequiredRoles(ctx, options.roles ?? [])) {
+        return
+      }
 
       if (!(await checkRequiredFeatures(ctx, plugin, options.requiredFeatures ?? []))) {
         return

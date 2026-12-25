@@ -111,3 +111,44 @@ test.group('PluginEnforcementMiddleware feature gates', (group) => {
     assert.equal((ctx as { plugin?: { id: string } }).plugin?.id, 'collab')
   })
 })
+
+test.group('PluginEnforcementMiddleware role gates', (group) => {
+  const sandbox = sinon.createSandbox()
+
+  group.each.teardown(() => {
+    sandbox.restore()
+  })
+
+  async function handleAs(role: string, roles: string[]) {
+    const middleware = new PluginEnforcementMiddleware()
+    const ctx = { ...createCtx(null), tenant: { id: 7, membership: { role } } }
+    sandbox.stub(pluginRegistry, 'get').returns({
+      manifest: createManifest(),
+      status: 'active',
+      grantedCapabilities: [],
+    } as never)
+    stubPluginStateQuery(sandbox, ctx.pluginState)
+    const next = sandbox.stub().resolves()
+
+    await middleware.handle(ctx as never, next as never, { guards: ['collab'], roles })
+    return { ctx, next }
+  }
+
+  test('returns 403 RoleRequired when the member role is not allowed', async ({ assert }) => {
+    const { ctx, next } = await handleAs('member', ['owner', 'admin'])
+
+    assert.isTrue(ctx.response.forbidden.calledOnce)
+    assert.deepEqual(ctx.response.forbidden.firstCall.args[0], {
+      error: 'RoleRequired',
+      message: 'This action requires one of these roles: owner, admin',
+    })
+    assert.isFalse(next.called)
+  })
+
+  test('allows a member whose role is listed', async ({ assert }) => {
+    const { ctx, next } = await handleAs('admin', ['owner', 'admin'])
+
+    assert.isTrue(next.calledOnce)
+    assert.isFalse(ctx.response.forbidden.called)
+  })
+})
