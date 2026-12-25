@@ -225,6 +225,14 @@ Second shell:
 pnpm --filter web run e2e
 ```
 
+The web and API origins come from `apps/web/e2e/setup/targets.ts` (`webOrigin`, `apiOrigin`). They default to `http://localhost:3000` and `http://localhost:3333`. Set `E2E_WEB_URL` and `E2E_API_URL` to run on other ports: Playwright then starts both servers there (it passes `HOST`, `PORT` and `FRONTEND_URL` to the API).
+```bash
+E2E_WEB_URL=http://localhost:4000 E2E_API_URL=http://localhost:4333 pnpm --filter web run e2e
+```
+Keep the host `localhost` outside production: the API scopes its cookies to that domain.
+
+Specs read the values a main-app design can change from `apps/web/e2e/setup/design.ts`: `HOME_PATH`, where a signed-in user lands after login, and `getAppName()`, the brand the header shows (the design's `appTokens().appName`, else the default title).
+
 ### Running tests
 ```bash
 cd apps/api

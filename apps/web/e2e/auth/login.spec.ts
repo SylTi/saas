@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test'
+import { HOME_PATH } from '../setup/design'
 import { SKELETON_TRANSLATIONS } from '../../lib/i18n/skeleton-translations'
 
 const TEST_USER = {
@@ -16,10 +17,10 @@ async function login(page: Page, email: string, password: string): Promise<void>
 
   // If still on login page after 5s, React hydration may not have been ready — retry click
   try {
-    await page.waitForURL('**/dashboard', { timeout: 5000 })
+    await page.waitForURL(`**${HOME_PATH}`, { timeout: 5000 })
   } catch {
     await submitButton.click()
-    await page.waitForURL('**/dashboard', { timeout: 45000 })
+    await page.waitForURL(`**${HOME_PATH}`, { timeout: 45000 })
   }
 }
 
@@ -39,11 +40,13 @@ test.describe('Login Page', () => {
     await expect(page.locator('head > title')).toHaveCount(1)
   })
 
-  test('logs in with valid credentials and reaches dashboard', async ({ page }) => {
+  test('logs in with valid credentials and reaches the home page', async ({ page }) => {
     await page.context().clearCookies()
     await login(page, TEST_USER.email, TEST_USER.password)
 
-    await expect(page).toHaveURL('/dashboard', { timeout: 10000 })
+    await expect(page).toHaveURL(HOME_PATH, { timeout: 10000 })
+    // The home page may draw its own chrome; the profile page keeps the skeleton header.
+    await page.goto('/profile')
     await expect(page.getByTestId('user-menu')).toBeVisible()
   })
 })

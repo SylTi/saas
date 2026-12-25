@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test'
+import { HOME_PATH } from '../setup/design'
 
 const TEST_USER = {
   email: 'free@test.com',
@@ -16,10 +17,10 @@ async function login(page: Page): Promise<void> {
 
   // If still on login page after 5s, React hydration may not have been ready — retry click
   try {
-    await page.waitForURL('**/dashboard', { timeout: 5000 })
+    await page.waitForURL(`**${HOME_PATH}`, { timeout: 5000 })
   } catch {
     await submitButton.click()
-    await page.waitForURL('**/dashboard', { timeout: 45000 })
+    await page.waitForURL(`**${HOME_PATH}`, { timeout: 45000 })
   }
 }
 
