@@ -5,6 +5,7 @@
  * to own global theme and layout.
  */
 
+import type { PluginTranslations } from './i18n.js'
 import type { NavContext, NavModel } from './navigation.js'
 
 /**
@@ -294,6 +295,13 @@ export interface AppDesign {
   headerOverride?: HeaderOverride
 
   /**
+   * Optional wording overrides for the skeleton's own pages (namespace `skeleton`).
+   * Per locale, key → text. Merged key by key over the core catalogs; missing keys
+   * keep the core text. Read from the server design and ignored in safe mode.
+   */
+  skeletonTranslations?: PluginTranslations
+
+  /**
    * Shell overrides for different areas (alternative to specific overrides).
    * If not provided, default shells are used.
    * @deprecated Use AppShell, adminOverride, authOverride instead.
@@ -338,7 +346,9 @@ export function isAppDesign(obj: unknown): obj is AppDesign {
     typeof design.displayName === 'string' &&
     typeof design.appTokens === 'function' &&
     typeof design.navBaseline === 'function' &&
-    typeof design.AppShell === 'function'
+    typeof design.AppShell === 'function' &&
+    (design.skeletonTranslations === undefined ||
+      (typeof design.skeletonTranslations === 'object' && design.skeletonTranslations !== null))
   )
 }
 

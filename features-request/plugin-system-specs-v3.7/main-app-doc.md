@@ -142,6 +142,7 @@ The skeleton will use:
 - `AppProviders` if provided (wraps entire app)
 - `adminOverride` and `authOverride` only if provided and valid
 - `headerOverride` only if provided and valid
+- `skeletonTranslations` if provided, except in safe mode (wording of the skeleton's own pages, per locale, merged key by key over the core catalogs; see docs/plugin-development.md)
 
 Rules:
 - `appTokens()` and `navBaseline()` must be **pure**
