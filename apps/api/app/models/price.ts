@@ -61,4 +61,17 @@ export default class Price extends BaseModel {
       })
       .first()
   }
+
+  /**
+   * Find a price of a provider by its local ID
+   */
+  static async findForProviderOrFail(id: number, provider: string): Promise<Price> {
+    return this.query()
+      .where('id', id)
+      .where('provider', provider)
+      .preload('product', (query) => {
+        query.preload('tier')
+      })
+      .firstOrFail()
+  }
 }

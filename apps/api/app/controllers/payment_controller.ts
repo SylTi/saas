@@ -1,8 +1,7 @@
 import type { HttpContext } from '@adonisjs/core/http'
 import PaymentService from '#services/payment_service'
-import DiscountCodeService from '#services/discount_code_service'
+import logger from '@adonisjs/core/services/logger'
 import env from '#start/env'
-import DiscountCode from '#models/discount_code'
 import SubscriptionTier from '#models/subscription_tier'
 import Subscription from '#models/subscription'
 import {
@@ -11,12 +10,33 @@ import {
   getSubscriptionValidator,
   cancelSubscriptionValidator,
 } from '#validators/payment'
-import { isDiscountCodeLimitReachedError } from '#exceptions/billing_errors'
+import { BillingRequestError } from '#exceptions/billing_request_error'
+import { PaymentProviderConfigError } from '#exceptions/billing_errors'
 import { isValidReturnUrl } from '#utils/return_url'
+import { ACTIONS } from '#constants/permissions'
+import { can } from '#services/rbac_service'
+import { serializeTier } from '#services/subscription_tier_serializer'
+import { requireTenantAction } from '#services/tenant_authorization'
 
 export { isValidReturnUrl }
 
 export default class PaymentController {
+  /**
+   * Report a failed billing request. Only the messages of BillingRequestError are written for
+   * customers; those of a payment provider can contain account details and are logged instead.
+   */
+  private reportFailure(
+    response: HttpContext['response'],
+    error: unknown,
+    fallback: { error: string; message: string }
+  ): void {
+    if (error instanceof BillingRequestError) {
+      return response.status(error.status).json({ error: error.type, message: error.message })
+    }
+    logger.error({ err: error }, fallback.message)
+    response.badRequest(fallback)
+  }
+
   /**
    * Get available subscription tiers with prices
    * GET /api/v1/billing/tiers
@@ -29,18 +49,7 @@ export default class PaymentController {
     const data = tiers.map((tier) => {
       const product = productsByTierId.get(tier.id)
       return {
-        tier: {
-          id: tier.id,
-          slug: tier.slug,
-          name: tier.name,
-          description: null,
-          level: tier.level,
-          maxTeamMembers: tier.maxTeamMembers,
-          priceMonthly: tier.priceMonthly,
-          yearlyDiscountPercent: tier.yearlyDiscountPercent,
-          features: tier.features,
-          isActive: tier.isActive,
-        },
+        tier: serializeTier(tier),
         prices:
           product?.prices.map((price) => ({
             id: price.id,
@@ -61,7 +70,8 @@ export default class PaymentController {
    * POST /api/v1/billing/checkout
    * Tenant is the billing unit - no user-level subscriptions
    */
-  async createCheckout({ request, response, auth, tenant, tenantDb }: HttpContext): Promise<void> {
+  async createCheckout(ctx: HttpContext): Promise<void> {
+    const { request, response, auth, tenant } = ctx
     const user = auth.user!
     const { priceId, tenantId, discountCode } = await request.validateUsing(createCheckoutValidator)
 
@@ -73,31 +83,13 @@ export default class PaymentController {
       })
     }
 
-    // Membership already verified by tenant middleware; check admin role
-    if (tenant.membership.role !== 'owner' && tenant.membership.role !== 'admin') {
-      return response.forbidden({
-        error: 'Forbidden',
-        message: 'Only tenant admins can manage billing',
-      })
-    }
-
-    // Validate discount code if provided
-    let validatedDiscountCode: DiscountCode | null = null
-    if (discountCode) {
-      const discountCodeService = new DiscountCodeService()
-      const validationResult = await discountCodeService.validateCode(
-        discountCode,
-        priceId,
-        tenantId
-      )
-      if (!validationResult.valid) {
-        return response.badRequest({
-          error: 'InvalidDiscountCode',
-          message: validationResult.message ?? 'Invalid discount code',
-        })
-      }
-      validatedDiscountCode = validationResult.discountCode ?? null
-    }
+    const actor = await requireTenantAction(
+      ctx,
+      tenantId,
+      ACTIONS.SUBSCRIPTION_UPGRADE,
+      'Only the owner and admins of the tenant can subscribe'
+    )
+    if (!actor) return
 
     const frontendUrl = env.get('FRONTEND_URL', 'http://localhost:3000')
     const successUrl = `${frontendUrl}/billing/success?session_id={CHECKOUT_SESSION_ID}`
@@ -105,25 +97,14 @@ export default class PaymentController {
 
     try {
       const paymentService = await PaymentService.create()
-      const result = await paymentService.createCheckoutSession(
+      const result = await paymentService.createCheckoutSession({
         tenantId,
         priceId,
+        userId: user.id,
+        discountCode,
         successUrl,
-        cancelUrl
-      )
-
-      // Record discount code usage if one was applied (atomic with race condition protection)
-      // Pass tenantDb transaction for RLS context
-      if (validatedDiscountCode) {
-        const discountCodeService = new DiscountCodeService()
-        await discountCodeService.recordUsage(
-          validatedDiscountCode.id,
-          tenantId,
-          user.id,
-          result.sessionId,
-          tenantDb
-        )
-      }
+        cancelUrl,
+      })
 
       response.json({
         data: {
@@ -132,16 +113,9 @@ export default class PaymentController {
         },
       })
     } catch (error) {
-      // Handle discount code limit reached (race condition protection)
-      if (isDiscountCodeLimitReachedError(error)) {
-        return response.badRequest({
-          error: 'DiscountCodeLimitReached',
-          message: error.message,
-        })
-      }
-      response.badRequest({
+      this.reportFailure(response, error, {
         error: 'CheckoutError',
-        message: error instanceof Error ? error.message : 'Failed to create checkout session',
+        message: 'Failed to create checkout session',
       })
     }
   }
@@ -150,7 +124,8 @@ export default class PaymentController {
    * Create customer portal session
    * POST /api/v1/billing/portal
    */
-  async createPortal({ request, response, tenant }: HttpContext): Promise<void> {
+  async createPortal(ctx: HttpContext): Promise<void> {
+    const { request, response, auth, tenant } = ctx
     const { returnUrl, tenantId } = await request.validateUsing(createPortalValidator)
 
     // Verify request tenantId matches the tenant context (set by middleware)
@@ -161,13 +136,13 @@ export default class PaymentController {
       })
     }
 
-    // Membership already verified by tenant middleware; check admin role
-    if (tenant.membership.role !== 'owner' && tenant.membership.role !== 'admin') {
-      return response.forbidden({
-        error: 'Forbidden',
-        message: 'Only tenant admins can manage billing',
-      })
-    }
+    const actor = await requireTenantAction(
+      ctx,
+      tenantId,
+      ACTIONS.BILLING_MANAGE,
+      'Only the tenant owner can open the billing portal'
+    )
+    if (!actor) return
 
     const frontendUrl = env.get('FRONTEND_URL', 'http://localhost:3000')
     const allowedOrigin = new URL(frontendUrl).origin
@@ -178,7 +153,11 @@ export default class PaymentController {
 
     try {
       const paymentService = await PaymentService.create()
-      const result = await paymentService.createCustomerPortalSession(tenantId, finalReturnUrl)
+      const result = await paymentService.createCustomerPortalSession(
+        tenantId,
+        finalReturnUrl,
+        auth.user!.id
+      )
 
       response.json({
         data: {
@@ -186,9 +165,9 @@ export default class PaymentController {
         },
       })
     } catch (error) {
-      response.badRequest({
+      this.reportFailure(response, error, {
         error: 'PortalError',
-        message: error instanceof Error ? error.message : 'Failed to create portal session',
+        message: 'Failed to create portal session',
       })
     }
   }
@@ -209,10 +188,12 @@ export default class PaymentController {
     }
 
     // Membership already verified by tenant middleware
-    const isAdmin = tenant.membership.role === 'owner' || tenant.membership.role === 'admin'
+    const mayManage = can(tenant.membership.role, ACTIONS.BILLING_MANAGE)
 
-    const subscription = await Subscription.getActiveForTenant(tenantId, tenantDb)
-    const canManage = isAdmin && (await PaymentService.canManageBilling(tenantId))
+    const active = await Subscription.getActiveForTenant(tenantId, tenantDb)
+    // An ended trial stays active in the database until the expiry job has run
+    const subscription = active?.isExpired() ? null : active
+    const canManage = mayManage && (await PaymentService.canManageBilling(tenantId))
 
     let subscriptionData = null
     if (subscription) {
@@ -233,6 +214,8 @@ export default class PaymentController {
         status: subscription.status,
         startsAt: subscription.startsAt.toISO(),
         expiresAt: subscription.expiresAt?.toISO() ?? null,
+        willRenew: subscription.willRenew(),
+        willPause: subscription.willPause(),
         providerName: subscription.providerName,
         providerSubscriptionId: subscription.providerSubscriptionId,
         createdAt: subscription.createdAt.toISO(),
@@ -253,7 +236,8 @@ export default class PaymentController {
    * Cancel subscription
    * POST /api/v1/billing/cancel
    */
-  async cancelSubscription({ request, response, tenant }: HttpContext): Promise<void> {
+  async cancelSubscription(ctx: HttpContext): Promise<void> {
+    const { request, response, tenant } = ctx
     const { tenantId } = await request.validateUsing(cancelSubscriptionValidator)
 
     // Verify request tenantId matches the tenant context (set by middleware)
@@ -264,15 +248,24 @@ export default class PaymentController {
       })
     }
 
-    // Membership already verified by tenant middleware; check admin role
-    if (tenant.membership.role !== 'owner' && tenant.membership.role !== 'admin') {
-      return response.forbidden({
-        error: 'Forbidden',
-        message: 'Only tenant admins can cancel subscriptions',
-      })
+    const actor = await requireTenantAction(
+      ctx,
+      tenantId,
+      ACTIONS.SUBSCRIPTION_CANCEL,
+      'Only the tenant owner can cancel the subscription'
+    )
+    if (!actor) return
+
+    const failure = { error: 'CancelError', message: 'Failed to cancel subscription' }
+
+    let paymentService: PaymentService
+    try {
+      paymentService = await PaymentService.create()
+    } catch (error) {
+      if (!(error instanceof PaymentProviderConfigError)) throw error
+      return this.reportFailure(response, error, failure)
     }
 
-    const paymentService = await PaymentService.create()
     const subscription = await paymentService.getCurrentSubscription(tenantId)
 
     if (!subscription) {
@@ -293,13 +286,12 @@ export default class PaymentController {
       await paymentService.cancelSubscription(subscription)
       response.json({
         data: null,
-        message: 'Subscription cancellation initiated',
+        message: subscription.expiresAt
+          ? `Your subscription will not renew. You keep access until ${subscription.expiresAt.toISODate()}.`
+          : 'Your subscription will not renew. You keep access until the end of the paid period.',
       })
     } catch (error) {
-      response.badRequest({
-        error: 'CancelError',
-        message: error instanceof Error ? error.message : 'Failed to cancel subscription',
-      })
+      this.reportFailure(response, error, failure)
     }
   }
 }

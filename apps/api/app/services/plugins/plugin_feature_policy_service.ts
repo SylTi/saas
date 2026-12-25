@@ -4,6 +4,8 @@ import type {
   PluginManifest,
 } from '@saas/plugins-core'
 import { getHardDisabledFeaturesForPlugin } from '#config/plugin_feature_policy'
+import PluginState from '#models/plugin_state'
+import { readPluginStates } from './plugin_state_lookup.js'
 
 type PluginFeaturePolicyInput = {
   pluginId: string
@@ -11,8 +13,27 @@ type PluginFeaturePolicyInput = {
   hardDisabledFeatures?: ReadonlySet<string>
 }
 
-function readTenantFeatureOverrides(ctx: PluginHttpContext): Record<string, boolean> {
-  const config = ctx.plugin?.state?.config
+/**
+ * The configuration of the plugin for the tenant. Routes and jobs carry it in their context, a
+ * hook listener only knows its tenant.
+ */
+async function readTenantConfig(pluginId: string, ctx: PluginHttpContext): Promise<unknown> {
+  const tenantId = ctx.tenant?.id ?? ctx.plugin?.tenantId
+  if (ctx.plugin?.state || !tenantId) {
+    return ctx.plugin?.state?.config
+  }
+
+  const state = await readPluginStates(tenantId, (client) =>
+    PluginState.query({ client })
+      .select('config')
+      .where('tenant_id', tenantId)
+      .where('plugin_id', pluginId)
+      .first()
+  )
+  return state?.config
+}
+
+function readTenantFeatureOverrides(config: unknown): Record<string, boolean> {
   if (!config || typeof config !== 'object' || Array.isArray(config)) {
     return {}
   }
@@ -79,7 +100,7 @@ class DefaultPluginFeaturePolicyService implements PluginFeaturePolicyService {
       return false
     }
 
-    const overrides = readTenantFeatureOverrides(ctx)
+    const overrides = readTenantFeatureOverrides(await readTenantConfig(this.pluginId, ctx))
     if (Object.hasOwn(overrides, featureId)) {
       return overrides[featureId]
     }

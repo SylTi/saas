@@ -4,8 +4,7 @@ import BaseModel from '#models/base_model'
 import type { BelongsTo } from '@adonisjs/lucid/types/relations'
 import User from '#models/user'
 import Tenant from '#models/tenant'
-
-export type TenantRole = 'owner' | 'admin' | 'member' | 'viewer'
+import type { TenantRole } from '#constants/roles'
 
 export default class TenantMembership extends BaseModel {
   static table = 'tenant_memberships'

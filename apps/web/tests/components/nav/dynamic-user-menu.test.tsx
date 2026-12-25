@@ -52,6 +52,7 @@ describe("DynamicUserMenu", () => {
     vi.clearAllMocks();
     document.cookie = "";
     document.documentElement.classList.remove("dark");
+    document.documentElement.removeAttribute("data-theme");
     mockUseAuth.mockReturnValue({
       user: {
         id: 1,
@@ -63,7 +64,7 @@ describe("DynamicUserMenu", () => {
     });
   });
 
-  it("renders a theme switch for app.theme.toggle", async () => {
+  it("renders the theme toggle as a menu item", async () => {
     const user = userEvent.setup();
     render(
       <I18nProvider initialLocale="en">
@@ -74,7 +75,9 @@ describe("DynamicUserMenu", () => {
     await user.click(screen.getByTestId("user-menu"));
 
     expect(screen.getByText("Theme")).toBeInTheDocument();
-    expect(screen.getByRole("switch")).toBeInTheDocument();
+    expect(
+      screen.getByRole("menuitem", { name: "Theme Switch to dark mode" })
+    ).toBeInTheDocument();
   });
 
   it("toggles dark mode and writes the theme cookie", async () => {
@@ -86,11 +89,30 @@ describe("DynamicUserMenu", () => {
     );
 
     await user.click(screen.getByTestId("user-menu"));
-    const switchButton = screen.getByRole("switch");
+    const themeItem = screen.getByRole("menuitem", { name: "Theme Switch to dark mode" });
 
     expect(document.documentElement.classList.contains("dark")).toBe(false);
-    await user.click(switchButton);
+    await user.click(themeItem);
     expect(document.documentElement.classList.contains("dark")).toBe(true);
     expect(document.cookie).toContain("saas-theme=dark");
+  });
+
+  it("toggles the theme from the keyboard and stays open", async () => {
+    const user = userEvent.setup();
+    render(
+      <I18nProvider initialLocale="en">
+        <DynamicUserMenu sections={sections} />
+      </I18nProvider>
+    );
+
+    screen.getByTestId("user-menu").focus();
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("menuitem", { name: "Theme Switch to dark mode" })).toHaveFocus();
+    await user.keyboard("{Enter}");
+
+    expect(document.documentElement.classList.contains("dark")).toBe(true);
+    expect(
+      screen.getByRole("menuitem", { name: "Theme Switch to light mode" })
+    ).toBeInTheDocument();
   });
 });

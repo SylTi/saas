@@ -187,14 +187,17 @@ services:
   postgres-test:
     image: postgres:15-alpine
     ports:
-      - "5433:5432"  # Port différent pour éviter conflits
+      - "127.0.0.1:5433:5432"  # Port différent pour éviter conflits, accès local uniquement
     environment:
       POSTGRES_DB: saas_test
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
     volumes:
       - postgres_test_data:/var/lib/postgresql/data
+      - ./infra/postgres/init-test-db.sql:/docker-entrypoint-initdb.d/init-test-db.sql:ro
 ```
+
+`init-test-db.sql` crée le rôle `app_user`, sans privilège superuser. L'API ne l'utilise pendant les tests que si `DB_ENFORCE_RLS=true` est défini, ce que `.env.test` ne fait pas : sinon elle se connecte avec `postgres`, qui contourne la RLS. Certains tests ouvrent eux-mêmes une connexion avec ce rôle pour vérifier les règles. Les tests qui préparent ou vérifient des données sans RLS passent par la connexion `postgres_admin`.
 
 ### Commandes Docker Utiles
 
@@ -250,6 +253,12 @@ jobs:
 
       - name: Install dependencies
         run: pnpm install
+
+      # Un service GitHub Actions ne lance pas les scripts d'initialisation
+      - name: Create the application role
+        run: psql -h localhost -p 5433 -U postgres -d saas_test -v ON_ERROR_STOP=1 -f infra/postgres/init-test-db.sql
+        env:
+          PGPASSWORD: postgres
 
       - name: Run migrations
         working-directory: apps/api

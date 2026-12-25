@@ -138,7 +138,7 @@ test.group('AuditEventEmitter', (group) => {
       ip: '2001:0db8:85a3:0000:0000:8a2e:0370:7334',
     })
 
-    assert.equal(actor.ip, '2001:0db8:85a3:0000::')
+    assert.equal(actor.ip, '2001:db8:85a3:0::')
   })
 
   test('IPv4 addresses are kept as-is', ({ assert }) => {
@@ -212,6 +212,22 @@ test.group('AuditEventEmitter', (group) => {
     assert.equal(userMeta.id, 123)
     assert.equal(userMeta.email, '[REDACTED]')
     assert.equal(userMeta.name, 'Test User')
+  })
+
+  test('objects in arrays are sanitized', ({ assert }) => {
+    const events: AuditEvent[] = []
+    auditEventBus.subscribe((event) => {
+      events.push(event)
+    })
+
+    auditEventEmitter.emitSync({
+      type: AUDIT_EVENT_TYPES.AUTH_LOGIN_SUCCESS,
+      tenantId: 1,
+      actor: { type: 'user', id: 1, ip: null, userAgent: null },
+      meta: { attempts: [{ id: 1, password: 'secret123' }] },
+    })
+
+    assert.deepEqual(events[0].meta, { attempts: [{ id: 1, password: '[REDACTED]' }] })
   })
 
   test('all sensitive field variations are redacted', async ({ assert }) => {

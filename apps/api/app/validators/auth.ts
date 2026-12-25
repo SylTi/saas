@@ -2,10 +2,11 @@ import vine from '@vinejs/vine'
 
 /**
  * Validator for user registration
+ * Emails are canonicalized by AuthService, for every sign-in method alike
  */
 export const registerValidator = vine.compile(
   vine.object({
-    email: vine.string().email().normalizeEmail(),
+    email: vine.string().trim().email(),
     password: vine.string().minLength(8).maxLength(128),
     fullName: vine.string().minLength(2).maxLength(255).optional(),
     invitationToken: vine.string().optional(),
@@ -20,7 +21,7 @@ export const registerValidator = vine.compile(
  */
 export const loginValidator = vine.compile(
   vine.object({
-    email: vine.string().email().normalizeEmail(),
+    email: vine.string().trim().email(),
     password: vine.string(),
     mfaCode: vine
       .string()
@@ -35,7 +36,7 @@ export const loginValidator = vine.compile(
  */
 export const forgotPasswordValidator = vine.compile(
   vine.object({
-    email: vine.string().email().normalizeEmail(),
+    email: vine.string().trim().email(),
   })
 )
 
@@ -64,12 +65,13 @@ export const verifyMfaValidator = vine.compile(
 
 /**
  * Validator for enabling MFA
+ * The secret and backup codes are the ones the server issued at setup
  */
 export const enableMfaValidator = vine.compile(
   vine.object({
     code: vine.string().fixedLength(6),
-    secret: vine.string().minLength(1),
-    backupCodes: vine.array(vine.string()),
+    // Accounts created through OAuth have none; the controller requires it from the others
+    currentPassword: vine.string().optional(),
   })
 )
 
@@ -93,7 +95,8 @@ const safeUrlProtocol = vine.createRule((value, _, field) => {
  */
 export const updateProfileValidator = vine.compile(
   vine.object({
-    fullName: vine.string().minLength(2).maxLength(255).optional(),
+    // null removes the name; the body parser turns an empty string into null
+    fullName: vine.string().minLength(2).maxLength(255).nullable().optional(),
     avatarUrl: vine.string().url().use(safeUrlProtocol()).optional().nullable(),
   })
 )
@@ -106,5 +109,7 @@ export const changePasswordValidator = vine.compile(
     currentPassword: vine.string(),
     newPassword: vine.string().minLength(8).maxLength(128),
     newPasswordConfirmation: vine.string().sameAs('newPassword'),
+    // TOTP or backup code, only read for a first password set from the session
+    mfaCode: vine.string().minLength(6).maxLength(11).optional(),
   })
 )

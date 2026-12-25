@@ -9,11 +9,32 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@saas
 import { Alert, AlertDescription } from '@saas/ui/alert'
 import { invitationsApi, setTenantId } from '@/lib/api'
 import { ApiError } from '@/lib/api'
+import { getErrorMessage } from '@/lib/api-error'
 import { useAuth } from '@/contexts/auth-context'
 import { useI18n } from '@/contexts/i18n-context'
 import type { InvitationDetailsDTO } from '@saas/shared'
 
 type InviteState = 'loading' | 'loaded' | 'accepting' | 'accepted' | 'declined' | 'error' | 'no-token' | 'login-required'
+
+/** Renders nothing when the account of the inviter was deleted */
+function InviterDetails({
+  invitedBy,
+}: {
+  invitedBy: InvitationDetailsDTO['invitedBy'] | undefined
+}): React.ReactElement | null {
+  const { t } = useI18n('skeleton')
+  const name = invitedBy?.fullName || invitedBy?.email
+
+  if (!name) {
+    return null
+  }
+  return (
+    <>
+      <p className="text-sm text-gray-600">{t('tenantInvite.invitedBy')}</p>
+      <p className="font-medium">{name}</p>
+    </>
+  )
+}
 
 function InviteContent(): React.ReactElement {
   const { t } = useI18n('skeleton')
@@ -77,11 +98,7 @@ function InviteContent(): React.ReactElement {
       setState('accepted')
     } catch (err) {
       setState('error')
-      if (err instanceof ApiError) {
-        setError(err.message)
-      } else {
-        setError(t('tenantInvite.acceptError'))
-      }
+      setError(getErrorMessage(err, t('tenantInvite.acceptError')))
     }
   }
 
@@ -93,11 +110,7 @@ function InviteContent(): React.ReactElement {
       setState('declined')
     } catch (err) {
       setState('error')
-      if (err instanceof ApiError) {
-        setError(err.message)
-      } else {
-        setError(t('tenantInvite.declineError'))
-      }
+      setError(getErrorMessage(err, t('tenantInvite.declineError')))
     }
   }
 
@@ -168,8 +181,7 @@ function InviteContent(): React.ReactElement {
           </CardHeader>
           <CardContent className="space-y-4">
             <div className="rounded-lg bg-gray-50 p-4 text-center">
-              <p className="text-sm text-gray-600">{t('tenantInvite.invitedBy')}</p>
-              <p className="font-medium">{invitation.invitedBy.fullName || invitation.invitedBy.email}</p>
+              <InviterDetails invitedBy={invitation.invitedBy} />
               <p className="mt-2 text-sm text-gray-600">{t('tenantInvite.role')}</p>
               <p className="font-medium capitalize">{invitation.role}</p>
             </div>
@@ -248,8 +260,7 @@ function InviteContent(): React.ReactElement {
         </CardHeader>
         <CardContent className="space-y-4">
           <div className="rounded-lg bg-gray-50 p-4 text-center">
-            <p className="text-sm text-gray-600">{t('tenantInvite.invitedBy')}</p>
-            <p className="font-medium">{invitation?.invitedBy.fullName || invitation?.invitedBy.email}</p>
+            <InviterDetails invitedBy={invitation?.invitedBy} />
             <p className="mt-2 text-sm text-gray-600">{t('tenantInvite.role')}</p>
             <p className="font-medium capitalize">{invitation?.role}</p>
           </div>

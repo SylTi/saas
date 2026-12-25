@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   Card,
@@ -41,6 +41,11 @@ import {
 import { useAuth } from "@/contexts/auth-context";
 import { useI18n } from "@/contexts/i18n-context";
 import { tenantsApi, ApiError } from "@/lib/api";
+import { getErrorMessage, toastApiError } from "@/lib/api-error";
+import { formatDate } from "@/lib/format";
+import { useLoad } from "@/lib/use-load";
+import { useMutation } from "@/lib/use-mutation";
+import { LoadError } from "@/components/load-error";
 import { toast } from "sonner";
 import {
   Users,
@@ -58,9 +63,25 @@ import {
   type TenantInvitationDTO,
   type TenantRole,
   type TenantWithMembersDTO,
+  type UserDTO,
 } from "@saas/shared";
 
-type TenantData = TenantWithMembersDTO;
+interface TeamData {
+  tenant: TenantWithMembersDTO;
+  invitations: TenantInvitationDTO[];
+}
+
+async function loadTeam(tenantId: number): Promise<TeamData> {
+  const [tenant, invitations] = await Promise.all([
+    tenantsApi.get(tenantId),
+    tenantsApi.getInvitations(tenantId).catch((error: unknown) => {
+      // The API lets some roles see the members but not the invitations
+      if (error instanceof ApiError && error.statusCode === 403) return [];
+      throw error;
+    }),
+  ]);
+  return { tenant, invitations };
+}
 
 function getRoleBadgeVariant(
   role: string,
@@ -82,85 +103,81 @@ function formatQuota(limit: number | null, used: number): string {
   return `${used} / ${limit}`;
 }
 
+const quotaTiles = [
+  { quota: "members", labelKey: "team.membersLabel" },
+  { quota: "pendingInvitations", labelKey: "team.pendingInvitationsLabel" },
+  { quota: "authTokensPerTenant", labelKey: "team.authTokensTenantLabel" },
+  { quota: "authTokensPerUser", labelKey: "team.authTokensCurrentUserLabel" },
+] as const;
+
+function getMemberName(member: TenantWithMembersDTO["members"][number]): string {
+  return member.user?.fullName || member.user?.email || "";
+}
+
 export default function TenantManagementPage(): React.ReactElement {
-  const { t } = useI18n("skeleton");
+  const { user, isLoading } = useAuth();
+  return (
+    <TenantManagement
+      key={`${user?.id}:${user?.currentTenantId}`}
+      user={user}
+      authLoading={isLoading}
+    />
+  );
+}
+
+function TenantManagement({ user, authLoading }: {
+  user: UserDTO | null;
+  authLoading: boolean;
+}): React.ReactElement {
+  const { locale, t } = useI18n("skeleton");
   const router = useRouter();
-  const { user, isLoading: authLoading } = useAuth();
-  const [tenant, setTenant] = useState<TenantData | null>(null);
-  const [invitations, setInvitations] = useState<TenantInvitationDTO[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
+  const tenantId = user?.currentTenantId ?? null;
+  const hasPaidTier = (user?.effectiveSubscriptionTier.level ?? 0) > 0;
+  const isSignedOut = !authLoading && !user;
+  const { data, error, isLoading, reload } = useLoad(
+    hasPaidTier ? tenantId : null,
+    () => loadTeam(tenantId!),
+  );
+  const statusCode = error instanceof ApiError ? error.statusCode : null;
+  const mustSignIn = isSignedOut || statusCode === 401;
+  const refusalKey = !tenantId
+    ? "team.notPartOfTenant"
+    : !hasPaidTier
+      ? "team.requiresPaidTier"
+      : statusCode === 403
+        ? "team.permissionDenied"
+        : null;
+  const mustLeave = mustSignIn || refusalKey !== null;
   const [inviteEmail, setInviteEmail] = useState("");
   const [inviteRole, setInviteRole] = useState<"admin" | "member" | "viewer">(
     "member",
   );
   const [isSending, setIsSending] = useState(false);
-  const [updatingMemberId, setUpdatingMemberId] = useState<number | null>(null);
-
-  const fetchTenantData = useCallback(async (): Promise<void> => {
-    if (!user?.currentTenantId) {
-      setIsLoading(false);
-      return;
-    }
-
-    try {
-      const [tenantData, invitationsData] = await Promise.all([
-        tenantsApi.get(user.currentTenantId),
-        tenantsApi.getInvitations(user.currentTenantId),
-      ]);
-
-      setTenant(tenantData);
-      setInvitations(invitationsData);
-    } catch (error) {
-      if (error instanceof ApiError) {
-        if (error.statusCode === 401) {
-          router.push("/login");
-          return;
-        }
-        if (error.statusCode === 403) {
-          toast.error(t("team.permissionDenied"));
-          router.push("/dashboard");
-          return;
-        }
-        toast.error(error.message);
-      } else {
-        toast.error(t("team.fetchError"));
-      }
-    } finally {
-      setIsLoading(false);
-    }
-  }, [user?.currentTenantId, router, t]);
+  const { mutate } = useMutation<number>(reload);
+  // Apart from the other changes, so that only a role change disables the role select
+  const { pending: updatingMemberId, mutate: mutateRole } = useMutation<number>(reload);
 
   useEffect(() => {
-    if (!authLoading && !user) {
+    if (authLoading) return;
+    if (mustSignIn) {
       router.push("/login");
       return;
     }
 
-    if (user) {
-      // Check if user has a tenant
-      if (!user.currentTenantId) {
-        toast.error(t("team.notPartOfTenant"));
-        router.push("/dashboard");
-        return;
-      }
-
-      // Check if user has paid subscription
-      if (user.effectiveSubscriptionTier.level <= 0) {
-        toast.error(t("team.requiresPaidTier"));
-        router.push("/dashboard");
-        return;
-      }
-
-      fetchTenantData();
+    if (refusalKey) {
+      toast.error(t(refusalKey));
+      router.push("/dashboard");
     }
-  }, [user, authLoading, router, fetchTenantData, t]);
+  }, [authLoading, mustSignIn, refusalKey, router, t]);
+
+  const tenant = data?.tenant;
 
   const handleSendInvitation = async (): Promise<void> => {
     if (!inviteEmail.trim() || !tenant) return;
 
     setIsSending(true);
     try {
-      const response = await tenantsApi.sendInvitation(tenant.id, {
+      await tenantsApi.sendInvitation(tenant.id, {
         email: inviteEmail.trim(),
         role: inviteRole,
       });
@@ -168,18 +185,9 @@ export default function TenantManagementPage(): React.ReactElement {
       toast.success(t("team.invitationSent"));
       setInviteEmail("");
       setInviteRole("member");
-      fetchTenantData();
-
-      // Show invitation link for testing
-      if (response.invitationLink) {
-        console.log("Invitation link:", response.invitationLink);
-      }
+      void reload();
     } catch (error) {
-      if (error instanceof ApiError) {
-        toast.error(error.message);
-      } else {
-        toast.error(t("team.invitationSendError"));
-      }
+      toastApiError(error, t("team.invitationSendError"));
     } finally {
       setIsSending(false);
     }
@@ -190,33 +198,21 @@ export default function TenantManagementPage(): React.ReactElement {
   ): Promise<void> => {
     if (!tenant) return;
 
-    try {
-      await tenantsApi.cancelInvitation(tenant.id, invitationId);
-      toast.success(t("team.invitationCancelled"));
-      fetchTenantData();
-    } catch (error) {
-      if (error instanceof ApiError) {
-        toast.error(error.message);
-      } else {
-        toast.error(t("team.invitationCancelError"));
-      }
-    }
+    await mutate(invitationId, {
+      request: () => tenantsApi.cancelInvitation(tenant.id, invitationId),
+      success: t("team.invitationCancelled"),
+      error: t("team.invitationCancelError"),
+    });
   };
 
   const handleRemoveMember = async (userId: number): Promise<void> => {
     if (!tenant) return;
 
-    try {
-      await tenantsApi.removeMember(tenant.id, userId);
-      toast.success(t("team.memberRemoved"));
-      fetchTenantData();
-    } catch (error) {
-      if (error instanceof ApiError) {
-        toast.error(error.message);
-      } else {
-        toast.error(t("team.memberRemoveError"));
-      }
-    }
+    await mutate(userId, {
+      request: () => tenantsApi.removeMember(tenant.id, userId),
+      success: t("team.memberRemoved"),
+      error: t("team.memberRemoveError"),
+    });
   };
 
   const handleUpdateMemberRole = async (
@@ -225,33 +221,12 @@ export default function TenantManagementPage(): React.ReactElement {
   ): Promise<void> => {
     if (!tenant) return;
 
-    setUpdatingMemberId(userId);
-    try {
-      await tenantsApi.updateMemberRole(tenant.id, userId, { role });
-      toast.success(t("team.memberRoleUpdated"));
-      fetchTenantData();
-    } catch (error) {
-      if (error instanceof ApiError) {
-        toast.error(error.message);
-      } else {
-        toast.error(t("team.memberRoleUpdateError"));
-      }
-    } finally {
-      setUpdatingMemberId(null);
-    }
+    await mutateRole(userId, {
+      request: () => tenantsApi.updateMemberRole(tenant.id, userId, { role }),
+      success: t("team.memberRoleUpdated"),
+      error: t("team.memberRoleUpdateError"),
+    });
   };
-
-  const isUserAdmin = useCallback((): boolean => {
-    if (!tenant || !user) return false;
-    const member = tenant.members.find((m) => m.userId === user.id);
-    return member?.role === "owner" || member?.role === "admin";
-  }, [tenant, user]);
-
-  const isUserOwner = useCallback((): boolean => {
-    if (!tenant || !user) return false;
-    const member = tenant.members.find((m) => m.userId === user.id);
-    return member?.role === "owner";
-  }, [tenant, user]);
 
   if (authLoading || isLoading) {
     return (
@@ -263,8 +238,15 @@ export default function TenantManagementPage(): React.ReactElement {
     );
   }
 
-  if (!user || !tenant) {
-    // Should have been redirected by useEffect, but show fallback just in case
+  if (error !== null && !mustLeave) {
+    return (
+      <div className="container mx-auto py-8 px-4">
+        <LoadError message={getErrorMessage(error, t("team.fetchError"))} onRetry={reload} />
+      </div>
+    );
+  }
+
+  if (mustLeave || !user || !data || !tenant) {
     return (
       <div className="container mx-auto py-8 px-4">
         <div className="flex flex-col items-center justify-center min-h-[400px] text-muted-foreground">
@@ -275,11 +257,13 @@ export default function TenantManagementPage(): React.ReactElement {
     );
   }
 
-  const pendingInvitations = invitations.filter(
+  const pendingInvitations = data.invitations.filter(
     (inv) => inv.status === "pending" && !inv.isExpired,
   );
-  const userIsAdmin = isUserAdmin();
-  const userIsOwner = isUserOwner();
+  const { quotas } = tenant;
+  const userRole = tenant.members.find((member) => member.userId === user.id)?.role;
+  const userIsOwner = userRole === "owner";
+  const userIsAdmin = userIsOwner || userRole === "admin";
 
   return (
     <div className="container mx-auto py-8 px-4 max-w-4xl">
@@ -302,7 +286,7 @@ export default function TenantManagementPage(): React.ReactElement {
         </div>
       </div>
 
-      {tenant.quotas && (
+      {quotas && (
         <Card className="mb-6">
           <CardHeader>
             <CardTitle>{t("team.quotasTitle")}</CardTitle>
@@ -311,45 +295,14 @@ export default function TenantManagementPage(): React.ReactElement {
             </CardDescription>
           </CardHeader>
           <CardContent className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            <div className="flex items-center justify-between rounded-md border p-3">
-              <span className="text-sm text-muted-foreground">{t("team.membersLabel")}</span>
-              <span className="font-medium">
-                {formatQuota(tenant.quotas.members.limit, tenant.quotas.members.used)}
-              </span>
-            </div>
-            <div className="flex items-center justify-between rounded-md border p-3">
-              <span className="text-sm text-muted-foreground">
-                {t("team.pendingInvitationsLabel")}
-              </span>
-              <span className="font-medium">
-                {formatQuota(
-                  tenant.quotas.pendingInvitations.limit,
-                  tenant.quotas.pendingInvitations.used,
-                )}
-              </span>
-            </div>
-            <div className="flex items-center justify-between rounded-md border p-3">
-              <span className="text-sm text-muted-foreground">
-                {t("team.authTokensTenantLabel")}
-              </span>
-              <span className="font-medium">
-                {formatQuota(
-                  tenant.quotas.authTokensPerTenant.limit,
-                  tenant.quotas.authTokensPerTenant.used,
-                )}
-              </span>
-            </div>
-            <div className="flex items-center justify-between rounded-md border p-3">
-              <span className="text-sm text-muted-foreground">
-                {t("team.authTokensCurrentUserLabel")}
-              </span>
-              <span className="font-medium">
-                {formatQuota(
-                  tenant.quotas.authTokensPerUser.limit,
-                  tenant.quotas.authTokensPerUser.used,
-                )}
-              </span>
-            </div>
+            {quotaTiles.map(({ quota, labelKey }) => (
+              <div key={quota} className="flex items-center justify-between rounded-md border p-3">
+                <span className="text-sm text-muted-foreground">{t(labelKey)}</span>
+                <span className="font-medium">
+                  {formatQuota(quotas[quota].limit, quotas[quota].used)}
+                </span>
+              </div>
+            ))}
           </CardContent>
         </Card>
       )}
@@ -370,6 +323,7 @@ export default function TenantManagementPage(): React.ReactElement {
             <div className="flex flex-col sm:flex-row gap-3">
               <Input
                 type="email"
+                aria-label={t("team.emailAddress")}
                 placeholder={t("team.emailAddress")}
                 value={inviteEmail}
                 onChange={(e) => setInviteEmail(e.target.value)}
@@ -381,7 +335,7 @@ export default function TenantManagementPage(): React.ReactElement {
                   setInviteRole(value)
                 }
               >
-                <SelectTrigger className="w-[140px]">
+                <SelectTrigger className="w-[140px]" aria-label={t("team.role")}>
                   <SelectValue placeholder={t("team.role")} />
                 </SelectTrigger>
                 <SelectContent>
@@ -440,12 +394,16 @@ export default function TenantManagementPage(): React.ReactElement {
                       </Badge>
                     </TableCell>
                     <TableCell className="text-muted-foreground">
-                      {new Date(invitation.expiresAt).toLocaleDateString()}
+                      {formatDate(invitation.expiresAt, locale)}
                     </TableCell>
                     <TableCell className="text-right">
                       <AlertDialog>
                         <AlertDialogTrigger asChild>
-                          <Button variant="ghost" size="sm">
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            aria-label={t("team.cancelInvitationFor", { email: invitation.email })}
+                          >
                             <Trash2 className="h-4 w-4 text-red-500" />
                           </Button>
                         </AlertDialogTrigger>
@@ -531,7 +489,7 @@ export default function TenantManagementPage(): React.ReactElement {
                     </Badge>
                   </TableCell>
                   <TableCell className="text-muted-foreground">
-                    {new Date(member.createdAt).toLocaleDateString()}
+                    {formatDate(member.createdAt, locale)}
                   </TableCell>
                   {userIsAdmin && (
                     <TableCell className="text-right">
@@ -551,7 +509,10 @@ export default function TenantManagementPage(): React.ReactElement {
                               }
                               disabled={updatingMemberId === member.userId}
                             >
-                              <SelectTrigger className="w-[130px] h-8">
+                              <SelectTrigger
+                                className="w-[130px] h-8"
+                                aria-label={t("team.roleOf", { user: getMemberName(member) })}
+                              >
                                 <SelectValue placeholder={t("team.role")} />
                               </SelectTrigger>
                               <SelectContent>
@@ -564,7 +525,11 @@ export default function TenantManagementPage(): React.ReactElement {
                         {member.role !== "owner" && member.userId !== user.id && (
                           <AlertDialog>
                             <AlertDialogTrigger asChild>
-                              <Button variant="ghost" size="sm">
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                aria-label={t("team.removeMemberNamed", { user: getMemberName(member) })}
+                              >
                                 <Trash2 className="h-4 w-4 text-red-500" />
                               </Button>
                             </AlertDialogTrigger>
@@ -572,9 +537,7 @@ export default function TenantManagementPage(): React.ReactElement {
                               <AlertDialogHeader>
                                 <AlertDialogTitle>{t("team.removeMemberTitle")}</AlertDialogTitle>
                                 <AlertDialogDescription>
-                                  {t("team.removeMemberDescription", {
-                                    user: member.user?.fullName || member.user?.email || "",
-                                  })}
+                                  {t("team.removeMemberDescription", { user: getMemberName(member) })}
                                 </AlertDialogDescription>
                               </AlertDialogHeader>
                               <AlertDialogFooter>

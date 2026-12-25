@@ -2,7 +2,6 @@ import type { HttpContext } from '@adonisjs/core/http'
 import { DateTime } from 'luxon'
 import Coupon from '#models/coupon'
 import CouponService from '#services/coupon_service'
-import db from '@adonisjs/lucid/services/db'
 import {
   createCouponValidator,
   updateCouponValidator,
@@ -10,6 +9,34 @@ import {
   getBalanceValidator,
 } from '#validators/coupon'
 import { isCurrencyMismatchError } from '#exceptions/billing_errors'
+import { setSystemRlsContext } from '#utils/rls_context'
+import { runInRlsTransaction } from '#utils/rls_transaction'
+
+function serializeCoupon(coupon: Coupon): Record<string, unknown> {
+  return {
+    id: coupon.id,
+    code: coupon.code,
+    description: coupon.description,
+    creditAmount: coupon.creditAmount,
+    currency: coupon.currency,
+    expiresAt: coupon.expiresAt?.toISO() ?? null,
+    isActive: coupon.isActive,
+    redeemedByUserId: coupon.redeemedByUserId,
+    redeemedForTenantId: coupon.redeemedForTenantId,
+    redeemedAt: coupon.redeemedAt?.toISO() ?? null,
+    createdAt: coupon.createdAt.toISO(),
+    updatedAt: coupon.updatedAt?.toISO() ?? null,
+  }
+}
+
+/** With who redeemed the coupon; both relations must be loaded */
+function serializeListedCoupon(coupon: Coupon): Record<string, unknown> {
+  return {
+    ...serializeCoupon(coupon),
+    redeemedByUserEmail: coupon.redeemedByUser?.email ?? null,
+    redeemedForTenantName: coupon.redeemedForTenant?.name ?? null,
+  }
+}
 
 export default class CouponsController {
   private isRowNotFound(error: unknown): boolean {
@@ -26,22 +53,7 @@ export default class CouponsController {
       .orderBy('createdAt', 'desc')
 
     response.json({
-      data: coupons.map((coupon) => ({
-        id: coupon.id,
-        code: coupon.code,
-        description: coupon.description,
-        creditAmount: coupon.creditAmount,
-        currency: coupon.currency,
-        expiresAt: coupon.expiresAt?.toISO() ?? null,
-        isActive: coupon.isActive,
-        redeemedByUserId: coupon.redeemedByUserId,
-        redeemedByUserEmail: coupon.redeemedByUser?.email ?? null,
-        redeemedForTenantId: coupon.redeemedForTenantId,
-        redeemedForTenantName: coupon.redeemedForTenant?.name ?? null,
-        redeemedAt: coupon.redeemedAt?.toISO() ?? null,
-        createdAt: coupon.createdAt.toISO(),
-        updatedAt: coupon.updatedAt?.toISO() ?? null,
-      })),
+      data: coupons.map(serializeListedCoupon),
     })
   }
 
@@ -57,22 +69,7 @@ export default class CouponsController {
       .firstOrFail()
 
     response.json({
-      data: {
-        id: coupon.id,
-        code: coupon.code,
-        description: coupon.description,
-        creditAmount: coupon.creditAmount,
-        currency: coupon.currency,
-        expiresAt: coupon.expiresAt?.toISO() ?? null,
-        isActive: coupon.isActive,
-        redeemedByUserId: coupon.redeemedByUserId,
-        redeemedByUserEmail: coupon.redeemedByUser?.email ?? null,
-        redeemedForTenantId: coupon.redeemedForTenantId,
-        redeemedForTenantName: coupon.redeemedForTenant?.name ?? null,
-        redeemedAt: coupon.redeemedAt?.toISO() ?? null,
-        createdAt: coupon.createdAt.toISO(),
-        updatedAt: coupon.updatedAt?.toISO() ?? null,
-      },
+      data: serializeListedCoupon(coupon),
     })
   }
 
@@ -84,7 +81,7 @@ export default class CouponsController {
     const data = await request.validateUsing(createCouponValidator)
 
     // Use transaction to prevent race conditions
-    const coupon = await db.transaction(async (trx) => {
+    const coupon = await runInRlsTransaction(setSystemRlsContext, async (trx) => {
       const code = data.code.toUpperCase()
 
       // Check if code exists within transaction
@@ -115,20 +112,7 @@ export default class CouponsController {
     }
 
     response.created({
-      data: {
-        id: coupon.id,
-        code: coupon.code,
-        description: coupon.description,
-        creditAmount: coupon.creditAmount,
-        currency: coupon.currency,
-        expiresAt: coupon.expiresAt?.toISO() ?? null,
-        isActive: coupon.isActive,
-        redeemedByUserId: coupon.redeemedByUserId,
-        redeemedForTenantId: coupon.redeemedForTenantId,
-        redeemedAt: coupon.redeemedAt?.toISO() ?? null,
-        createdAt: coupon.createdAt.toISO(),
-        updatedAt: coupon.updatedAt?.toISO() ?? null,
-      },
+      data: serializeCoupon(coupon),
       message: 'Coupon created successfully',
     })
   }
@@ -170,20 +154,7 @@ export default class CouponsController {
     await coupon.save()
 
     response.json({
-      data: {
-        id: coupon.id,
-        code: coupon.code,
-        description: coupon.description,
-        creditAmount: coupon.creditAmount,
-        currency: coupon.currency,
-        expiresAt: coupon.expiresAt?.toISO() ?? null,
-        isActive: coupon.isActive,
-        redeemedByUserId: coupon.redeemedByUserId,
-        redeemedForTenantId: coupon.redeemedForTenantId,
-        redeemedAt: coupon.redeemedAt?.toISO() ?? null,
-        createdAt: coupon.createdAt.toISO(),
-        updatedAt: coupon.updatedAt?.toISO() ?? null,
-      },
+      data: serializeCoupon(coupon),
       message: 'Coupon updated successfully',
     })
   }
@@ -245,7 +216,7 @@ export default class CouponsController {
     try {
       // Redeem for tenant - tenantId for billing, user.id for audit
       // Pass tenantDb transaction for RLS context
-      result = await service.redeemCouponForTenant(code, tenantId, user.id, tenantDb)
+      result = await service.redeemCouponForTenant(code, tenantId, user.id, tenantDb!)
     } catch (error) {
       if (this.isRowNotFound(error)) {
         return response.notFound({

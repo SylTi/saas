@@ -1,5 +1,5 @@
 import type { Metadata } from 'next'
-import { cookies, headers } from 'next/headers'
+import { cookies } from 'next/headers'
 import { cache } from 'react'
 import '@fontsource/geist'
 import '@fontsource/geist-mono'
@@ -9,7 +9,8 @@ import { Providers } from '@/components/providers'
 import { Toaster } from '@/components/ui/sonner'
 import { verifyUserCookie } from '@/lib/cookie-signing'
 import { type Theme, THEME_COOKIE_NAME, DEFAULT_THEME } from '@/lib/theme-config'
-import { LOCALE_COOKIE_NAME } from '@/lib/i18n/constants'
+import { getServerLocale } from '@/lib/i18n/server'
+import { isSafeMode } from '@/lib/server/safe-mode'
 import { loadMainAppDesign } from '@saas/config/main-app'
 
 type AppBranding = {
@@ -21,29 +22,6 @@ type AppBranding = {
 const DEFAULT_METADATA: AppBranding = {
   title: 'SaaS App',
   description: 'A modern SaaS application',
-}
-
-function normalizeLocale(value: string | undefined): string {
-  const normalized = (value ?? '').trim().toLowerCase()
-  return normalized.length > 0 ? normalized : 'en'
-}
-
-function resolveAcceptLanguageLocale(value: string | null): string | null {
-  if (!value) {
-    return null
-  }
-
-  const first = value
-    .split(',')
-    .map((chunk) => chunk.trim())
-    .find((chunk) => chunk.length > 0)
-
-  if (!first) {
-    return null
-  }
-
-  const language = first.split(';')[0]?.trim()
-  return language ? normalizeLocale(language) : null
 }
 
 /**
@@ -76,14 +54,6 @@ export async function generateMetadata(): Promise<Metadata> {
   return { description, icons }
 }
 
-/**
- * Check if running in safe mode.
- * Uses server-only SAFE_MODE env var.
- */
-function isSafeMode(): boolean {
-  return process.env.SAFE_MODE === '1' || process.env.SAFE_MODE === 'true'
-}
-
 export default async function RootLayout({
   children,
 }: Readonly<{
@@ -91,10 +61,8 @@ export default async function RootLayout({
 }>): Promise<React.ReactElement> {
   const { title } = await getAppBranding()
   const cookieStore = await cookies()
-  const headerStore = await headers()
   const userInfoCookie = cookieStore.get('user-info')
   const themeCookie = cookieStore.get(THEME_COOKIE_NAME)
-  const localeCookie = cookieStore.get(LOCALE_COOKIE_NAME)
 
   let hasVerifiedUserCookie = false
   let initialUserRole: UserDTO['role'] | null = null
@@ -104,9 +72,7 @@ export default async function RootLayout({
   const initialTheme: Theme = (themeCookie?.value === 'light' || themeCookie?.value === 'dark')
     ? themeCookie.value
     : DEFAULT_THEME
-  const initialLocale = localeCookie?.value
-    ? normalizeLocale(localeCookie.value)
-    : (resolveAcceptLanguageLocale(headerStore.get('accept-language')) ?? 'en')
+  const initialLocale = await getServerLocale()
 
   if (userInfoCookie?.value) {
     const userInfo = await verifyUserCookie(userInfoCookie.value)

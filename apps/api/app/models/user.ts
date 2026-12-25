@@ -51,6 +51,18 @@ export default class User extends compose(BaseModel, AuthFinder) {
   @column({ serializeAs: null })
   declare mfaBackupCodes: string | null
 
+  /**
+   * TOTP time step of the last accepted code (replay protection)
+   */
+  @column({ serializeAs: null })
+  declare mfaLastTimeStep: number | null
+
+  /**
+   * Part of every session identifier. See `revokeSessions`.
+   */
+  @column({ serializeAs: null })
+  declare sessionVersion: number
+
   @column()
   declare avatarUrl: string | null
 
@@ -98,6 +110,37 @@ export default class User extends compose(BaseModel, AuthFinder) {
    */
   setMfaBackupCodes(codes: string[]): void {
     this.mfaBackupCodes = JSON.stringify(codes)
+  }
+
+  /**
+   * Turn the second factor off and forget its secrets. Takes effect when the model is saved.
+   */
+  clearMfa(): void {
+    this.mfaEnabled = false
+    this.mfaSecret = null
+    this.mfaBackupCodes = null
+    this.mfaLastTimeStep = null
+  }
+
+  /**
+   * Invalidate every session issued so far. Takes effect when the model is saved.
+   */
+  revokeSessions(): void {
+    this.sessionVersion = (this.sessionVersion ?? 0) + 1
+  }
+
+  /**
+   * A password change or turning the second factor on or off invalidates the
+   * existing sessions, whichever code path makes the change.
+   */
+  @beforeSave()
+  static revokeSessionsOnCredentialChange(user: User): void {
+    if (!user.$isPersisted || 'sessionVersion' in user.$dirty) {
+      return
+    }
+    if ('password' in user.$dirty || 'mfaEnabled' in user.$dirty) {
+      user.revokeSessions()
+    }
   }
 
   /**

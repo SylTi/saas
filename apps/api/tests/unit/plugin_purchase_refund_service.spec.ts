@@ -48,7 +48,7 @@ test.group('PluginPurchaseRefundService', (group) => {
   const sandbox = sinon.createSandbox()
   let handlers: RefundHandlerRegistry
   let service: PluginPurchaseRefundService
-  let trx: { rawQuery: sinon.SinonStub }
+  let trx: { rawQuery: sinon.SinonStub; after: sinon.SinonStub }
   let purchase: PluginPurchase | null
   let existingRefund: unknown
   let purchaseQuery: { where: sinon.SinonStub; forUpdate: sinon.SinonStub }
@@ -66,7 +66,7 @@ test.group('PluginPurchaseRefundService', (group) => {
   group.each.setup(() => {
     handlers = new PluginHandlerRegistry('refund')
     service = new PluginPurchaseRefundService(handlers)
-    trx = { rawQuery: sandbox.stub().resolves() }
+    trx = { rawQuery: sandbox.stub().resolves(), after: sandbox.stub() }
     purchase = null
     existingRefund = null
 
@@ -115,9 +115,13 @@ test.group('PluginPurchaseRefundService', (group) => {
         "SELECT set_config('app.user_id', '0', true)",
         "SELECT set_config('app.tenant_id', '0', true)",
         '5',
-        '0',
       ],
       'purchase is found as system, then locked and refunded under its tenant'
+    )
+    assert.include(
+      trx.rawQuery.lastCall.args[0],
+      "set_config('app.user_id', '', true)",
+      'the plugin handler never gets the system identity'
     )
     assert.isTrue(purchaseQuery.where.calledWith('providerPaymentReference', 'pi_1'))
     assert.isTrue(purchaseQuery.forUpdate.calledOnce)
@@ -137,6 +141,11 @@ test.group('PluginPurchaseRefundService', (group) => {
     assert.isFalse(dto.fullyRefunded)
     assert.equal(dto.purchase.refundedAmount, 500)
     assert.strictEqual(context.tenantDb, trx)
+    assert.isTrue(
+      (hookRegistry.doAction as sinon.SinonStub).notCalled,
+      'nothing is announced before the webhook transaction commits'
+    )
+    trx.after.withArgs('commit').firstCall.args[1]()
     assert.isTrue(
       (hookRegistry.doAction as sinon.SinonStub).calledWithMatch('billing:purchase_refunded', {
         tenantId: 5,

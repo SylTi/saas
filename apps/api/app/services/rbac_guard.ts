@@ -8,7 +8,6 @@
  * async update({ tenant }: HttpContext) {
  *   const guard = new RbacGuard(tenant)
  *
- *   // Soft check - returns boolean
  *   if (guard.can(ACTIONS.TENANT_UPDATE)) {
  *     // Allow full update
  *   }
@@ -94,7 +93,7 @@ export class RbacGuard {
 
   /**
    * Check if the user can perform the given action.
-   * Returns false if not authorized (soft check).
+   * Returns false if not authorized.
    *
    * @param action - The action to check
    * @returns true if authorized

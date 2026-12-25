@@ -1,11 +1,11 @@
 import Stripe from 'stripe'
 import app from '@adonisjs/core/services/app'
 import env from '#start/env'
-import db from '@adonisjs/lucid/services/db'
 import { DateTime } from 'luxon'
 import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
 import type {
   PaymentProvider,
+  CheckoutDiscount,
   CheckoutSessionParams,
   CheckoutSessionResult,
   PurchaseCheckoutParams,
@@ -14,18 +14,73 @@ import type {
   WebhookEvent,
   WebhookResult,
 } from '#services/types/payment_provider'
+import { PaymentProviderConfigError } from '#exceptions/billing_errors'
 import PaymentCustomer from '#models/payment_customer'
 import Price from '#models/price'
-import Subscription from '#models/subscription'
-import ProcessedWebhookEvent from '#models/processed_webhook_event'
-import { auditEventEmitter } from '#services/audit_event_emitter'
-import { AUDIT_EVENT_TYPES } from '#constants/audit_events'
-import { setRlsContext, setSystemRlsContext } from '#utils/rls_context'
-import { hookRegistry } from '@saas/plugins-core'
+import type { WebhookEventClaim } from '#models/processed_webhook_event'
+import { readDiscountRedemption } from '#services/providers/checkout_discount'
+import {
+  applySubscriptionState,
+  endProviderSubscription,
+  extendPaidPeriod,
+  findProviderSubscription,
+  mapProviderStatus,
+  processWebhookEvent,
+  provisionSubscription,
+  reportPaymentFailure,
+} from '#services/providers/subscription_webhook_sync'
+import {
+  announceInvoicePaid,
+  announceSubscriptionCreated,
+  announceSubscriptionUpdated,
+} from '#services/providers/subscription_announcements'
 import { extractStripePurchase } from '#services/plugin_purchases/provider_purchase_extractors'
 import { pluginPurchaseFulfillmentService } from '#services/plugin_purchases/plugin_purchase_fulfillment_service'
 import { extractStripeRefund } from '#services/plugin_purchases/provider_refund_extractors'
 import { pluginPurchaseRefundService } from '#services/plugin_purchases/plugin_purchase_refund_service'
+
+/**
+ * End of the paid period. Since API version 2025-03-31.basil it is on the subscription items.
+ */
+function subscriptionPeriodEnd(subscription: Stripe.Subscription): DateTime | null {
+  const periodEnd = subscription.items.data[0]?.current_period_end
+  return periodEnd ? DateTime.fromSeconds(periodEnd) : null
+}
+
+/**
+ * Whether the subscription ends with the current period. The customer portal only sets cancel_at
+ * for subscriptions in flexible billing mode. After a later date, it still renews first.
+ */
+function endsWithPeriod(subscription: Stripe.Subscription): boolean {
+  const { cancel_at: cancelAt, cancel_at_period_end: cancelAtPeriodEnd, items } = subscription
+  const periodEnd = items.data[0]?.current_period_end
+  return Boolean(cancelAtPeriodEnd || (cancelAt && periodEnd && cancelAt <= periodEnd))
+}
+
+/**
+ * Subscription of an invoice. Since API version 2025-03-31.basil it is on the invoice parent.
+ */
+function invoiceSubscriptionId(invoice: Stripe.Invoice): string | null {
+  const subscription = invoice.parent?.subscription_details?.subscription
+  return typeof subscription === 'string' ? subscription : (subscription?.id ?? null)
+}
+
+/**
+ * Subscription whose state an event reports, used to put events in order
+ */
+function eventSubscriptionId(event: Stripe.Event): string | null {
+  switch (event.type) {
+    case 'customer.subscription.updated':
+    case 'customer.subscription.deleted':
+      return event.data.object.id
+    case 'checkout.session.completed': {
+      const subscription = event.data.object.subscription
+      return typeof subscription === 'string' ? subscription : (subscription?.id ?? null)
+    }
+    default:
+      return null
+  }
+}
 
 export default class StripeProvider implements PaymentProvider {
   readonly name = 'stripe'
@@ -34,7 +89,7 @@ export default class StripeProvider implements PaymentProvider {
   constructor() {
     const secretKey = env.get('STRIPE_SECRET_KEY')
     if (!secretKey) {
-      throw new Error('STRIPE_SECRET_KEY is not configured')
+      throw new PaymentProviderConfigError('stripe', 'STRIPE_SECRET_KEY')
     }
     this.stripe = new Stripe(secretKey)
   }
@@ -44,16 +99,10 @@ export default class StripeProvider implements PaymentProvider {
    * Tenant is the billing unit - no user-level subscriptions
    */
   async createCheckoutSession(params: CheckoutSessionParams): Promise<CheckoutSessionResult> {
-    const { tenant, priceId, successUrl, cancelUrl, metadata } = params
+    const { tenant, priceId, successUrl, cancelUrl, metadata, discount } = params
 
     // Get the price from our database
-    const price = await Price.query()
-      .where('id', priceId)
-      .where('provider', this.name)
-      .preload('product', (query) => {
-        query.preload('tier')
-      })
-      .firstOrFail()
+    const price = await Price.findForProviderOrFail(priceId, this.name)
 
     // Build client_reference_id: tenant_123
     const clientReferenceId = `tenant_${tenant.tenantId}`
@@ -81,6 +130,7 @@ export default class StripeProvider implements PaymentProvider {
       ],
       success_url: successUrl,
       cancel_url: cancelUrl,
+      discounts: discount ? [{ coupon: await this.createCoupon(discount) }] : undefined,
       client_reference_id: clientReferenceId,
       customer: customerId,
       customer_email: customerId ? undefined : tenant.email,
@@ -99,6 +149,21 @@ export default class StripeProvider implements PaymentProvider {
       sessionId: session.id,
       url: session.url,
     }
+  }
+
+  /**
+   * Create a single-use Stripe coupon for the first invoice; returns its ID
+   */
+  private async createCoupon(discount: CheckoutDiscount): Promise<string> {
+    const coupon = await this.stripe.coupons.create({
+      name: discount.code.slice(0, 40), // Longest name Stripe accepts
+      duration: 'once',
+      max_redemptions: 1,
+      ...(discount.type === 'percent'
+        ? { percent_off: discount.value }
+        : { amount_off: discount.value, currency: discount.currency }),
+    })
+    return coupon.id
   }
 
   /**
@@ -137,12 +202,7 @@ export default class StripeProvider implements PaymentProvider {
   async createCustomerPortalSession(params: CustomerPortalParams): Promise<CustomerPortalResult> {
     const { tenant, returnUrl } = params
 
-    // Find existing payment customer
-    const paymentCustomer = await PaymentCustomer.findByTenant(tenant.tenantId, this.name)
-
-    if (!paymentCustomer) {
-      throw new Error('No payment customer found for this tenant')
-    }
+    const paymentCustomer = await PaymentCustomer.requireByTenant(tenant.tenantId, this.name)
 
     if (app.inTest) {
       return { url: returnUrl }
@@ -196,18 +256,15 @@ export default class StripeProvider implements PaymentProvider {
       throw new Error('Invalid webhook signature')
     }
 
-    // Check idempotency
-    const alreadyProcessed = await ProcessedWebhookEvent.hasBeenProcessed(stripeEvent.id, this.name)
-    if (alreadyProcessed) {
-      return {
-        processed: false,
-        eventType: stripeEvent.type,
-        message: 'Event already processed',
-      }
+    const claim: WebhookEventClaim = {
+      provider: this.name,
+      eventId: stripeEvent.id,
+      eventType: stripeEvent.type,
+      subjectId: eventSubscriptionId(stripeEvent),
+      occurredAt: stripeEvent.created ? DateTime.fromSeconds(stripeEvent.created) : null,
     }
 
-    // Process the event within a transaction
-    await db.transaction(async (trx) => {
+    return processWebhookEvent(claim, async (trx) => {
       switch (stripeEvent.type) {
         case 'checkout.session.completed':
           await this.handleCheckoutCompleted(
@@ -221,11 +278,19 @@ export default class StripeProvider implements PaymentProvider {
           break
 
         case 'customer.subscription.updated':
-          await this.handleSubscriptionUpdated(stripeEvent.data.object as Stripe.Subscription, trx)
+          await this.handleSubscriptionUpdated(
+            stripeEvent.data.object as Stripe.Subscription,
+            claim,
+            trx
+          )
           break
 
         case 'customer.subscription.deleted':
-          await this.handleSubscriptionDeleted(stripeEvent.data.object as Stripe.Subscription, trx)
+          await this.handleSubscriptionDeleted(
+            stripeEvent.data.object as Stripe.Subscription,
+            claim,
+            trx
+          )
           break
 
         case 'invoice.payment_failed':
@@ -244,30 +309,22 @@ export default class StripeProvider implements PaymentProvider {
           // Unhandled event type - still mark as processed
           break
       }
-
-      // Mark event as processed (within transaction)
-      await ProcessedWebhookEvent.create(
-        {
-          eventId: stripeEvent.id,
-          provider: this.name,
-          eventType: stripeEvent.type,
-          processedAt: DateTime.now(),
-        },
-        { client: trx }
-      )
     })
-
-    return {
-      processed: true,
-      eventType: stripeEvent.type,
-    }
   }
 
   /**
-   * Cancel a subscription
+   * Cancel a subscription at the end of the paid period
    */
   async cancelSubscription(providerSubscriptionId: string): Promise<void> {
-    await this.stripe.subscriptions.cancel(providerSubscriptionId)
+    await this.stripe.subscriptions.update(providerSubscriptionId, { cancel_at_period_end: true })
+  }
+
+  /**
+   * Whether the subscription ended, or will not renew
+   */
+  async isSubscriptionCancelled(providerSubscriptionId: string): Promise<boolean> {
+    const subscription = await this.stripe.subscriptions.retrieve(providerSubscriptionId)
+    return subscription.status === 'canceled' || endsWithPeriod(subscription)
   }
 
   /**
@@ -317,73 +374,41 @@ export default class StripeProvider implements PaymentProvider {
       throw new Error(`Price not found for Stripe price ID: ${stripePriceId}`)
     }
 
-    // Set RLS context for this tenant operation
-    // Webhooks run outside HttpContext, so we must set context explicitly
-    await setRlsContext(trx, tenantId)
-
-    // Create or update payment customer for the tenant
-    await PaymentCustomer.upsertByTenant(tenantId, this.name, session.customer as string)
-
-    // Cancel existing active subscriptions via instance methods (RLS-aware)
-    const activeSubscriptions = await Subscription.query({ client: trx })
-      .where('tenantId', tenantId)
-      .where('status', 'active')
-
-    for (const sub of activeSubscriptions) {
-      sub.status = 'cancelled'
-      sub.useTransaction(trx)
-      await sub.save()
+    const customerId = session.customer as string
+    const newSubscription = await provisionSubscription(
+      {
+        provider: this.name,
+        tenantId,
+        tierId: price.product.tierId,
+        customerId,
+        providerSubscriptionId: stripeSubscription.id,
+        status: mapProviderStatus(this.name, stripeSubscription.status),
+        expiresAt: subscriptionPeriodEnd(stripeSubscription),
+        cancelAtPeriodEnd: endsWithPeriod(stripeSubscription),
+        discount: readDiscountRedemption(session.metadata, session.id),
+        cancelAtProvider: (id) => this.cancelSubscription(id),
+      },
+      trx
+    )
+    if (!newSubscription) {
+      return
     }
 
-    // Calculate expiration from Stripe subscription
-    // Note: current_period_end is on the Subscription object per Stripe API docs,
-    // but Stripe SDK v20 types are incomplete. Using type assertion.
-    const subWithPeriod = stripeSubscription as unknown as { current_period_end?: number }
-    const currentPeriodEnd = subWithPeriod.current_period_end
-    const expiresAt = currentPeriodEnd ? DateTime.fromSeconds(currentPeriodEnd) : null
-
-    // Create new subscription
-    const newSubscription = await Subscription.create(
+    const stripePrice = stripeSubscription.items.data[0]?.price
+    announceSubscriptionCreated(
+      this.name,
+      newSubscription,
       {
-        tenantId,
-        tierId: price.product.tierId,
-        status: 'active',
-        startsAt: DateTime.now(),
-        expiresAt,
-        providerName: this.name,
-        providerSubscriptionId: stripeSubscription.id,
+        customerId,
+        price: {
+          amount: stripePrice?.unit_amount,
+          currency: stripePrice?.currency,
+          interval: stripePrice?.recurring?.interval,
+        },
+        meta: { stripeSubscriptionId: stripeSubscription.id },
       },
-      { client: trx }
+      trx
     )
-
-    // Emit audit event for subscription creation
-    auditEventEmitter.emit({
-      type: AUDIT_EVENT_TYPES.SUBSCRIPTION_CREATE,
-      tenantId,
-      actor: auditEventEmitter.createServiceActor('stripe'),
-      resource: { type: 'subscription', id: newSubscription.id },
-      meta: { tierId: price.product.tierId, stripeSubscriptionId: stripeSubscription.id },
-    })
-
-    // Emit plugin hooks
-    hookRegistry
-      .doAction('billing:customer_created', {
-        tenantId,
-        customerId: session.customer as string,
-      })
-      .catch(() => {})
-
-    hookRegistry
-      .doAction('billing:subscription_created', {
-        tenantId,
-        subscriptionId: newSubscription.id,
-        tierId: price.product.tierId,
-        providerSubscriptionId: stripeSubscription.id,
-        amount: stripeSubscription.items.data[0]?.price.unit_amount,
-        currency: stripeSubscription.items.data[0]?.price.currency,
-        interval: stripeSubscription.items.data[0]?.price.recurring?.interval,
-      })
-      .catch(() => {})
   }
 
   /**
@@ -422,81 +447,50 @@ export default class StripeProvider implements PaymentProvider {
    */
   private async handleSubscriptionUpdated(
     stripeSubscription: Stripe.Subscription,
+    event: WebhookEventClaim,
     trx: TransactionClientContract
   ): Promise<void> {
-    // Set system RLS context for initial lookup (we don't know tenant yet)
-    // RLS policies must allow reads when user_id=0
-    await setSystemRlsContext(trx)
-
-    // Find our local subscription
-    const subscription = await Subscription.query({ client: trx })
-      .where('providerName', this.name)
-      .where('providerSubscriptionId', stripeSubscription.id)
-      .preload('tier')
-      .first()
-
+    const subscription = await findProviderSubscription(this.name, stripeSubscription.id, trx)
     if (!subscription) {
       // Subscription not found - might be created outside our system
       return
     }
 
-    // Switch to tenant-scoped RLS context for updates
-    await setRlsContext(trx, subscription.tenantId)
+    const status = mapProviderStatus(this.name, stripeSubscription.status)
 
-    // Map Stripe status to our status
-    let status: 'active' | 'expired' | 'cancelled' = 'active'
-    if (stripeSubscription.status === 'canceled') {
-      status = 'cancelled'
-    } else if (stripeSubscription.status === 'past_due' || stripeSubscription.status === 'unpaid') {
-      // Keep as active but may want to handle differently
-      status = 'active'
-    } else if (stripeSubscription.status === 'active' || stripeSubscription.status === 'trialing') {
-      status = 'active'
-    }
+    // The plan may have changed
+    const stripePrice = stripeSubscription.items.data[0]?.price
+    const price = stripePrice ? await Price.findByProviderPriceId(this.name, stripePrice.id) : null
 
-    // Update expiration
-    // Note: current_period_end is on the Subscription object per Stripe API docs,
-    // but Stripe SDK v20 types are incomplete. Using type assertion.
-    const subWithPeriod = stripeSubscription as unknown as { current_period_end?: number }
-    const currentPeriodEnd = subWithPeriod.current_period_end
-    const expiresAt = currentPeriodEnd ? DateTime.fromSeconds(currentPeriodEnd) : null
-
-    // Check if plan changed
-    const stripePriceId = stripeSubscription.items.data[0]?.price.id
-    if (stripePriceId) {
-      const price = await Price.findByProviderPriceId(this.name, stripePriceId)
-      if (price && price.product.tierId !== subscription.tierId) {
-        subscription.tierId = price.product.tierId
-      }
-    }
-
-    subscription.status = status
-    subscription.expiresAt = expiresAt
-    subscription.useTransaction(trx)
-    await subscription.save()
-
-    // Emit audit event for subscription update
-    auditEventEmitter.emit({
-      type: AUDIT_EVENT_TYPES.SUBSCRIPTION_UPDATE,
-      tenantId: subscription.tenantId,
-      actor: auditEventEmitter.createServiceActor('stripe'),
-      resource: { type: 'subscription', id: subscription.id },
-      meta: { status, stripeStatus: stripeSubscription.status },
-    })
-
-    // Emit plugin hook
-    hookRegistry
-      .doAction('billing:subscription_updated', {
-        tenantId: subscription.tenantId,
-        subscriptionId: subscription.id,
+    const previousStatus = await applySubscriptionState(
+      subscription,
+      {
         status,
-        previousStatus: stripeSubscription.status,
-        tierId: subscription.tierId,
-        amount: stripeSubscription.items.data[0]?.price.unit_amount,
-        currency: stripeSubscription.items.data[0]?.price.currency,
-        interval: stripeSubscription.items.data[0]?.price.recurring?.interval,
-      })
-      .catch(() => {})
+        expiresAt: subscriptionPeriodEnd(stripeSubscription),
+        cancelAtPeriodEnd: endsWithPeriod(stripeSubscription),
+        tierId: price?.product.tierId,
+      },
+      event,
+      trx
+    )
+    if (!previousStatus) {
+      return
+    }
+
+    announceSubscriptionUpdated(
+      this.name,
+      subscription,
+      {
+        previousStatus,
+        price: {
+          amount: stripePrice?.unit_amount,
+          currency: stripePrice?.currency,
+          interval: stripePrice?.recurring?.interval,
+        },
+        meta: { stripeStatus: stripeSubscription.status },
+      },
+      trx
+    )
   }
 
   /**
@@ -504,50 +498,11 @@ export default class StripeProvider implements PaymentProvider {
    */
   private async handleSubscriptionDeleted(
     stripeSubscription: Stripe.Subscription,
+    event: WebhookEventClaim,
     trx: TransactionClientContract
   ): Promise<void> {
-    // Set system RLS context for initial lookup (we don't know tenant yet)
-    await setSystemRlsContext(trx)
-
-    // Find our local subscription
-    const subscription = await Subscription.query({ client: trx })
-      .where('providerName', this.name)
-      .where('providerSubscriptionId', stripeSubscription.id)
-      .preload('tier')
-      .first()
-
-    if (!subscription) {
-      return
-    }
-
-    // Switch to tenant-scoped RLS context for updates
-    await setRlsContext(trx, subscription.tenantId)
-
-    // Mark as cancelled
-    subscription.status = 'cancelled'
-    subscription.useTransaction(trx)
-    await subscription.save()
-
-    // Emit audit event for subscription cancellation
-    auditEventEmitter.emit({
-      type: AUDIT_EVENT_TYPES.SUBSCRIPTION_CANCEL,
-      tenantId: subscription.tenantId,
-      actor: auditEventEmitter.createServiceActor('stripe'),
-      resource: { type: 'subscription', id: subscription.id },
-      meta: { stripeSubscriptionId: stripeSubscription.id },
-    })
-
-    // Emit plugin hook
-    hookRegistry
-      .doAction('billing:subscription_cancelled', {
-        tenantId: subscription.tenantId,
-        subscriptionId: subscription.id,
-        tierId: subscription.tierId,
-      })
-      .catch(() => {})
-
-    // Downgrade tenant to free tier (pass transaction with RLS context)
-    await Subscription.downgradeTenantToFree(subscription.tenantId, trx)
+    const meta = { stripeSubscriptionId: stripeSubscription.id }
+    await endProviderSubscription(stripeSubscription.id, event, meta, trx)
   }
 
   /**
@@ -557,43 +512,17 @@ export default class StripeProvider implements PaymentProvider {
     invoice: Stripe.Invoice,
     trx: TransactionClientContract
   ): Promise<void> {
-    // Set system RLS context for initial lookup
-    await setSystemRlsContext(trx)
-
-    // Get subscription ID from invoice
-    const invoiceData = invoice as unknown as { subscription?: string | { id: string } | null }
-    const subscriptionId =
-      typeof invoiceData.subscription === 'string'
-        ? invoiceData.subscription
-        : (invoiceData.subscription?.id ?? null)
-
-    let tenantId: number | null = null
-
-    if (subscriptionId) {
-      const subscription = await Subscription.query({ client: trx })
-        .where('providerName', this.name)
-        .where('providerSubscriptionId', subscriptionId)
-        .first()
-      tenantId = subscription?.tenantId ?? null
-    }
-
-    // Emit audit event for payment failure
-    auditEventEmitter.emit({
-      type: AUDIT_EVENT_TYPES.BILLING_PAYMENT_FAILURE,
-      tenantId,
-      actor: auditEventEmitter.createServiceActor('stripe'),
-      resource: subscriptionId ? { type: 'invoice', id: invoice.id ?? 'unknown' } : undefined,
-      meta: { invoiceId: invoice.id, stripeSubscriptionId: subscriptionId },
-    })
-
-    // Emit plugin hook
-    hookRegistry
-      .doAction('billing:payment_failed', {
-        tenantId,
+    const subscriptionId = invoiceSubscriptionId(invoice)
+    await reportPaymentFailure(
+      this.name,
+      {
         subscriptionId,
         invoiceId: invoice.id,
-      })
-      .catch(() => {})
+        resource: { type: 'invoice', id: invoice.id ?? 'unknown' },
+        meta: { invoiceId: invoice.id, stripeSubscriptionId: subscriptionId },
+      },
+      trx
+    )
   }
 
   /**
@@ -603,60 +532,30 @@ export default class StripeProvider implements PaymentProvider {
     invoice: Stripe.Invoice,
     trx: TransactionClientContract
   ): Promise<void> {
-    // Set system RLS context for initial lookup
-    await setSystemRlsContext(trx)
-
-    // Get subscription ID from invoice metadata or parent subscription
-    // In Stripe v20+, subscription might be accessed differently
-    const invoiceData = invoice as unknown as { subscription?: string | { id: string } | null }
-    const subscriptionId =
-      typeof invoiceData.subscription === 'string'
-        ? invoiceData.subscription
-        : (invoiceData.subscription?.id ?? null)
-
+    const subscriptionId = invoiceSubscriptionId(invoice)
     if (!subscriptionId) {
       return
     }
 
-    const subscription = await Subscription.query({ client: trx })
-      .where('providerName', this.name)
-      .where('providerSubscriptionId', subscriptionId)
-      .preload('tier')
-      .first()
-
+    const subscription = await findProviderSubscription(this.name, subscriptionId, trx)
     if (!subscription) {
       return
     }
 
-    // Switch to tenant-scoped RLS context for updates
-    await setRlsContext(trx, subscription.tenantId)
-
     // Update expiration based on invoice period
     const periodEnd = invoice.lines.data[0]?.period?.end
-    if (periodEnd) {
-      subscription.expiresAt = DateTime.fromSeconds(periodEnd)
-      subscription.useTransaction(trx)
-      await subscription.save()
-    }
+    await extendPaidPeriod(subscription, periodEnd ? DateTime.fromSeconds(periodEnd) : null)
 
-    // Emit audit event for payment success
-    auditEventEmitter.emit({
-      type: AUDIT_EVENT_TYPES.BILLING_PAYMENT_SUCCESS,
-      tenantId: subscription.tenantId,
-      actor: auditEventEmitter.createServiceActor('stripe'),
-      resource: { type: 'subscription', id: subscription.id },
-      meta: { invoiceId: invoice.id, amountPaid: invoice.amount_paid },
-    })
-
-    // Emit plugin hook
-    hookRegistry
-      .doAction('billing:invoice_paid', {
-        tenantId: subscription.tenantId,
-        subscriptionId: subscription.id,
+    announceInvoicePaid(
+      this.name,
+      subscription,
+      {
+        invoiceId: invoice.id,
         amountPaid: invoice.amount_paid,
         currency: invoice.currency,
-        invoiceId: invoice.id,
-      })
-      .catch(() => {})
+        meta: { invoiceId: invoice.id },
+      },
+      trx
+    )
   }
 }

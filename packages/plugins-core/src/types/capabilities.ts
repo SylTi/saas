@@ -17,6 +17,7 @@
  * - app:db:read - Read from plugin-prefixed tables
  * - app:db:write - Write to plugin-prefixed tables
  * - app:jobs - Register background jobs
+ * - app:http - Send outbound HTTP requests through the host's checked client
  * - app:authz - Register authorization resolver for plugin namespace
  * - app:billing:read - Read the current tenant's subscription tier
  * - app:billing:purchase - Sell declared one-off purchasables and fulfil completed purchases
@@ -46,6 +47,7 @@ export const PLUGIN_CAPABILITIES = {
   'app:db:read': 'app:db:read',
   'app:db:write': 'app:db:write',
   'app:jobs': 'app:jobs',
+  'app:http': 'app:http',
   'app:authz': 'app:authz',
   'app:billing:read': 'app:billing:read',
   'app:billing:purchase': 'app:billing:purchase',
@@ -94,6 +96,7 @@ export const TIER_B_CAPABILITIES: PluginCapability[] = [
   PLUGIN_CAPABILITIES['app:db:read'],
   PLUGIN_CAPABILITIES['app:db:write'],
   PLUGIN_CAPABILITIES['app:jobs'],
+  PLUGIN_CAPABILITIES['app:http'],
   PLUGIN_CAPABILITIES['app:authz'],
   PLUGIN_CAPABILITIES['app:billing:read'],
   PLUGIN_CAPABILITIES['app:billing:purchase'],
@@ -172,6 +175,29 @@ export function validateCapabilitiesForTier(
     valid: invalidCapabilities.length === 0,
     invalidCapabilities,
   }
+}
+
+/**
+ * Capability a plugin must request to register a hook.
+ * Returns null for hooks that are not tied to a capability.
+ */
+export function getRequiredHookCapability(hookName: string): PluginCapability | null {
+  if (
+    hookName === 'nav:items' ||
+    hookName === 'nav:user-menu' ||
+    hookName === 'ui:user:menu' ||
+    hookName.startsWith('ui:nav:')
+  ) {
+    return PLUGIN_CAPABILITIES['ui:filter:nav']
+  }
+  if (hookName.startsWith('dashboard:')) {
+    return PLUGIN_CAPABILITIES['ui:filter:dashboard']
+  }
+  // Its listeners receive a database client
+  if (hookName === 'notification:deliver') {
+    return PLUGIN_CAPABILITIES['app:db:read']
+  }
+  return null
 }
 
 /**

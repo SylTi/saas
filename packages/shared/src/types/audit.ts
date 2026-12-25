@@ -21,6 +21,8 @@ export const AUDIT_EVENT_TYPES = {
   AUTH_EMAIL_VERIFY: 'auth.email.verify',
   AUTH_MFA_ENABLE: 'auth.mfa.enable',
   AUTH_MFA_DISABLE: 'auth.mfa.disable',
+  AUTH_PROVIDER_LINK: 'auth.provider.link',
+  AUTH_PROVIDER_UNLINK: 'auth.provider.unlink',
 
   // Tenant
   TENANT_CREATE: 'tenant.create',

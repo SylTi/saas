@@ -14,30 +14,26 @@ import type {
 import { DEFAULT_NAV_ORDER, MANDATORY_ITEMS, OPTIONAL_MANDATORY_ITEMS } from '../types/navigation.js'
 import type { AppDesign } from '../types/design.js'
 import { hookRegistry } from '../registry/hook_registry.js'
-import { assertNoIdCollisions, isReservedSectionId } from './nav_validator.js'
+import { assertNoIdCollisions, isReservedSectionId, validateNavSection } from './nav_validator.js'
 
 /**
- * Sort sections by order (ascending), then by id (ascending) for determinism.
+ * Sort by order (ascending), then by id (ascending) for determinism.
  * Spec requires: (order asc, id asc) to ensure consistent ordering.
  */
-export function sortSections(sections: NavSection[]): NavSection[] {
-  return [...sections].sort((a, b) => {
+function sortByOrder<T extends { id: string; order?: number }>(entries: T[]): T[] {
+  return [...entries].sort((a, b) => {
     const orderA = a.order ?? DEFAULT_NAV_ORDER
     const orderB = b.order ?? DEFAULT_NAV_ORDER
     return (orderA - orderB) || a.id.localeCompare(b.id)
   })
 }
 
-/**
- * Sort items by order (ascending), then by id (ascending) for determinism.
- * Spec requires: (order asc, id asc) to ensure consistent ordering.
- */
+export function sortSections(sections: NavSection[]): NavSection[] {
+  return sortByOrder(sections)
+}
+
 export function sortItems(items: NavItem[]): NavItem[] {
-  return [...items].sort((a, b) => {
-    const orderA = a.order ?? DEFAULT_NAV_ORDER
-    const orderB = b.order ?? DEFAULT_NAV_ORDER
-    return (orderA - orderB) || a.id.localeCompare(b.id)
-  })
+  return sortByOrder(items)
 }
 
 /**
@@ -192,73 +188,47 @@ export function ensureMandatoryItems(
 }
 
 /**
- * Check if an item matches capability requirements.
+ * Check if an item or section matches capability requirements.
  * Supports both new requires.capability and deprecated requiredPermission.
  */
-function itemMatchesCapability(item: NavItem, entitlements: ReadonlySet<string>): boolean {
+function matchesCapability(
+  node: Pick<NavItem, 'requires' | 'requiredPermission'>,
+  entitlements: ReadonlySet<string>
+): boolean {
   // New pattern: requires.capability
-  if (item.requires?.capability) {
-    return entitlements.has(item.requires.capability)
+  if (node.requires?.capability) {
+    return entitlements.has(node.requires.capability)
   }
   // Deprecated pattern: requiredPermission (for backwards compatibility)
-  if (item.requiredPermission) {
-    return entitlements.has(item.requiredPermission)
+  if (node.requiredPermission) {
+    return entitlements.has(node.requiredPermission)
   }
   return true
 }
 
 /**
- * Check if an item matches ability requirements.
+ * Check if an item or section matches ability requirements.
  * Uses pre-computed abilities map for performance (expensive authz checks).
  *
- * SECURITY: Fail-closed - if ability is required but not in the map, hide the item.
+ * SECURITY: Fail-closed - if ability is required but not in the map, hide the node.
  * This prevents unauthorized feature discovery. Routes must still enforce authz.
  */
-function itemMatchesAbility(item: NavItem, abilities?: ReadonlyMap<string, boolean>): boolean {
-  if (!item.requires?.ability) {
+function matchesAbility(
+  kind: 'Item' | 'Section',
+  { requires }: Pick<NavItem, 'requires'>,
+  abilities?: ReadonlyMap<string, boolean>
+): boolean {
+  if (!requires?.ability) {
     return true // No ability requirement
   }
   if (!abilities) {
-    // No abilities provided - fail closed (hide item) to prevent unauthorized feature discovery
-    console.warn(`[nav:permission] Ability check for "${item.requires.ability}" failed - no abilities map provided. Item hidden.`)
+    // No abilities provided - fail closed (hide node) to prevent unauthorized feature discovery
+    const check = kind === 'Section' ? 'Section ability check' : 'Ability check'
+    console.warn(`[nav:permission] ${check} for "${requires.ability}" failed - no abilities map provided. ${kind} hidden.`)
     return false
   }
-  // If ability not in map, fail closed (hide item)
-  return abilities.get(item.requires.ability) ?? false
-}
-
-/**
- * Check if a section matches capability requirements.
- * Supports both new requires.capability and deprecated requiredPermission.
- */
-function sectionMatchesCapability(section: NavSection, entitlements: ReadonlySet<string>): boolean {
-  // New pattern: requires.capability
-  if (section.requires?.capability) {
-    return entitlements.has(section.requires.capability)
-  }
-  // Deprecated pattern: requiredPermission (for backwards compatibility)
-  if (section.requiredPermission) {
-    return entitlements.has(section.requiredPermission)
-  }
-  return true
-}
-
-/**
- * Check if a section matches ability requirements.
- *
- * SECURITY: Fail-closed - if ability is required but not in the map, hide the section.
- */
-function sectionMatchesAbility(section: NavSection, abilities?: ReadonlyMap<string, boolean>): boolean {
-  if (!section.requires?.ability) {
-    return true // No ability requirement
-  }
-  if (!abilities) {
-    // No abilities provided - fail closed (hide section)
-    console.warn(`[nav:permission] Section ability check for "${section.requires.ability}" failed - no abilities map provided. Section hidden.`)
-    return false
-  }
-  // If ability not in map, fail closed (hide section)
-  return abilities.get(section.requires.ability) ?? false
+  // If ability not in map, fail closed (hide node)
+  return abilities.get(requires.ability) ?? false
 }
 
 /**
@@ -278,14 +248,14 @@ export function applyPermissionFilter(
   const filterSections = (sections: NavSection[]): NavSection[] => {
     return sections
       .filter((section) =>
-        sectionMatchesCapability(section, entitlements) &&
-        sectionMatchesAbility(section, abilities)
+        matchesCapability(section, entitlements) &&
+        matchesAbility('Section', section, abilities)
       )
       .map((section) => ({
         ...section,
         items: section.items.filter((item) =>
-          itemMatchesCapability(item, entitlements) &&
-          itemMatchesAbility(item, abilities)
+          matchesCapability(item, entitlements) &&
+          matchesAbility('Item', item, abilities)
         ),
       }))
       .filter((section) => section.items.length > 0) // Remove empty sections
@@ -446,6 +416,29 @@ function validateHookResults(
 }
 
 /**
+ * Copy sections so a filter can never write to the baseline it is validated against.
+ */
+function cloneSections(sections: NavSection[]): NavSection[] {
+  return sections.map((section) => ({
+    ...section,
+    requires: section.requires && { ...section.requires },
+    labelKey: section.labelKey && { ...section.labelKey },
+    items: section.items.map((item) => ({
+      ...item,
+      requires: item.requires && { ...item.requires },
+      labelKey: item.labelKey && { ...item.labelKey },
+    })),
+  }))
+}
+
+/**
+ * Check that a filter returned well-formed sections.
+ */
+function isNavSections(value: unknown): value is NavSection[] {
+  return Array.isArray(value) && value.every((section) => validateNavSection(section).valid)
+}
+
+/**
  * Apply hooks to a specific nav area.
  * Validates hook results to ensure plugins don't violate reserved ID rules.
  *
@@ -472,25 +465,24 @@ async function applyHooksToArea(
 
   const v2HookName = v2HookMap[area]
   const legacyHookName = legacyHookMap[area]
+  const contract = { clone: cloneSections, isValid: isNavSections }
 
   // Apply V2 filter hook first
-  let result = await hookRegistry.applyFilters(v2HookName, sections, {
+  let result = await hookRegistry.applyValidatedFilters(v2HookName, sections, contract, {
     area,
     ...context,
   })
 
   // Apply legacy filter hook for backward compatibility (if exists for this area)
   if (legacyHookName) {
-    result = await hookRegistry.applyFilters(legacyHookName, result, {
+    result = await hookRegistry.applyValidatedFilters(legacyHookName, result, contract, {
       area,
       ...context,
     })
   }
 
-  const resultSections = result as NavSection[]
-
   // Validate hook results - remove any reserved ID violations
-  return validateHookResults(sections, resultSections, area)
+  return validateHookResults(sections, result, area)
 }
 
 /**

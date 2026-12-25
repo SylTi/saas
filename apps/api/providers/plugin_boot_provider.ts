@@ -1,5 +1,6 @@
 import type { ApplicationService, LoggerService } from '@adonisjs/core/types'
 import { hookRegistry } from '@saas/plugins-core'
+import { isPluginSchemaMismatchError } from '#exceptions/plugin_errors'
 
 /**
  * Plugin Boot Provider
@@ -8,7 +9,9 @@ import { hookRegistry } from '@saas/plugins-core'
  * It loads plugin manifests, validates capabilities, and mounts routes.
  *
  * CRITICAL: Plugin failures are isolated - one plugin failing does not crash the app.
- * However, schema mismatches are FATAL and will prevent the app from starting.
+ * The boot service quarantines failing plugins itself, so an error that escapes it
+ * (schema mismatch, missing main-app, navigation collision...) is FATAL and prevents
+ * the app from starting. In test mode it is only logged.
  *
  * Environment Variables:
  * - PLUGINS_BOOT_IN_TESTS: Set to 'true' to run plugin boot in test environment
@@ -23,7 +26,7 @@ export default class PluginBootProvider {
    * This is where we perform plugin initialization because:
    * 1. The database connection is available
    * 2. All models and services are registered
-   * 3. We can safely exit if schema mismatch (FATAL)
+   * 3. We can safely exit on a FATAL boot error
    */
   async boot(): Promise<void> {
     // Skip in test environment unless explicitly enabled
@@ -73,33 +76,37 @@ export default class PluginBootProvider {
         quarantined: result.quarantined,
       })
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-
-      // Check if this is a schema mismatch (FATAL in production, warning in tests)
-      if (error && typeof error === 'object' && 'code' in error) {
-        const errorCode = (error as { code?: string }).code
-        if (errorCode === 'PLUGIN_SCHEMA_MISMATCH') {
-          if (nodeEnv === 'test') {
-            logger?.warn({ error: message }, 'Plugin schema mismatch in test mode (non-fatal)')
-            console.error('[PLUGIN SCHEMA MISMATCH]', message)
-            return
-          }
-
-          logger?.error({ error: message }, 'Plugin schema mismatch. Server cannot start.')
-          console.error('[PLUGIN SCHEMA MISMATCH]', message)
-
-          // Give logs time to flush before exiting
-          await new Promise((resolve) => setTimeout(resolve, 100))
-
-          // Exit with error code
-          process.exit(1)
-        }
-      }
-
-      // Other errors are logged but don't prevent startup
-      logger?.error({ error: message }, 'Plugin system boot error (non-fatal)')
-      console.error('[PLUGIN BOOT ERROR]', message)
+      await this.handleFatalBootError(error, nodeEnv, logger)
     }
+  }
+
+  /**
+   * Stop startup on a fatal boot error. No plugin is active at this point, so
+   * continuing would serve an application without any plugin route.
+   */
+  private async handleFatalBootError(
+    error: unknown,
+    nodeEnv: string,
+    logger: LoggerService | null
+  ): Promise<void> {
+    const message = error instanceof Error ? error.message : String(error)
+    const label = isPluginSchemaMismatchError(error)
+      ? 'PLUGIN SCHEMA MISMATCH'
+      : 'PLUGIN BOOT ERROR'
+
+    console.error(`[${label}]`, message)
+
+    if (nodeEnv === 'test') {
+      logger?.warn({ error: message }, 'Plugin system boot error in test mode (non-fatal)')
+      return
+    }
+
+    logger?.fatal({ err: error }, 'Plugin system boot failed. Server cannot start.')
+
+    // Give logs time to flush before exiting
+    await new Promise((resolve) => setTimeout(resolve, 100))
+
+    process.exit(1)
   }
 
   /**

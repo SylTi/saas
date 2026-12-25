@@ -1,15 +1,9 @@
 import { NextResponse } from 'next/server'
 import type { NextRequest } from 'next/server'
+import { getApiBaseUrl } from '@/lib/server/api-base-url'
 import { buildAuthCookieHeader } from '@/lib/server/auth-cookies'
 
 const AUTH_FETCH_TIMEOUT_MS = 3000
-
-const TRUSTED_API_ORIGINS = new Set([
-  'http://localhost:3333',
-  'http://127.0.0.1:3333',
-  // Add production origins here, e.g.:
-  // 'https://api.yourdomain.com',
-])
 
 /**
  * Public routes that don't require authentication
@@ -22,6 +16,8 @@ const publicRoutes = [
   '/reset-password',
   '/verify-email',
   '/tenant/invite',
+  '/auth/callback', // OAuth failures land here without a session
+  '/p', // Public plugin pages
 ]
 
 /**
@@ -31,56 +27,14 @@ const adminRoutes = ['/admin']
 
 type UserRole = 'admin' | 'user' | 'guest'
 
-function isTrustedOrigin(url: string): boolean {
-  try {
-    const parsed = new URL(url)
-    const origin = `${parsed.protocol}//${parsed.host}`
-    return TRUSTED_API_ORIGINS.has(origin)
-  } catch {
-    return false
-  }
-}
-
-function getApiBaseUrl(): string | null {
-  const isProduction = process.env.NODE_ENV === 'production'
-
-  if (isProduction) {
-    const apiUrl = process.env.API_URL
-    if (!apiUrl) {
-      console.error('[proxy] API_URL environment variable is required in production')
-      return null
-    }
-
-    try {
-      new URL(apiUrl)
-    } catch {
-      console.error('[proxy] API_URL is not a valid URL')
-      return null
-    }
-
-    if (!isTrustedOrigin(apiUrl)) {
-      const trustUnlisted = process.env.TRUST_UNLISTED_API_ORIGINS === 'true'
-      if (!trustUnlisted) {
-        console.error(
-          `[proxy] API_URL "${apiUrl}" is not in TRUSTED_API_ORIGINS. ` +
-            'Add this origin to TRUSTED_API_ORIGINS or set TRUST_UNLISTED_API_ORIGINS=true.'
-        )
-        return null
-      }
-    }
-
-    return apiUrl
-  }
-
-  const url = process.env.API_URL ?? process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:3333'
-  try {
-    new URL(url)
-    return url
-  } catch {
-    console.error('[proxy] Invalid API URL configuration')
-    return null
-  }
-}
+/**
+ * Only a 401 from the API means "signed out". Timeouts, rate limiting, 5xx and
+ * malformed answers say nothing about the session.
+ */
+type SessionCheck =
+  | { status: 'authenticated'; role: UserRole }
+  | { status: 'unauthenticated' }
+  | { status: 'unavailable' }
 
 /**
  * Check if path matches any of the given routes
@@ -118,15 +72,18 @@ function parseRoleFromAuthMeResponse(payload: unknown): UserRole | null {
   return null
 }
 
-async function getVerifiedRole(request: NextRequest): Promise<UserRole | null> {
-  const apiBaseUrl = getApiBaseUrl()
-  if (!apiBaseUrl) {
-    return null
+async function checkSession(request: NextRequest): Promise<SessionCheck> {
+  let apiBaseUrl: string
+  try {
+    apiBaseUrl = getApiBaseUrl()
+  } catch (error) {
+    console.error('[proxy]', error instanceof Error ? error.message : error)
+    return { status: 'unauthenticated' }
   }
 
   const cookieHeader = buildAuthCookieHeader(request.cookies.getAll())
   if (!cookieHeader) {
-    return null
+    return { status: 'unauthenticated' }
   }
 
   const controller = new AbortController()
@@ -143,17 +100,44 @@ async function getVerifiedRole(request: NextRequest): Promise<UserRole | null> {
       signal: controller.signal,
     })
 
-    if (!response.ok) {
-      return null
+    if (response.status === 401) {
+      return { status: 'unauthenticated' }
     }
 
-    const payload = (await response.json()) as unknown
-    return parseRoleFromAuthMeResponse(payload)
-  } catch {
-    return null
+    if (!response.ok) {
+      console.error(`[proxy] Session check failed: API returned ${response.status}`)
+      return { status: 'unavailable' }
+    }
+
+    const role = parseRoleFromAuthMeResponse((await response.json()) as unknown)
+    return role ? { status: 'authenticated', role } : { status: 'unavailable' }
+  } catch (error) {
+    console.error('[proxy] Session check failed:', error instanceof Error ? error.message : error)
+    return { status: 'unavailable' }
   } finally {
     clearTimeout(timeoutId)
   }
+}
+
+/**
+ * Fails closed without signing the user out: the page is not served, but the
+ * session is kept and a reload works as soon as the API answers again.
+ */
+function serviceUnavailable(): NextResponse {
+  return new NextResponse(
+    '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Service unavailable</title></head>' +
+      '<body><h1>Service temporarily unavailable</h1>' +
+      '<p>We could not verify your session. You are still signed in; please reload the page in a moment.</p>' +
+      '</body></html>',
+    {
+      status: 503,
+      headers: {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'no-store',
+        'Retry-After': '5',
+      },
+    }
+  )
 }
 
 function redirectToLogin(request: NextRequest): NextResponse {
@@ -177,12 +161,15 @@ export async function proxy(request: NextRequest): Promise<NextResponse> {
   }
 
   // Verify session and role directly from backend source of truth.
-  const role = await getVerifiedRole(request)
-  if (!role) {
+  const session = await checkSession(request)
+  if (session.status === 'unavailable') {
+    return serviceUnavailable()
+  }
+  if (session.status === 'unauthenticated') {
     return redirectToLogin(request)
   }
 
-  if (matchesRoute(pathname, adminRoutes) && role !== 'admin') {
+  if (matchesRoute(pathname, adminRoutes) && session.role !== 'admin') {
     // Not an admin, redirect to dashboard
     return NextResponse.redirect(new URL('/dashboard', request.url))
   }

@@ -312,12 +312,9 @@ test.group('Audit Events - No PII', (group) => {
     assert.exists(loginEvent)
 
     // User agent should be summarized, not full string
-    if (loginEvent?.actor.userAgent) {
-      assert.isFalse(
-        loginEvent.actor.userAgent.includes('AppleWebKit'),
-        'User agent should be summarized'
-      )
-      assert.match(loginEvent.actor.userAgent, /^[A-Za-z]+\/[A-Za-z]+$/)
-    }
+    const userAgent = loginEvent?.actor.userAgent
+    assert.isString(userAgent)
+    assert.isFalse(userAgent!.includes('AppleWebKit'), 'User agent should be summarized')
+    assert.match(userAgent!, /^[A-Za-z]+\/[A-Za-z]+$/)
   })
 })

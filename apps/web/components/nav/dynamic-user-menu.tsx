@@ -3,15 +3,8 @@
 import { Moon, Sun } from 'lucide-react'
 import { useState, useSyncExternalStore } from 'react'
 import { useRouter } from 'next/navigation'
-import { Avatar, AvatarFallback, AvatarImage } from '@saas/ui/avatar'
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from '@saas/ui/dropdown-menu'
+import { DropdownMenuItem, DropdownMenuSeparator } from '@saas/ui/dropdown-menu'
+import { UserMenuFrame } from '@/components/user-menu-frame'
 import { useAuth } from '@/contexts/auth-context'
 import { useFramework } from '@/contexts/framework-context'
 import { useI18n } from '@/contexts/i18n-context'
@@ -20,10 +13,7 @@ import { cn } from '@saas/ui/utils'
 import type { NavSectionWithIcons } from '@/lib/nav/types'
 
 interface DynamicUserMenuProps {
-  /**
-   * Sections to render in the user menu.
-   * Required when using DynamicUserMenu directly.
-   */
+  /** Sections to render in the user menu. */
   sections: NavSectionWithIcons[]
 }
 
@@ -94,46 +84,46 @@ function ThemeToggleMenuItem(): React.ReactElement {
   }
 
   return (
-    <div className="px-2 py-1.5">
-      <div className="flex items-center justify-between gap-3 rounded-sm px-1 text-sm">
-        <span className="font-medium">{t('header.themeLabel')}</span>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={isDark}
-          aria-label={isDark ? t('header.switchToLight') : t('header.switchToDark')}
-          onClick={toggleTheme}
+    <DropdownMenuItem
+      className="justify-between gap-3"
+      onSelect={(event) => {
+        event.preventDefault() // Keep the menu open
+        toggleTheme()
+      }}
+    >
+      <span className="font-medium">{t('header.themeLabel')}</span>
+      <span className="sr-only">
+        {isDark ? t('header.switchToLight') : t('header.switchToDark')}
+      </span>
+      <span
+        aria-hidden="true"
+        className="relative inline-flex h-7 w-12 shrink-0 items-center rounded-full border border-border bg-muted transition-colors"
+      >
+        <Sun
           className={cn(
-            'relative inline-flex h-7 w-12 shrink-0 cursor-pointer items-center rounded-full border border-border bg-muted transition-colors',
-            'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2'
+            'absolute left-1 h-3.5 w-3.5 transition-opacity',
+            isDark ? 'opacity-50 text-muted-foreground' : 'opacity-0'
           )}
-        >
-          <Sun
-            className={cn(
-              'absolute left-1 h-3.5 w-3.5 transition-opacity',
-              isDark ? 'opacity-50 text-muted-foreground' : 'opacity-0'
-            )}
-          />
-          <Moon
-            className={cn(
-              'absolute right-1 h-3.5 w-3.5 transition-opacity',
-              isDark ? 'opacity-0' : 'opacity-50 text-muted-foreground'
-            )}
-          />
-          <span
-            className={cn(
-              'pointer-events-none block h-5 w-5 rounded-full bg-background shadow-sm transition-transform',
-              isDark ? 'translate-x-6' : 'translate-x-0.5'
-            )}
-          />
-        </button>
-      </div>
-    </div>
+        />
+        <Moon
+          className={cn(
+            'absolute right-1 h-3.5 w-3.5 transition-opacity',
+            isDark ? 'opacity-0' : 'opacity-50 text-muted-foreground'
+          )}
+        />
+        <span
+          className={cn(
+            'pointer-events-none block h-5 w-5 rounded-full bg-background shadow-sm transition-transform',
+            isDark ? 'translate-x-6' : 'translate-x-0.5'
+          )}
+        />
+      </span>
+    </DropdownMenuItem>
   )
 }
 
 /**
- * Dynamic user menu component (base implementation).
+ * Dynamic user menu component.
  * Renders user menu items from provided sections.
  *
  * This component can be used outside NavigationProvider.
@@ -141,20 +131,10 @@ function ThemeToggleMenuItem(): React.ReactElement {
 export function DynamicUserMenu({ sections }: DynamicUserMenuProps): React.ReactElement {
   const router = useRouter()
   const { user, logout } = useAuth()
-  const { t } = useI18n('skeleton')
 
   if (!user) {
     return <></>
   }
-
-  const initials = user.fullName
-    ? user.fullName
-        .split(' ')
-        .map((n: string) => n[0])
-        .join('')
-        .toUpperCase()
-        .slice(0, 2)
-    : user.email[0].toUpperCase()
 
   /**
    * Handle navigation item click.
@@ -188,71 +168,43 @@ export function DynamicUserMenu({ sections }: DynamicUserMenuProps): React.React
   }
 
   return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <button
-          data-testid="user-menu"
-          className="flex cursor-pointer items-center gap-2 rounded-full focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2"
-        >
-          <Avatar className="h-8 w-8">
-            <AvatarImage
-              src={user.avatarUrl || undefined}
-              alt={user.fullName || user.email}
-            />
-            <AvatarFallback>{initials}</AvatarFallback>
-          </Avatar>
-        </button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-56">
-        <DropdownMenuLabel>
-          <div className="flex flex-col space-y-1">
-            <p className="text-sm font-medium leading-none">
-              {user.fullName || t('user.defaultName')}
-            </p>
-            <p className="text-xs leading-none text-muted-foreground">
-              {user.email}
-            </p>
-          </div>
-        </DropdownMenuLabel>
-        <DropdownMenuSeparator />
-
-        {sections.map((section, sectionIndex) => (
-          <div key={section.id}>
-            {sectionIndex > 0 && <DropdownMenuSeparator />}
-            {section.items.map((item) => {
-              if (item.id === THEME_TOGGLE_ITEM_ID) {
-                return (
-                  <ThemeToggleMenuItem key={item.id} />
-                )
-              }
-
-              const Icon = item.icon
-
-              // Determine click handler:
-              // - If item has onClick configured, use handleItemClick (respects configured handler)
-              // - For core.logout without onClick, use default logout as fallback
-              const clickHandler = item.id === 'core.logout' && !item.onClick
-                ? handleDefaultLogout
-                : () => handleItemClick(item)
-
+    <UserMenuFrame user={user}>
+      {sections.map((section, sectionIndex) => (
+        <div key={section.id}>
+          {sectionIndex > 0 && <DropdownMenuSeparator />}
+          {section.items.map((item) => {
+            if (item.id === THEME_TOGGLE_ITEM_ID) {
               return (
-                <DropdownMenuItem
-                  key={item.id}
-                  onClick={clickHandler}
-                >
-                  {Icon && <Icon className="mr-2 h-4 w-4" />}
-                  <span>{item.label}</span>
-                  {item.badge && (
-                    <span className="ml-auto text-xs bg-blue-100 text-blue-700 px-1.5 py-0.5 rounded">
-                      {item.badge}
-                    </span>
-                  )}
-                </DropdownMenuItem>
+                <ThemeToggleMenuItem key={item.id} />
               )
-            })}
-          </div>
-        ))}
-      </DropdownMenuContent>
-    </DropdownMenu>
+            }
+
+            const Icon = item.icon
+
+            // Determine click handler:
+            // - If item has onClick configured, use handleItemClick (respects configured handler)
+            // - For core.logout without onClick, use default logout as fallback
+            const clickHandler = item.id === 'core.logout' && !item.onClick
+              ? handleDefaultLogout
+              : () => handleItemClick(item)
+
+            return (
+              <DropdownMenuItem
+                key={item.id}
+                onClick={clickHandler}
+              >
+                {Icon && <Icon className="mr-2 h-4 w-4" />}
+                <span>{item.label}</span>
+                {item.badge && (
+                  <span className="ml-auto text-xs bg-blue-100 text-blue-700 px-1.5 py-0.5 rounded">
+                    {item.badge}
+                  </span>
+                )}
+              </DropdownMenuItem>
+            )
+          })}
+        </div>
+      ))}
+    </UserMenuFrame>
   )
 }

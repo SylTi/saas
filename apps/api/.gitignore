@@ -3,6 +3,9 @@ node_modules
 build
 tmp
 
+# Test runner output
+test-results
+
 # Secrets
 .env
 .env.local

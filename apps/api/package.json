@@ -17,7 +17,7 @@
     "format": "prettier --write .",
     "typecheck": "tsc --noEmit",
     "db:migration": "node ace migration:run",
-    "db:reset": "node ace migration:fresh",
+    "db:reset": "node ace db:assert-local && node ace migration:fresh",
     "db:seed": "node ace db:seed --files=database/seeders/database_seeder.ts"
   },
   "imports": {
@@ -31,8 +31,6 @@
     "#middleware/*": "./app/middleware/*.js",
     "#validators/*": "./app/validators/*.js",
     "#providers/*": "./providers/*.js",
-    "#policies/*": "./app/policies/*.js",
-    "#abilities/*": "./app/abilities/*.js",
     "#constants/*": "./app/constants/*.js",
     "#database/*": "./database/*.js",
     "#start/*": "./start/*.js",
@@ -68,15 +66,12 @@
   "dependencies": {
     "@adonisjs/ally": "^6.3.2",
     "@adonisjs/auth": "^10.1.1",
-    "@adonisjs/bouncer": "^4.0.1",
     "@adonisjs/core": "^7.7.2",
     "@adonisjs/cors": "^3.0.1",
     "@adonisjs/limiter": "^3.1.0",
     "@adonisjs/lucid": "^22.5.1",
     "@adonisjs/session": "^8.4.0",
     "@adonisjs/shield": "^9.0.1",
-    "@authenio/samlify-xsd-schema-validator": "^1.0.5",
-    "@aws-sdk/client-s3": "^3.1183.0",
     "@lemonsqueezy/lemonsqueezy.js": "^4.0.0",
     "@paddle/paddle-node-sdk": "^3.13.0",
     "@polar-sh/sdk": "^0.42.5",
@@ -86,14 +81,12 @@
     "@vinejs/vine": "^4.4.0",
     "jose": "^6.2.19",
     "luxon": "^3.7.2",
-    "openid-client": "^6.9.1",
     "otplib": "^12.0.1",
     "pg": "^8.23.1",
     "qrcode": "^1.5.4",
     "raw-body": "4.0.0",
     "reflect-metadata": "^0.2.2",
     "resend": "^6.41.0",
-    "samlify": "^2.15.1",
     "stripe": "^20.4.1"
   },
   "hotHook": {

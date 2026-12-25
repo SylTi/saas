@@ -11,6 +11,7 @@ import { I18nProvider } from '@/contexts/i18n-context'
 import { ShellWrapper } from '@/components/shells/shell-wrapper'
 import { Header } from '@/components/header'
 import { DocumentTitle } from '@/components/document-title'
+import { SessionErrorNotice } from '@/components/session-error-notice'
 import { loadMainAppClientDesign } from '@saas/config/main-app/client'
 import { type Theme } from '@/lib/theme-config'
 
@@ -115,6 +116,7 @@ export function Providers(props: ProvidersProps): React.ReactElement {
       initialHasUserInfoCookie={initialHasUserInfoCookie}
       initialUserRole={initialUserRole}
     >
+      <SessionErrorNotice />
       <FrameworkAuthSync>
         <DesignProvider design={clientDesign} serverSafeMode={serverSafeMode}>
           <NavigationProvider>

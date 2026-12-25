@@ -1,7 +1,13 @@
 "use client"
 
-import { useCallback, useEffect, useState } from "react"
-import { adminBillingApi, ApiError } from "@/lib/api"
+import { useState } from "react"
+import { adminBillingApi } from "@/lib/api"
+import { getErrorMessage } from "@/lib/api-error"
+import { useLoad } from "@/lib/use-load"
+import { useMutation } from "@/lib/use-mutation"
+import { EmptyTableRow } from "@/components/empty-table-row"
+import { LoadError } from "@/components/load-error"
+import { PageSpinner } from "@/components/page-spinner"
 import { useI18n } from "@/contexts/i18n-context"
 import type { SubscriptionTierDTO } from "@saas/shared"
 import {
@@ -26,7 +32,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@saas/ui/dialog"
-import { Loader2, Plus, Pencil, Trash2 } from "lucide-react"
+import { Plus, Pencil, Trash2 } from "lucide-react"
 import { toast } from "sonner"
 
 type TierFormState = {
@@ -36,9 +42,8 @@ type TierFormState = {
   maxTeamMembers: string;
   priceMonthly: string;
   yearlyDiscountPercent: string;
-  quotaMaxPendingInvitations: string;
-  quotaMaxAuthTokensPerTenant: string;
-  quotaMaxAuthTokensPerUser: string;
+  /** Default quotas by key; an empty one has no default */
+  quotas: Record<string, string>;
   features: string;
   isActive: boolean;
 };
@@ -46,16 +51,38 @@ type TierFormState = {
 const defaultFormState: TierFormState = {
   slug: "",
   name: "",
-  level: "0",
+  level: "",
   maxTeamMembers: "",
   priceMonthly: "",
   yearlyDiscountPercent: "",
-  quotaMaxPendingInvitations: "",
-  quotaMaxAuthTokensPerTenant: "",
-  quotaMaxAuthTokensPerUser: "",
+  quotas: {},
   features: "",
   isActive: true,
 }
+
+const quotaFields = [
+  {
+    key: "maxPendingInvitations",
+    snakeKey: "max_pending_invitations",
+    inputId: "tier-quota-pending",
+    labelKey: "adminTiers.maxPendingInvitations",
+    errorKey: "adminTiers.maxPendingInvitationsValidation",
+  },
+  {
+    key: "maxAuthTokensPerTenant",
+    snakeKey: "max_auth_tokens_per_tenant",
+    inputId: "tier-quota-tenant-tokens",
+    labelKey: "adminTiers.maxTokensPerTenant",
+    errorKey: "adminTiers.maxTokensPerTenantValidation",
+  },
+  {
+    key: "maxAuthTokensPerUser",
+    snakeKey: "max_auth_tokens_per_user",
+    inputId: "tier-quota-user-tokens",
+    labelKey: "adminTiers.maxTokensPerUser",
+    errorKey: "adminTiers.maxTokensPerUserValidation",
+  },
+]
 
 function readQuotaValue(source: Record<string, unknown>, camelKey: string, snakeKey: string): string {
   const raw = source[camelKey] ?? source[snakeKey]
@@ -65,49 +92,36 @@ function readQuotaValue(source: Record<string, unknown>, camelKey: string, snake
   return ""
 }
 
-function parseQuotaInput(
-  value: string,
-  errorMessage: string,
-): { hasValue: false } | { hasValue: true; value: number } | null {
-  const trimmed = value.trim()
-  if (!trimmed) {
-    return { hasValue: false }
+/** Replace the default quotas of the features, and keep the quotas this page does not know. */
+function withQuotas(
+  features: Record<string, unknown>,
+  defaults: Record<string, number>,
+): Record<string, unknown> {
+  const { quotas: current } = features
+  const quotas: Record<string, unknown> =
+    current && typeof current === "object" && !Array.isArray(current) ? { ...current } : {}
+  for (const { key, snakeKey } of quotaFields) {
+    delete quotas[key]
+    delete quotas[snakeKey]
   }
-  const parsed = Number(trimmed)
-  if (!Number.isInteger(parsed) || parsed < 1) {
-    toast.error(errorMessage)
-    return null
+  Object.assign(quotas, defaults)
+  const next: Record<string, unknown> = { ...features, quotas }
+  if (Object.keys(quotas).length === 0) {
+    delete next.quotas
   }
-  return { hasValue: true, value: parsed }
+  return next
 }
 
 export default function AdminTiersPage(): React.ReactElement {
   const { t } = useI18n("skeleton")
-  const [tiers, setTiers] = useState<SubscriptionTierDTO[]>([])
-  const [isLoading, setIsLoading] = useState(true)
-  const [actionLoading, setActionLoading] = useState(false)
+  const { data: tiers, error: loadError, isLoading, reload } = useLoad("tiers", () =>
+    adminBillingApi.listTiers(),
+  )
+  const { pending, mutate } = useMutation<number>(reload)
+  const isSaving = pending !== null
   const [isDialogOpen, setIsDialogOpen] = useState(false)
   const [editingTier, setEditingTier] = useState<SubscriptionTierDTO | null>(null)
   const [formData, setFormData] = useState<TierFormState>(defaultFormState)
-
-  const fetchTiers = useCallback(async (): Promise<void> => {
-    try {
-      const data = await adminBillingApi.listTiers()
-      setTiers(data)
-    } catch (error) {
-      if (error instanceof ApiError) {
-        toast.error(error.message)
-      } else {
-        toast.error(t("adminTiers.fetchError"))
-      }
-    } finally {
-      setIsLoading(false)
-    }
-  }, [t])
-
-  useEffect(() => {
-    fetchTiers()
-  }, [fetchTiers])
 
   const resetForm = (): void => {
     setFormData(defaultFormState)
@@ -138,20 +152,8 @@ export default function AdminTiersPage(): React.ReactElement {
       maxTeamMembers: tier.maxTeamMembers?.toString() ?? "",
       priceMonthly: tier.priceMonthly?.toString() ?? "",
       yearlyDiscountPercent: tier.yearlyDiscountPercent?.toString() ?? "",
-      quotaMaxPendingInvitations: readQuotaValue(
-        quotaSource,
-        "maxPendingInvitations",
-        "max_pending_invitations",
-      ),
-      quotaMaxAuthTokensPerTenant: readQuotaValue(
-        quotaSource,
-        "maxAuthTokensPerTenant",
-        "max_auth_tokens_per_tenant",
-      ),
-      quotaMaxAuthTokensPerUser: readQuotaValue(
-        quotaSource,
-        "maxAuthTokensPerUser",
-        "max_auth_tokens_per_user",
+      quotas: Object.fromEntries(
+        quotaFields.map(({ key, snakeKey }) => [key, readQuotaValue(quotaSource, key, snakeKey)]),
       ),
       features: tier.features ? JSON.stringify(tier.features, null, 2) : "",
       isActive: tier.isActive,
@@ -162,13 +164,19 @@ export default function AdminTiersPage(): React.ReactElement {
   const buildPayload = (allowNullFeatures: boolean): {
     slug?: string;
     name?: string;
-    level?: number;
+    level: number;
     maxTeamMembers?: number | null;
     priceMonthly?: number | null;
     yearlyDiscountPercent?: number | null;
     features?: Record<string, unknown> | null;
     isActive?: boolean;
   } | null => {
+    // Number("") is 0, the level of tenants that do not pay
+    if (!formData.level.trim()) {
+      toast.error(t("adminTiers.levelRequired"))
+      return null
+    }
+
     let features: Record<string, unknown> | null | undefined
     if (!formData.features.trim()) {
       features = allowNullFeatures ? null : undefined
@@ -186,70 +194,25 @@ export default function AdminTiersPage(): React.ReactElement {
       }
     }
 
-    const pendingInvitesInput = parseQuotaInput(
-      formData.quotaMaxPendingInvitations,
-      t("adminTiers.maxPendingInvitationsValidation"),
-    )
-    if (!pendingInvitesInput) {
-      return null
+    const quotaDefaults: Record<string, number> = {}
+    for (const { key, errorKey } of quotaFields) {
+      const input = formData.quotas[key]?.trim()
+      if (!input) {
+        continue
+      }
+      const value = Number(input)
+      if (!Number.isInteger(value) || value < 1) {
+        toast.error(t(errorKey))
+        return null
+      }
+      quotaDefaults[key] = value
     }
 
-    const perTenantTokensInput = parseQuotaInput(
-      formData.quotaMaxAuthTokensPerTenant,
-      t("adminTiers.maxTokensPerTenantValidation"),
-    )
-    if (!perTenantTokensInput) {
-      return null
-    }
-
-    const perUserTokensInput = parseQuotaInput(
-      formData.quotaMaxAuthTokensPerUser,
-      t("adminTiers.maxTokensPerUserValidation"),
-    )
-    if (!perUserTokensInput) {
-      return null
-    }
-
-    const hasAnyQuotaDefault =
-      pendingInvitesInput.hasValue || perTenantTokensInput.hasValue || perUserTokensInput.hasValue
-
-    const nextFeatures =
-      features === undefined || features === null ? {} : { ...features }
-    const currentQuotasRaw = nextFeatures.quotas
-    const currentQuotas =
-      currentQuotasRaw && typeof currentQuotasRaw === "object" && !Array.isArray(currentQuotasRaw)
-        ? { ...(currentQuotasRaw as Record<string, unknown>) }
-        : {}
-
-    delete currentQuotas.maxPendingInvitations
-    delete currentQuotas.max_pending_invitations
-    delete currentQuotas.maxAuthTokensPerTenant
-    delete currentQuotas.max_auth_tokens_per_tenant
-    delete currentQuotas.maxAuthTokensPerUser
-    delete currentQuotas.max_auth_tokens_per_user
-
-    if (pendingInvitesInput.hasValue) {
-      currentQuotas.maxPendingInvitations = pendingInvitesInput.value
-    }
-    if (perTenantTokensInput.hasValue) {
-      currentQuotas.maxAuthTokensPerTenant = perTenantTokensInput.value
-    }
-    if (perUserTokensInput.hasValue) {
-      currentQuotas.maxAuthTokensPerUser = perUserTokensInput.value
-    }
-
-    if (Object.keys(currentQuotas).length > 0) {
-      nextFeatures.quotas = currentQuotas
-    } else {
-      delete nextFeatures.quotas
-    }
-
-    if (hasAnyQuotaDefault || Object.keys(nextFeatures).length > 0) {
+    const nextFeatures = withQuotas(features ?? {}, quotaDefaults)
+    if (Object.keys(nextFeatures).length > 0) {
       features = nextFeatures
-    } else if (allowNullFeatures) {
-      features = null
     } else {
-      features = undefined
+      features = allowNullFeatures ? null : undefined
     }
 
     return {
@@ -274,59 +237,45 @@ export default function AdminTiersPage(): React.ReactElement {
       return
     }
 
-    try {
-      setActionLoading(true)
-      if (editingTier) {
-        await adminBillingApi.updateTier(editingTier.id, payload)
-        toast.success(t("adminTiers.updateSuccess"))
-      } else {
-        if (!payload.slug || !payload.name) {
-          toast.error(t("adminTiers.slugNameRequired"))
-          return
-        }
-        await adminBillingApi.createTier({
-          slug: payload.slug,
-          name: payload.name,
-          level: payload.level ?? 0,
+    let request: () => Promise<unknown>
+    if (editingTier) {
+      request = () => adminBillingApi.updateTier(editingTier.id, payload)
+    } else {
+      const { slug, name } = payload
+      if (!slug || !name) {
+        toast.error(t("adminTiers.slugNameRequired"))
+        return
+      }
+      request = () =>
+        adminBillingApi.createTier({
+          slug,
+          name,
+          level: payload.level,
           maxTeamMembers: payload.maxTeamMembers ?? undefined,
           priceMonthly: payload.priceMonthly ?? undefined,
           yearlyDiscountPercent: payload.yearlyDiscountPercent ?? undefined,
           features: payload.features ?? undefined,
           isActive: payload.isActive ?? true,
         })
-        toast.success(t("adminTiers.createSuccess"))
-      }
-      setIsDialogOpen(false)
-      resetForm()
-      fetchTiers()
-    } catch (error) {
-      if (error instanceof ApiError) {
-        toast.error(error.message)
-      } else {
-        toast.error(t("adminTiers.saveError"))
-      }
-    } finally {
-      setActionLoading(false)
     }
+
+    await mutate(editingTier?.id ?? -1, {
+      request,
+      success: t(editingTier ? "adminTiers.updateSuccess" : "adminTiers.createSuccess"),
+      error: t("adminTiers.saveError"),
+      onSuccess: () => {
+        setIsDialogOpen(false)
+        resetForm()
+      },
+    })
   }
 
   const handleToggleActive = async (tier: SubscriptionTierDTO): Promise<void> => {
-    try {
-      setActionLoading(true)
-      await adminBillingApi.updateTier(tier.id, { isActive: !tier.isActive })
-      toast.success(
-        t(tier.isActive ? "adminTiers.disabledSuccess" : "adminTiers.enabledSuccess"),
-      )
-      fetchTiers()
-    } catch (error) {
-      if (error instanceof ApiError) {
-        toast.error(error.message)
-      } else {
-        toast.error(t("adminTiers.updateError"))
-      }
-    } finally {
-      setActionLoading(false)
-    }
+    await mutate(tier.id, {
+      request: () => adminBillingApi.updateTier(tier.id, { isActive: !tier.isActive }),
+      success: t(tier.isActive ? "adminTiers.disabledSuccess" : "adminTiers.enabledSuccess"),
+      error: t("adminTiers.updateError"),
+    })
   }
 
   const handleDelete = async (tier: SubscriptionTierDTO): Promise<void> => {
@@ -334,27 +283,23 @@ export default function AdminTiersPage(): React.ReactElement {
       return
     }
 
-    try {
-      setActionLoading(true)
-      await adminBillingApi.deleteTier(tier.id)
-      toast.success(t("adminTiers.deleteSuccess"))
-      fetchTiers()
-    } catch (error) {
-      if (error instanceof ApiError) {
-        toast.error(error.message)
-      } else {
-        toast.error(t("adminTiers.deleteError"))
-      }
-    } finally {
-      setActionLoading(false)
-    }
+    await mutate(tier.id, {
+      request: () => adminBillingApi.deleteTier(tier.id),
+      success: t("adminTiers.deleteSuccess"),
+      error: t("adminTiers.deleteError"),
+    })
   }
 
   if (isLoading) {
+    return <PageSpinner />
+  }
+
+  if (!tiers) {
     return (
-      <div className="flex items-center justify-center h-64">
-        <Loader2 className="h-8 w-8 animate-spin text-primary" />
-      </div>
+      <LoadError
+        message={getErrorMessage(loadError, t("adminTiers.fetchError"))}
+        onRetry={reload}
+      />
     )
   }
 
@@ -391,14 +336,7 @@ export default function AdminTiersPage(): React.ReactElement {
             </TableHeader>
             <TableBody>
               {tiers.length === 0 ? (
-                <TableRow>
-                  <TableCell
-                    colSpan={8}
-                    className="text-center text-muted-foreground py-8"
-                  >
-                    {t("adminTiers.noTiers")}
-                  </TableCell>
-                </TableRow>
+                <EmptyTableRow colSpan={8}>{t("adminTiers.noTiers")}</EmptyTableRow>
               ) : (
                 tiers.map((tier) => (
                   <TableRow key={tier.id}>
@@ -419,7 +357,7 @@ export default function AdminTiersPage(): React.ReactElement {
                           variant="outline"
                           size="sm"
                           onClick={() => openEditDialog(tier)}
-                          disabled={actionLoading}
+                          disabled={isSaving}
                         >
                           <Pencil className="h-4 w-4 mr-1" />
                           {t("adminTiers.edit")}
@@ -428,7 +366,7 @@ export default function AdminTiersPage(): React.ReactElement {
                           variant="outline"
                           size="sm"
                           onClick={() => handleDelete(tier)}
-                          disabled={actionLoading}
+                          disabled={isSaving}
                         >
                           <Trash2 className="h-4 w-4 mr-1" />
                           {t("adminTiers.delete")}
@@ -437,7 +375,7 @@ export default function AdminTiersPage(): React.ReactElement {
                           variant="outline"
                           size="sm"
                           onClick={() => handleToggleActive(tier)}
-                          disabled={actionLoading}
+                          disabled={isSaving}
                         >
                           {tier.isActive ? t("adminTiers.disable") : t("adminTiers.enable")}
                         </Button>
@@ -558,54 +496,24 @@ export default function AdminTiersPage(): React.ReactElement {
                 {t("adminTiers.featuresHint")}
               </p>
               <div className="grid gap-2 md:grid-cols-3">
-                <div className="grid gap-2">
-                  <Label htmlFor="tier-quota-pending">{t("adminTiers.maxPendingInvitations")}</Label>
-                  <Input
-                    id="tier-quota-pending"
-                    type="number"
-                    min={1}
-                    placeholder={t("adminTiers.noDefault")}
-                    value={formData.quotaMaxPendingInvitations}
-                    onChange={(event) =>
-                      setFormData((prev) => ({
-                        ...prev,
-                        quotaMaxPendingInvitations: event.target.value,
-                      }))
-                    }
-                  />
-                </div>
-                <div className="grid gap-2">
-                  <Label htmlFor="tier-quota-tenant-tokens">{t("adminTiers.maxTokensPerTenant")}</Label>
-                  <Input
-                    id="tier-quota-tenant-tokens"
-                    type="number"
-                    min={1}
-                    placeholder={t("adminTiers.noDefault")}
-                    value={formData.quotaMaxAuthTokensPerTenant}
-                    onChange={(event) =>
-                      setFormData((prev) => ({
-                        ...prev,
-                        quotaMaxAuthTokensPerTenant: event.target.value,
-                      }))
-                    }
-                  />
-                </div>
-                <div className="grid gap-2">
-                  <Label htmlFor="tier-quota-user-tokens">{t("adminTiers.maxTokensPerUser")}</Label>
-                  <Input
-                    id="tier-quota-user-tokens"
-                    type="number"
-                    min={1}
-                    placeholder={t("adminTiers.noDefault")}
-                    value={formData.quotaMaxAuthTokensPerUser}
-                    onChange={(event) =>
-                      setFormData((prev) => ({
-                        ...prev,
-                        quotaMaxAuthTokensPerUser: event.target.value,
-                      }))
-                    }
-                  />
-                </div>
+                {quotaFields.map(({ key, inputId, labelKey }) => (
+                  <div key={key} className="grid gap-2">
+                    <Label htmlFor={inputId}>{t(labelKey)}</Label>
+                    <Input
+                      id={inputId}
+                      type="number"
+                      min={1}
+                      placeholder={t("adminTiers.noDefault")}
+                      value={formData.quotas[key] ?? ""}
+                      onChange={(event) =>
+                        setFormData((prev) => ({
+                          ...prev,
+                          quotas: { ...prev.quotas, [key]: event.target.value },
+                        }))
+                      }
+                    />
+                  </div>
+                ))}
               </div>
               <Textarea
                 id="tier-features"
@@ -622,12 +530,12 @@ export default function AdminTiersPage(): React.ReactElement {
             <Button
               variant="outline"
               onClick={() => setIsDialogOpen(false)}
-              disabled={actionLoading}
+              disabled={isSaving}
             >
               {t("adminTiers.cancel")}
             </Button>
-            <Button onClick={handleSubmit} disabled={actionLoading}>
-              {actionLoading ? t("adminTiers.saving") : t("adminTiers.saveTier")}
+            <Button onClick={handleSubmit} disabled={isSaving}>
+              {isSaving ? t("adminTiers.saving") : t("adminTiers.saveTier")}
             </Button>
           </DialogFooter>
         </DialogContent>

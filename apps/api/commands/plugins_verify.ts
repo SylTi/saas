@@ -1,6 +1,6 @@
 import { BaseCommand, args, flags } from '@adonisjs/core/ace'
 import type { CommandOptions } from '@adonisjs/core/types/ace'
-import { loadAllPluginManifests } from '@saas/config/plugins/server'
+import { getRegisteredPluginIds, loadAllPluginManifests } from '@saas/config/plugins/server'
 import { validatePluginManifest, validateCapabilitiesForTier } from '@saas/plugins-core'
 import type { PluginCapability } from '@saas/plugins-core'
 import db from '@adonisjs/lucid/services/db'
@@ -39,7 +39,15 @@ export default class PluginsVerify extends BaseCommand {
     // Load all manifests
     const manifests = await loadAllPluginManifests()
 
-    if (manifests.size === 0) {
+    // A manifest that cannot be loaded is skipped by the loader
+    const registeredIds = this.pluginId ? [] : getRegisteredPluginIds()
+    for (const pluginId of registeredIds) {
+      if (!manifests.has(pluginId)) {
+        this.errors.push(`[${pluginId}] Manifest could not be loaded`)
+      }
+    }
+
+    if (manifests.size === 0 && this.errors.length === 0) {
       this.logger.info('No plugins found')
       return
     }
@@ -67,6 +75,10 @@ export default class PluginsVerify extends BaseCommand {
         for (const error of manifestResult.errors) {
           this.errors.push(`[${pluginId}] Manifest: ${error}`)
         }
+        continue
+      }
+      for (const warning of manifestResult.warnings) {
+        this.warnings.push(`[${pluginId}] Manifest: ${warning}`)
       }
 
       // 2. Validate capabilities for tier (pass pluginId for plugin-specific capabilities)

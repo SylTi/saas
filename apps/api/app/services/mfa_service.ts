@@ -1,6 +1,8 @@
 import { authenticator } from 'otplib'
 import * as QRCode from 'qrcode'
-import { randomBytes, createHash } from 'node:crypto'
+import { randomBytes, createHash, timingSafeEqual } from 'node:crypto'
+import db from '@adonisjs/lucid/services/db'
+import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
 import env from '#start/env'
 import User from '#models/user'
 
@@ -31,7 +33,7 @@ export default class MfaService {
   /**
    * Hash an array of backup codes for storage
    */
-  private hashBackupCodes(codes: string[]): string[] {
+  hashBackupCodes(codes: string[]): string[] {
     return codes.map((code) => this.hashBackupCode(code))
   }
 
@@ -57,18 +59,26 @@ export default class MfaService {
 
   /**
    * Enable MFA for a user
-   * Stores hashed backup codes, not plaintext
+   *
+   * @param secret - Secret issued by `generateSetup`, never one sent by the client
+   * @param backupCodeHashes - Hashes of the codes issued by `generateSetup`
    */
-  async enable(user: User, secret: string, code: string, backupCodes: string[]): Promise<boolean> {
+  async enable(
+    user: User,
+    secret: string,
+    code: string,
+    backupCodeHashes: string[]
+  ): Promise<boolean> {
     // Verify the code before enabling
-    if (!this.verifyCode(secret, code)) {
+    const timeStep = this.findTimeStep(secret, code)
+    if (timeStep === null) {
       return false
     }
 
     user.mfaEnabled = true
     user.mfaSecret = secret
-    // Store HASHED backup codes, not plaintext
-    user.setMfaBackupCodes(this.hashBackupCodes(backupCodes))
+    user.mfaLastTimeStep = timeStep
+    user.setMfaBackupCodes(backupCodeHashes)
     await user.save()
 
     return true
@@ -78,37 +88,68 @@ export default class MfaService {
    * Disable MFA for a user
    */
   async disable(user: User): Promise<void> {
-    user.mfaEnabled = false
-    user.mfaSecret = null
-    user.mfaBackupCodes = null
+    user.clearMfa()
     await user.save()
   }
 
   /**
-   * Verify a TOTP code
+   * Get the TOTP time step a code belongs to, or null when the code is invalid
    */
-  verifyCode(secret: string, code: string): boolean {
-    return authenticator.verify({ token: code, secret })
+  private findTimeStep(secret: string, code: string): number | null {
+    // Fix the clock so that the check and the returned step cannot disagree
+    const totp = authenticator.clone({ epoch: Date.now() })
+    const delta = totp.checkDelta(code, secret)
+    if (delta === null) {
+      return null
+    }
+    const { epoch, step } = totp.allOptions()
+    return Math.floor(epoch / 1000 / step) + delta
   }
 
   /**
    * Verify MFA code for a user (TOTP or backup code)
    * Backup codes are stored as hashes, so we hash the input before comparing
+   *
+   * A code is accepted once. The user row is locked while the code is consumed, so
+   * two simultaneous requests cannot both use it.
    */
   async verifyUserMfa(user: User, code: string): Promise<boolean> {
-    if (!user.mfaEnabled || !user.mfaSecret) {
+    // Reuse the request transaction: a second one could wait on a lock held by the first
+    const requestTrx = User.getRlsTransaction()
+    if (requestTrx) {
+      return this.consumeCode(user.id, code, requestTrx)
+    }
+    return db.transaction((trx) => this.consumeCode(user.id, code, trx))
+  }
+
+  private async consumeCode(
+    userId: number,
+    code: string,
+    trx: TransactionClientContract
+  ): Promise<boolean> {
+    const user = await User.query({ client: trx }).where('id', userId).forUpdate().first()
+    if (!user?.mfaEnabled || !user.mfaSecret) {
       return false
     }
 
     // First try TOTP verification
-    if (this.verifyCode(user.mfaSecret, code)) {
+    const timeStep = this.findTimeStep(user.mfaSecret, code)
+    if (timeStep !== null) {
+      if (user.mfaLastTimeStep !== null && timeStep <= user.mfaLastTimeStep) {
+        return false
+      }
+      user.mfaLastTimeStep = timeStep
+      await user.save()
       return true
     }
 
     // Then try backup codes (stored as hashes)
     const storedHashes = user.getMfaBackupCodes()
-    const inputHash = this.hashBackupCode(code)
-    const hashIndex = storedHashes.indexOf(inputHash)
+    const inputHash = Buffer.from(this.hashBackupCode(code), 'hex')
+    const hashIndex = storedHashes.findIndex((stored) => {
+      const storedHash = Buffer.from(stored, 'hex')
+      return storedHash.length === inputHash.length && timingSafeEqual(storedHash, inputHash)
+    })
 
     if (hashIndex !== -1) {
       // Remove used backup code hash

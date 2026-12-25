@@ -1,4 +1,7 @@
 import { test } from '@japa/runner'
+import sinon from 'sinon'
+import env from '#start/env'
+import { PaymentProviderConfigError } from '#exceptions/billing_errors'
 
 /**
  * Unit tests for the payment provider factory.
@@ -36,11 +39,26 @@ test.group('Payment Provider Factory - Stripe (configured)', () => {
     assert.isFunction(provider.handleWebhook)
     assert.isFunction(provider.verifyWebhookSignature)
     assert.isFunction(provider.cancelSubscription)
+    assert.isFunction(provider.isSubscriptionCancelled)
     assert.property(provider, 'name')
   })
 })
 
-test.group('Payment Provider Factory - Unconfigured Providers', () => {
+test.group('Payment Provider Factory - Unconfigured Providers', (group) => {
+  group.each.teardown(() => sinon.restore())
+
+  test('createPaymentProvider throws PaymentProviderConfigError for unconfigured stripe', async ({
+    assert,
+  }) => {
+    sinon.stub(env, 'get').callThrough().withArgs('STRIPE_SECRET_KEY').returns('')
+    const { createPaymentProvider } = await import('#services/providers/payment_provider_factory')
+
+    const error = await createPaymentProvider('stripe').catch((reason: unknown) => reason)
+
+    assert.instanceOf(error, PaymentProviderConfigError)
+    assert.equal((error as PaymentProviderConfigError).missingVar, 'STRIPE_SECRET_KEY')
+  })
+
   test('createPaymentProvider throws PaymentProviderConfigError for unconfigured paddle', async ({
     assert,
   }) => {

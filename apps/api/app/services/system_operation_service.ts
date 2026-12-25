@@ -1,8 +1,7 @@
-import db from '@adonisjs/lucid/services/db'
 import logger from '@adonisjs/core/services/logger'
 import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
-import { setRlsContext, setSystemRlsContext } from '#utils/rls_context'
-import User from '#models/user'
+import { ensureTenantRlsContext, setRlsContext, setSystemRlsContext } from '#utils/rls_context'
+import { runInRlsTransaction } from '#utils/rls_transaction'
 import ProcessedWebhookEvent from '#models/processed_webhook_event'
 import { DateTime } from 'luxon'
 
@@ -16,7 +15,6 @@ import { DateTime } from 'luxon'
  * that cannot be performed within normal RLS constraints.
  *
  * WHEN TO USE THIS SERVICE:
- * - Tenant deletion cleanup (clearing other users' currentTenantId)
  * - Webhook event cleanup (system-level data not scoped to any tenant)
  * - Cross-tenant maintenance operations (after proper authorization checks)
  * - Scheduled job operations that span multiple tenants
@@ -31,50 +29,12 @@ import { DateTime } from 'luxon'
  * 2. Ensure authorization is checked BEFORE calling this service
  * 3. Log the operation for audit trail
  * 4. Keep operations atomic within transactions
+ *
+ * TRANSACTIONS:
+ * Inside a request, these operations run in a savepoint of the request transaction (see
+ * #utils/rls_transaction): they are rolled back when the request fails, and must be awaited.
  */
 export default class SystemOperationService {
-  /**
-   * Clear currentTenantId for all members of a tenant being deleted.
-   *
-   * SECURITY JUSTIFICATION:
-   * - This operation is only called during tenant deletion
-   * - RBAC must verify TENANT_DELETE permission (owner only) BEFORE calling
-   * - We need to update OTHER users' records, which RLS cannot allow
-   * - Without this, deleted tenant's users would have an invalid currentTenantId
-   *
-   * @param tenantId - The tenant being deleted
-   * @param callerUserId - The user performing the deletion (for audit trail)
-   */
-  async clearMembersCurrentTenant(tenantId: number, callerUserId: number): Promise<number> {
-    return await db.transaction(async (trx) => {
-      // Set system RLS context (user_id=0, tenant_id=0)
-      // This allows bypassing user-scoped RLS policies
-      await setSystemRlsContext(trx)
-
-      // Count affected users for audit
-      const countResult = await User.query({ client: trx })
-        .where('currentTenantId', tenantId)
-        .count('* as total')
-
-      const affectedCount = Number(countResult[0]?.$extras?.total ?? 0)
-
-      // Clear currentTenantId for all members
-      // Note: Using query builder update() which bypasses model hooks
-      // This is intentional - we need to update multiple records atomically
-      await trx
-        .from('users')
-        .where('current_tenant_id', tenantId)
-        .update({ current_tenant_id: null })
-
-      logger.info(
-        { tenantId, callerUserId, affectedUsers: affectedCount },
-        'Cleared currentTenantId for tenant members during deletion'
-      )
-
-      return affectedCount
-    })
-  }
-
   /**
    * Clean up old processed webhook events.
    *
@@ -118,10 +78,7 @@ export default class SystemOperationService {
    * @returns Result of the callback
    */
   async withSystemContext<T>(callback: (trx: TransactionClientContract) => Promise<T>): Promise<T> {
-    return await db.transaction(async (trx) => {
-      await setSystemRlsContext(trx)
-      return callback(trx)
-    })
+    return runInRlsTransaction(setSystemRlsContext, callback)
   }
 
   /**
@@ -134,6 +91,8 @@ export default class SystemOperationService {
    * - Used when HttpContext is not available (webhooks, scheduled jobs)
    * - The tenantId should come from verified data (e.g., Stripe webhook payload)
    * - userId defaults to 0 (system) unless a specific user context is needed
+   * - Never call it without a userId from a service that plugin routes or jobs can reach:
+   *   it shares their connection, see withoutSystemIdentity()
    *
    * @param tenantId - The tenant to set context for
    * @param callback - Function to execute with tenant context
@@ -145,10 +104,27 @@ export default class SystemOperationService {
     callback: (trx: TransactionClientContract) => Promise<T>,
     userId?: number
   ): Promise<T> {
-    return await db.transaction(async (trx) => {
-      await setRlsContext(trx, tenantId, userId)
-      return callback(trx)
-    })
+    return runInRlsTransaction((trx) => setRlsContext(trx, tenantId, userId), callback)
+  }
+
+  /**
+   * Execute an operation on a tenant's data that the policies allow without the system
+   * identity. The open transaction keeps its RLS context when it is bound to this tenant.
+   *
+   * Use this in services that plugin routes or jobs can reach: a query that the plugin runs
+   * in parallel shares the connection, and as the system it would see every tenant.
+   *
+   * @param tenantId - The tenant whose data is needed
+   * @param callback - Function to execute with tenant context
+   * @param userId - User to act for when no context of this tenant is open (nobody by default)
+   * @returns Result of the callback
+   */
+  async withoutSystemIdentity<T>(
+    tenantId: number,
+    callback: (trx: TransactionClientContract) => Promise<T>,
+    userId?: number
+  ): Promise<T> {
+    return runInRlsTransaction((trx) => ensureTenantRlsContext(trx, tenantId, userId), callback)
   }
 }
 

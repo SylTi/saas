@@ -1,5 +1,7 @@
 import { test } from '@japa/runner'
 import request from 'supertest'
+import router from '@adonisjs/core/services/router'
+import type { HttpContext } from '@adonisjs/core/http'
 import shield from '#config/shield'
 import { BASE_URL, postStripeWebhook, uniqueId } from './helpers/plugin_purchase_fixtures.js'
 
@@ -14,9 +16,19 @@ test.group('Payment webhook bodies', () => {
   }
 
   test('exempts exactly the registered payment paths from browser CSRF', ({ assert }) => {
-    const exceptions = shield.csrf.exceptRoutes
+    const exceptRoutes = shield.csrf.exceptRoutes
+    if (typeof exceptRoutes !== 'function') {
+      return assert.fail('Expected exceptRoutes to be a function')
+    }
+
+    const exemptPaths = Object.values(router.toJSON())
+      .flat()
+      .filter((route) => route.methods.some((method) => shield.csrf.methods?.includes(method)))
+      .map((route) => route.pattern)
+      .filter((pattern) => exceptRoutes({ route: { pattern } } as unknown as HttpContext))
+
     assert.sameMembers(
-      Array.isArray(exceptions) ? exceptions : [],
+      exemptPaths,
       providers.map((name) => '/api/v1/webhooks/' + name)
     )
   })

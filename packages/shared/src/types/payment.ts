@@ -62,8 +62,7 @@ export interface BillingSubscriptionDTO {
  */
 export interface CreateCheckoutRequest {
   priceId: number;
-  subscriberType?: "user" | "team";
-  subscriberId?: number;
+  tenantId: number;
   discountCode?: string;
 }
 

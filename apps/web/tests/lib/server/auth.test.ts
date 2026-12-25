@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { buildNavigationServerSide } from '@/lib/nav/actions'
-import { verifyUserFromApi } from '@/lib/server/auth'
+import { verifySession, verifyUserFromApi } from '@/lib/server/auth'
 import { cookies } from 'next/headers'
 
 vi.mock('@saas/config/main-app', () => ({ loadMainAppDesign: vi.fn() }))
@@ -106,5 +106,20 @@ describe('verifyUserFromApi essentials', () => {
     const result = await verifyUserFromApi()
 
     expect(result).toBeNull()
+  })
+
+  it('reports only a missing cookie or a 401 as signed out', async () => {
+    mockCookies.mockResolvedValue({ getAll: () => [] } as never)
+    expect(await verifySession()).toEqual({ status: 'unauthenticated' })
+
+    mockCookies.mockResolvedValue({ getAll: () => [{ name: 'session', value: 'x' }] } as never)
+    vi.mocked(global.fetch).mockResolvedValue({ ok: false, status: 401 } as Response)
+    expect(await verifySession()).toEqual({ status: 'unauthenticated' })
+
+    vi.mocked(global.fetch).mockResolvedValue({ ok: false, status: 502 } as Response)
+    expect(await verifySession()).toEqual({ status: 'unavailable' })
+
+    vi.mocked(global.fetch).mockRejectedValue(new Error('Network error'))
+    expect(await verifySession()).toEqual({ status: 'unavailable' })
   })
 })

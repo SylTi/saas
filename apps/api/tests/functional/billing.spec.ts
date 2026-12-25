@@ -1,5 +1,6 @@
 import { test } from '@japa/runner'
 import request from 'supertest'
+import { DateTime } from 'luxon'
 import User from '#models/user'
 import Tenant from '#models/tenant'
 import TenantMembership from '#models/tenant_membership'
@@ -87,11 +88,70 @@ test.group('Billing API', (group) => {
     assert.equal(response.body.data.subscription.tier.slug, 'tier1')
   })
 
+  test('subscription endpoint tells whether the subscription renews', async ({ assert }) => {
+    const id = uniqueId()
+    const { tenant, cookies } = await createUserAndLogin(`renews-${id}@example.com`, 'password123')
+    const tier = await SubscriptionTier.findBySlugOrFail('tier1')
+    const subscription = await Subscription.createForTenant(
+      tenant.id,
+      tier.id,
+      DateTime.now().plus({ days: 30 })
+    )
+    const nextPeriod = async (): Promise<[boolean, boolean]> => {
+      const response = await request(BASE_URL)
+        .get(`/api/v1/billing/subscription?tenantId=${tenant.id}`)
+        .set('Cookie', cookies)
+        .set('X-Tenant-ID', String(tenant.id))
+        .expect(200)
+      const { willRenew, willPause } = response.body.data.subscription
+      return [willRenew, willPause]
+    }
+
+    // Granted for a limited time, without a payment provider
+    assert.deepEqual(await nextPeriod(), [false, false])
+
+    const provider = { providerName: 'stripe', providerSubscriptionId: `sub_${id}` }
+    await subscription.merge(provider).save()
+    assert.deepEqual(await nextPeriod(), [true, false])
+
+    await subscription.merge({ pauseAtPeriodEnd: true }).save()
+    assert.deepEqual(await nextPeriod(), [false, true])
+
+    await subscription.merge({ cancelAtPeriodEnd: true, pauseAtPeriodEnd: false }).save()
+    assert.deepEqual(await nextPeriod(), [false, false])
+  })
+
   test('checkout endpoint requires authentication', async () => {
     await request(BASE_URL)
       .post('/api/v1/billing/checkout')
       .send({ priceId: 'price_test' })
       .expect(401)
+  })
+
+  test('a tenant admin can neither open the portal nor cancel', async ({ assert }) => {
+    const id = uniqueId()
+    const { tenant } = await createUserAndLogin(`owner-${id}@example.com`, 'password123')
+    const { user, cookies } = await createUserAndLogin(`admin-${id}@example.com`, 'password123')
+    await TenantMembership.create({
+      userId: user.id,
+      tenantId: tenant.id,
+      role: TENANT_ROLES.ADMIN,
+    })
+
+    for (const [path, action] of [
+      ['portal', 'billing:manage'],
+      ['cancel', 'subscription:cancel'],
+    ]) {
+      const response = await request(BASE_URL)
+        .post(`/api/v1/billing/${path}`)
+        .set('Cookie', cookies)
+        .set('X-Tenant-ID', String(tenant.id))
+        .send({ tenantId: tenant.id })
+        .expect(403)
+
+      assert.equal(response.body.error, 'RbacDenied')
+      assert.deepEqual(response.body.deniedActions, [action])
+    }
   })
 
   test('checkout validates required payload', async ({ assert }) => {

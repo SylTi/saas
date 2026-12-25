@@ -13,8 +13,9 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from '@saas/ui/alert-dialog'
-import type { BillingSubscriptionDTO } from '@saas/shared'
+import type { BillingSubscriptionDTO, SubscriptionDTO } from '@saas/shared'
 import { useI18n } from '@/contexts/i18n-context'
+import { formatDate } from '@/lib/format'
 import { cn } from '@saas/ui/utils'
 import { CreditCard, ExternalLink } from 'lucide-react'
 
@@ -27,13 +28,18 @@ interface SubscriptionStatusProps {
   onAction: (action: SubscriptionAction) => void
 }
 
+function endDateLabel({ willRenew, willPause }: SubscriptionDTO): string {
+  if (willRenew) return 'billing.renewsOn'
+  return willPause ? 'billing.pausesOn' : 'billing.accessUntil'
+}
+
 export function SubscriptionStatus({
   subscription,
   pending,
   error,
   onAction,
 }: SubscriptionStatusProps): React.ReactElement {
-  const { t } = useI18n('skeleton')
+  const { locale, t } = useI18n('skeleton')
 
   const { subscription: sub, canManage, hasPaymentMethod } = subscription
   const tier = sub?.tier
@@ -52,7 +58,7 @@ export function SubscriptionStatus({
 
     return (
       <span className={`px-2 py-1 rounded text-sm font-medium ${statusColors[sub.status] || 'bg-gray-100 text-gray-800'}`}>
-        {sub.status.charAt(0).toUpperCase() + sub.status.slice(1).replace('_', ' ')}
+        {t(`billing.status.${sub.status}`, undefined, sub.status)}
       </span>
     )
   }
@@ -81,9 +87,9 @@ export function SubscriptionStatus({
             {sub?.expiresAt && (
               <div className="text-sm">
                 <span className="text-muted-foreground">
-                  {sub.status === 'cancelled' ? t('billing.accessUntil') : t('billing.renewsOn')}
+                  {t(endDateLabel(sub))}
                 </span>
-                {new Date(sub.expiresAt).toLocaleDateString()}
+                {formatDate(sub.expiresAt, locale)}
               </div>
             )}
 
@@ -126,7 +132,7 @@ export function SubscriptionStatus({
           </Button>
         )}
 
-        {sub?.providerSubscriptionId && sub.status === 'active' && canManage && (
+        {(sub?.willRenew || sub?.willPause) && canManage && (
           <AlertDialog>
             <AlertDialogTrigger asChild>
               <Button variant="destructive" disabled={pending !== null}>
@@ -137,7 +143,9 @@ export function SubscriptionStatus({
               <AlertDialogHeader>
                 <AlertDialogTitle>{t('billing.cancelSubscriptionTitle')}</AlertDialogTitle>
                 <AlertDialogDescription>
-                  {t('billing.cancelSubscriptionDescription')}
+                  {sub.expiresAt
+                    ? t('billing.cancelSubscriptionUntil', { date: formatDate(sub.expiresAt, locale) })
+                    : t('billing.cancelSubscriptionDescription')}
                 </AlertDialogDescription>
               </AlertDialogHeader>
               <AlertDialogFooter>

@@ -56,7 +56,7 @@ export default class EmailVerificationToken extends BaseModel {
    */
   static async findByPlainToken(plainToken: string): Promise<EmailVerificationToken | null> {
     const hashedToken = EmailVerificationToken.hashToken(plainToken)
-    return EmailVerificationToken.query().where('token', hashedToken).preload('user').first()
+    return EmailVerificationToken.query().where('token', hashedToken).first()
   }
 
   /**

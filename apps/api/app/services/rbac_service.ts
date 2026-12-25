@@ -10,28 +10,47 @@
  * - Fully testable without mocking
  */
 
-import { ROLE_PERMISSIONS, SENSITIVE_ACTIONS, type TenantAction } from '#constants/permissions'
+import {
+  ROLE_PERMISSIONS,
+  SENSITIVE_ACTIONS,
+  ALL_ACTIONS,
+  type TenantAction,
+} from '#constants/permissions'
 import type { TenantRole } from '#constants/roles'
+import { importOptional } from '#utils/optional_import'
 
 /**
- * SSO permissions (enterprise feature - optional)
- * Loaded dynamically to support public repo without SSO
+ * Contract of the optional `#services/rbac_extension` module, which must export an object of
+ * this type named `rbacExtension`. It can only define actions that ACTIONS does not have.
  */
-let ssoRolePermissions: Record<string, readonly string[]> | null = null
-let ssoSensitiveActions: readonly string[] = []
+export interface RbacExtension {
+  rolePermissions: Record<string, readonly string[]>
+  sensitiveActions: readonly string[]
+}
 
-try {
-  // @ts-ignore - Enterprise feature: module may not exist on public repo
-  const ssoModule = await import('#constants/permissions_sso')
-  ssoRolePermissions = ssoModule.SSO_ROLE_PERMISSIONS
-  ssoSensitiveActions = ssoModule.SSO_SENSITIVE_ACTIONS ?? []
-} catch {
-  // SSO module not available (public repo) - SSO actions will be denied by default
+const extensionModule = await importOptional(
+  // @ts-ignore - Optional module: not installed by default
+  () => import('#services/rbac_extension'),
+  'services/rbac_extension'
+)
+const extension: RbacExtension | null = extensionModule ? extensionModule.rbacExtension : null
+
+const CORE_ACTIONS: ReadonlySet<string> = new Set(ALL_ACTIONS)
+
+/**
+ * Look up the permissions of a role. Only the map's own keys count, so a role named after
+ * an inherited object property ('constructor', 'toString', ...) is unknown.
+ */
+function lookupRolePermissions<T extends string>(
+  rolePermissions: Record<string, readonly T[]>,
+  role: string
+): readonly T[] {
+  return Object.hasOwn(rolePermissions, role) ? rolePermissions[role] : []
 }
 
 /**
  * Check if a role has permission to perform an action.
- * Supports both core tenant actions and SSO actions (enterprise feature).
+ * An action that is not a core one is looked up in the optional extension.
  *
  * @param role - The tenant role to check
  * @param action - The action to verify
@@ -42,39 +61,30 @@ try {
  * can('owner', ACTIONS.TENANT_DELETE) // true
  * can('member', ACTIONS.TENANT_DELETE) // false
  * can('unknown', ACTIONS.TENANT_READ) // false (deny by default)
- * can('owner', 'sso:manage') // true (if SSO module loaded)
  * ```
  */
 export function can(role: TenantRole | string, action: TenantAction | string): boolean {
-  // Check SSO permissions for sso: prefixed actions (enterprise feature)
-  if (typeof action === 'string' && action.startsWith('sso:')) {
-    if (!ssoRolePermissions) {
-      return false // SSO module not available - deny by default
-    }
-    const ssoPermissions = ssoRolePermissions[role]
-    return ssoPermissions?.includes(action) ?? false
+  if (!CORE_ACTIONS.has(action)) {
+    // Deny by default when no extension defines it
+    return extension
+      ? lookupRolePermissions(extension.rolePermissions, role).includes(action)
+      : false
   }
 
   // Deny by default for unknown roles
-  const permissions = ROLE_PERMISSIONS[role as TenantRole]
-  if (!permissions) {
-    return false
-  }
-
-  return permissions.includes(action as TenantAction)
+  return getPermissionsForRole(role).includes(action as TenantAction)
 }
 
 /**
  * Check if an action is considered sensitive and should be logged.
- * Supports both core tenant actions and SSO actions (enterprise feature).
+ * An action that is not a core one is looked up in the optional extension.
  *
  * @param action - The action to check
  * @returns true if the action is sensitive
  */
 export function isSensitiveAction(action: TenantAction | string): boolean {
-  // Check SSO sensitive actions for sso: prefixed actions
-  if (typeof action === 'string' && action.startsWith('sso:')) {
-    return ssoSensitiveActions.includes(action)
+  if (!CORE_ACTIONS.has(action)) {
+    return extension?.sensitiveActions.includes(action) ?? false
   }
 
   return SENSITIVE_ACTIONS.includes(action as TenantAction)
@@ -93,8 +103,7 @@ export function isSensitiveAction(action: TenantAction | string): boolean {
  * ```
  */
 export function getPermissionsForRole(role: TenantRole | string): readonly TenantAction[] {
-  const permissions = ROLE_PERMISSIONS[role as TenantRole]
-  return permissions ?? []
+  return lookupRolePermissions(ROLE_PERMISSIONS, role)
 }
 
 /**

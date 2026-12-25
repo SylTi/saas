@@ -1,6 +1,18 @@
 import { DateTime } from 'luxon'
 import { column } from '@adonisjs/lucid/orm'
+import type { PaymentProviderName } from '@saas/shared'
+import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
 import BaseModel from '#models/base_model'
+
+export interface WebhookEventClaim {
+  provider: PaymentProviderName
+  eventId: string
+  eventType: string
+  /** Provider ID of the subscription the event is about */
+  subjectId?: string | null
+  /** When the reported state was true at the provider; null when it cannot be used for ordering */
+  occurredAt?: DateTime | null
+}
 
 export default class ProcessedWebhookEvent extends BaseModel {
   static table = 'processed_webhook_events'
@@ -17,6 +29,12 @@ export default class ProcessedWebhookEvent extends BaseModel {
   @column()
   declare eventType: string | null
 
+  @column()
+  declare subjectId: string | null
+
+  @column.dateTime()
+  declare occurredAt: DateTime | null
+
   @column.dateTime()
   declare processedAt: DateTime
 
@@ -24,10 +42,70 @@ export default class ProcessedWebhookEvent extends BaseModel {
   declare createdAt: DateTime
 
   /**
-   * Check if an event has already been processed
+   * Claim an event inside the transaction that applies it. Returns false when the event was
+   * already processed. A concurrent delivery of the same event waits here until the first one
+   * commits (then loses the claim) or rolls back (then takes it over).
    */
-  static async hasBeenProcessed(eventId: string, provider: string): Promise<boolean> {
-    const event = await this.query().where('eventId', eventId).where('provider', provider).first()
+  static async claim(event: WebhookEventClaim, trx: TransactionClientContract): Promise<boolean> {
+    const now = DateTime.now().toJSDate()
+    const claimed = await trx
+      .insertQuery()
+      .table(this.table)
+      .insert({
+        event_id: event.eventId,
+        provider: event.provider,
+        event_type: event.eventType,
+        subject_id: event.subjectId ?? null,
+        occurred_at: event.occurredAt?.toJSDate() ?? null,
+        processed_at: now,
+        created_at: now,
+      })
+      .onConflict(['event_id', 'provider'])
+      .ignore()
+      .returning('id')
+    return claimed.length > 0
+  }
+
+  /**
+   * Whether a later event about the same subscription was already processed. The event that ends
+   * a subscription also wins over events of the same instant, because some providers only report
+   * whole seconds.
+   */
+  static async isOutdated(
+    event: WebhookEventClaim,
+    finalEventType: string,
+    trx: TransactionClientContract
+  ): Promise<boolean> {
+    const { subjectId, occurredAt } = event
+    if (!subjectId || !occurredAt) return false
+
+    const later = await this.query({ client: trx })
+      .where('provider', event.provider)
+      .where('subjectId', subjectId)
+      .whereNot('eventId', event.eventId)
+      .where((query) => {
+        query.where('occurredAt', '>', occurredAt.toJSDate()).orWhere((sameInstant) => {
+          sameInstant.where('occurredAt', occurredAt.toJSDate()).where('eventType', finalEventType)
+        })
+      })
+      .first()
+    return later !== null
+  }
+
+  /**
+   * Whether an event of this type was already processed for a subscription
+   */
+  static async hasProcessedType(
+    provider: string,
+    subjectId: string,
+    eventType: string,
+    trx: TransactionClientContract
+  ): Promise<boolean> {
+    const event = await this.query({ client: trx })
+      .where('provider', provider)
+      .where('subjectId', subjectId)
+      .where('eventType', eventType)
+      .first()
     return event !== null
   }
 }

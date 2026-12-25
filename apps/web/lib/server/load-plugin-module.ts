@@ -1,0 +1,50 @@
+import { clientPluginLoaders } from '@saas/config/plugins/client'
+import { registerPluginTranslations, type PluginTranslations } from '@saas/plugins-core'
+
+interface PageMatch {
+  component: React.ComponentType<{ params: Record<string, string> }>
+  params: Record<string, string>
+}
+
+/** The exports of a plugin client entrypoint that host pages render. All are optional. */
+export interface PluginClientModule {
+  /** Plugin app component */
+  default?: React.ComponentType<{ path: string }>
+  /** Page shown without authentication */
+  publicPage?: React.ComponentType<{ path: string }>
+  /** Page registry of main-app plugins */
+  matchPage?: (pathname: string) => PageMatch | null
+}
+
+export type PluginModuleLoad =
+  | { status: 'loaded'; module: PluginClientModule }
+  | { status: 'error'; errorId: string }
+
+/**
+ * Load the client module of a plugin and register its translations.
+ *
+ * A failure is logged under `logLabel` with an error ID. Show users only that ID.
+ */
+export async function loadPluginModule(
+  pluginId: string,
+  logLabel: string
+): Promise<PluginModuleLoad> {
+  const loader = clientPluginLoaders[pluginId]
+  if (!loader) {
+    return { status: 'error', errorId: `err_no_loader_${pluginId}` }
+  }
+
+  try {
+    const pluginModule = await loader()
+    const translations = (pluginModule as { translations?: unknown }).translations
+    if (translations && typeof translations === 'object') {
+      registerPluginTranslations(pluginId, translations as PluginTranslations)
+    }
+
+    return { status: 'loaded', module: pluginModule as PluginClientModule }
+  } catch (error) {
+    const errorId = `err_${crypto.randomUUID().slice(0, 12)}`
+    console.error(`[${logLabel}] Failed to load plugin "${pluginId}" [${errorId}]:`, error)
+    return { status: 'error', errorId }
+  }
+}

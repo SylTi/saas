@@ -1,13 +1,14 @@
 import type { HttpContext } from '@adonisjs/core/http'
 import { DateTime } from 'luxon'
+import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
 import User from '#models/user'
 import LoginHistory from '#models/login_history'
 import Tenant from '#models/tenant'
 import Subscription from '#models/subscription'
-import SubscriptionTier from '#models/subscription_tier'
+import SubscriptionTier, { FREE_TIER_SLUG } from '#models/subscription_tier'
 import Product from '#models/product'
 import Price from '#models/price'
-import SubscriptionService from '#services/subscription_service'
+import SubscriptionService, { TierNotAssignableError } from '#services/subscription_service'
 import {
   paginationValidator,
   updateUserTierValidator,
@@ -22,6 +23,69 @@ import {
 import { AuditContext } from '#services/audit_context'
 import { AUDIT_EVENT_TYPES } from '#constants/audit_events'
 import { tenantQuotaService } from '#services/tenant_quota_service'
+import {
+  userDeletionService,
+  UserDeletionBlockedError,
+  type DeletedTenant,
+} from '#services/user_deletion_service'
+import { hookRegistry } from '@saas/plugins-core'
+import { systemOps } from '#services/system_operation_service'
+import { isUniqueViolation } from '#utils/database_errors'
+
+const PRODUCT_CONFLICT = {
+  error: 'ConflictError',
+  message: 'A product already exists for this provider product ID, or for this tier and provider',
+}
+const PRICE_CONFLICT = {
+  error: 'ConflictError',
+  message: 'A price with this provider price ID already exists',
+}
+
+/**
+ * Write a row whose provider id must be unique. The database decides, so that two simultaneous
+ * requests cannot both pass, and only this write is rolled back when it refuses.
+ *
+ * @returns null when another row has the same unique values
+ */
+async function writeUnlessDuplicate<T>(
+  write: (trx: TransactionClientContract) => Promise<T>
+): Promise<T | null> {
+  try {
+    return await systemOps.withSystemContext(write)
+  } catch (error) {
+    if (isUniqueViolation(error)) return null
+    throw error
+  }
+}
+
+/** Describe a product whose tier is loaded */
+function serializeProduct(product: Product): Record<string, unknown> {
+  return {
+    id: product.id,
+    tierId: product.tierId,
+    tierSlug: product.tier.slug,
+    tierName: product.tier.name,
+    provider: product.provider,
+    providerProductId: product.providerProductId,
+  }
+}
+
+/** Describe a price whose product and tier are loaded */
+function serializePrice(price: Price): Record<string, unknown> {
+  return {
+    id: price.id,
+    productId: price.productId,
+    tierSlug: price.product.tier.slug,
+    tierName: price.product.tier.name,
+    provider: price.provider,
+    providerPriceId: price.providerPriceId,
+    interval: price.interval,
+    currency: price.currency,
+    unitAmount: price.unitAmount,
+    taxBehavior: price.taxBehavior,
+    isActive: price.isActive,
+  }
+}
 
 export default class AdminController {
   /**
@@ -95,19 +159,7 @@ export default class AdminController {
       .filter((id): id is number => id !== null)
 
     // Batch fetch subscriptions for all tenants in one query (avoids N+1)
-    const subscriptions =
-      tenantIds.length > 0
-        ? await Subscription.query()
-            .whereIn('tenantId', tenantIds)
-            .where('status', 'active')
-            .where((q) => {
-              q.whereNull('expiresAt').orWhere('expiresAt', '>', DateTime.now().toSQL())
-            })
-            .preload('tier')
-        : []
-
-    // Create a map for O(1) lookup
-    const subscriptionMap = new Map(subscriptions.map((s) => [s.tenantId, s]))
+    const subscriptionMap = await Subscription.getCurrentByTenant(tenantIds)
 
     const usersData = usersPaginated.all().map((user) => {
       const subscription = user.currentTenantId ? subscriptionMap.get(user.currentTenantId) : null
@@ -116,7 +168,7 @@ export default class AdminController {
         email: user.email,
         fullName: user.fullName,
         role: user.role,
-        subscriptionTier: subscription?.tier?.slug ?? 'free',
+        subscriptionTier: subscription?.tier?.slug ?? FREE_TIER_SLUG,
         subscriptionExpiresAt: subscription?.expiresAt?.toISO() ?? null,
         currentTenantId: user.currentTenantId,
         currentTenantName: user.currentTenant?.name ?? null,
@@ -209,7 +261,7 @@ export default class AdminController {
   }
 
   /**
-   * Delete a user
+   * Delete a user and their personal tenants
    */
   async deleteUser(ctx: HttpContext): Promise<void> {
     const { params, auth, response } = ctx
@@ -224,16 +276,49 @@ export default class AdminController {
       })
     }
 
-    const deletedUserId = user.id
+    let deletedTenants: DeletedTenant[]
+    try {
+      deletedTenants = await userDeletionService.deleteUser(user.id)
+    } catch (error) {
+      if (error instanceof UserDeletionBlockedError) {
+        return response.conflict({ error: 'ConflictError', message: error.message })
+      }
+      throw error
+    }
 
-    // Emit audit event before deletion
-    audit.emit(AUDIT_EVENT_TYPES.ADMIN_USER_DELETE, { type: 'user', id: deletedUserId })
+    audit.emit(
+      AUDIT_EVENT_TYPES.ADMIN_USER_DELETE,
+      { type: 'user', id: user.id },
+      { deletedTenantIds: deletedTenants.map((tenant) => tenant.id) }
+    )
 
-    await user.delete()
+    // Emit plugin hook for the personal tenants removed with the user
+    for (const tenant of deletedTenants) {
+      void hookRegistry.doAction('team:deleted', { tenantId: tenant.id, tenantName: tenant.name })
+    }
 
     response.json({
       message: 'User has been deleted successfully',
     })
+  }
+
+  /**
+   * Move a tenant to a tier. Answers the request and returns undefined when the tier cannot be
+   * assigned; null means that the tenant has no plan now.
+   */
+  private async assignTier(
+    response: HttpContext['response'],
+    tenantId: number,
+    tierSlug: string,
+    expiresAt: DateTime | null
+  ): Promise<Subscription | null | undefined> {
+    try {
+      return await new SubscriptionService().updateTenantSubscription(tenantId, tierSlug, expiresAt)
+    } catch (error) {
+      if (!(error instanceof TierNotAssignableError)) throw error
+      response.badRequest({ error: 'ValidationError', message: error.message })
+      return undefined
+    }
   }
 
   /**
@@ -255,34 +340,25 @@ export default class AdminController {
       })
     }
 
-    // Validate tier exists
-    const tier = await SubscriptionTier.findBySlug(subscriptionTier)
-    if (!tier) {
-      return response.badRequest({
-        error: 'ValidationError',
-        message: 'Invalid subscription tier',
-      })
-    }
-
     // Parse expiration date
     let expiresAt: DateTime | null = null
-    if (subscriptionTier !== 'free' && subscriptionExpiresAt) {
+    if (subscriptionTier !== FREE_TIER_SLUG && subscriptionExpiresAt) {
       expiresAt = DateTime.fromJSDate(subscriptionExpiresAt)
     }
 
-    // Use subscription service to update the tenant's subscription
-    const subscriptionService = new SubscriptionService()
-    const subscription = await subscriptionService.updateTenantSubscription(
+    const subscription = await this.assignTier(
+      response,
       user.currentTenantId,
       subscriptionTier,
       expiresAt
     )
+    if (subscription === undefined) return
 
     // Emit audit event for tier update
     audit.emit(
       AUDIT_EVENT_TYPES.ADMIN_TIER_UPDATE,
       { type: 'tenant', id: user.currentTenantId },
-      { newTier: tier.slug, source: 'updateUserTier' }
+      { newTier: subscriptionTier, source: 'updateUserTier' }
     )
 
     response.json({
@@ -290,8 +366,8 @@ export default class AdminController {
         id: user.id,
         email: user.email,
         tenantId: user.currentTenantId,
-        subscriptionTier: tier.slug,
-        subscriptionExpiresAt: subscription.expiresAt?.toISO() ?? null,
+        subscriptionTier,
+        subscriptionExpiresAt: subscription?.expiresAt?.toISO() ?? null,
       },
       message: 'User tenant subscription tier has been updated successfully',
     })
@@ -315,20 +391,9 @@ export default class AdminController {
     const tenantIds = tenantsPaginated.all().map((t) => t.id)
 
     // Batch fetch active subscriptions for all tenants in one query (avoids N+1)
-    const subscriptions =
-      tenantIds.length > 0
-        ? await Subscription.query()
-            .whereIn('tenantId', tenantIds)
-            .where('status', 'active')
-            .where((q) => {
-              q.whereNull('expiresAt').orWhere('expiresAt', '>', DateTime.now().toSQL())
-            })
-            .preload('tier')
-        : []
+    const subscriptionMap = await Subscription.getCurrentByTenant(tenantIds)
 
-    // Create a map for O(1) lookup
-    const subscriptionMap = new Map(subscriptions.map((s) => [s.tenantId, s]))
-
+    const defaultTier = await SubscriptionTier.getDefaultTier()
     const tenantsData = tenantsPaginated.all().map((tenant) => {
       const subscription = subscriptionMap.get(tenant.id)
       return {
@@ -336,7 +401,8 @@ export default class AdminController {
         name: tenant.name,
         slug: tenant.slug,
         type: tenant.type,
-        subscriptionTier: subscription?.tier?.slug ?? 'free',
+        subscriptionTier: subscription?.tier?.slug ?? defaultTier.slug,
+        subscriptionTierName: subscription?.tier?.name ?? defaultTier.name,
         subscriptionExpiresAt: subscription?.expiresAt?.toISO() ?? null,
         ownerId: tenant.ownerId,
         ownerEmail: tenant.owner?.email ?? null,
@@ -372,42 +438,28 @@ export default class AdminController {
     const { subscriptionTier, subscriptionExpiresAt } =
       await request.validateUsing(updateTenantTierValidator)
 
-    // Validate tier exists
-    const tier = await SubscriptionTier.findBySlug(subscriptionTier)
-    if (!tier) {
-      return response.badRequest({
-        error: 'ValidationError',
-        message: 'Invalid subscription tier',
-      })
-    }
-
     // Parse expiration date
     let expiresAt: DateTime | null = null
-    if (subscriptionTier !== 'free' && subscriptionExpiresAt) {
+    if (subscriptionTier !== FREE_TIER_SLUG && subscriptionExpiresAt) {
       expiresAt = DateTime.fromJSDate(subscriptionExpiresAt)
     }
 
-    // Use subscription service to update
-    const subscriptionService = new SubscriptionService()
-    const subscription = await subscriptionService.updateTenantSubscription(
-      tenant.id,
-      subscriptionTier,
-      expiresAt
-    )
+    const subscription = await this.assignTier(response, tenant.id, subscriptionTier, expiresAt)
+    if (subscription === undefined) return
 
     // Emit audit event for tier update
     audit.emit(
       AUDIT_EVENT_TYPES.ADMIN_TIER_UPDATE,
       { type: 'tenant', id: tenant.id },
-      { newTier: tier.slug, source: 'updateTenantTier' }
+      { newTier: subscriptionTier, source: 'updateTenantTier' }
     )
 
     response.json({
       data: {
         id: tenant.id,
         name: tenant.name,
-        subscriptionTier: tier.slug,
-        subscriptionExpiresAt: subscription.expiresAt?.toISO() ?? null,
+        subscriptionTier,
+        subscriptionExpiresAt: subscription?.expiresAt?.toISO() ?? null,
       },
       message: 'Tenant subscription tier has been updated successfully',
     })
@@ -489,12 +541,7 @@ export default class AdminController {
 
     response.json({
       data: products.map((product) => ({
-        id: product.id,
-        tierId: product.tierId,
-        tierSlug: product.tier.slug,
-        tierName: product.tier.name,
-        provider: product.provider,
-        providerProductId: product.providerProductId,
+        ...serializeProduct(product),
         prices: product.prices.map((price) => ({
           id: price.id,
           interval: price.interval,
@@ -535,22 +582,17 @@ export default class AdminController {
       })
     }
 
-    const product = await Product.create({
-      tierId,
-      provider,
-      providerProductId,
+    const product = await writeUnlessDuplicate(async (trx) => {
+      const created = await Product.create({ tierId, provider, providerProductId }, { client: trx })
+      await created.load('tier')
+      return created
     })
-    await product.load('tier')
+    if (!product) {
+      return response.conflict(PRODUCT_CONFLICT)
+    }
 
     response.created({
-      data: {
-        id: product.id,
-        tierId: product.tierId,
-        tierSlug: product.tier.slug,
-        tierName: product.tier.name,
-        provider: product.provider,
-        providerProductId: product.providerProductId,
-      },
+      data: serializeProduct(product),
       message: 'Product created successfully',
     })
   }
@@ -566,18 +608,17 @@ export default class AdminController {
       product.providerProductId = providerProductId
     }
 
-    await product.save()
-    await product.load('tier')
+    const saved = await writeUnlessDuplicate(async (trx) => {
+      await product.useTransaction(trx).save()
+      await product.load('tier')
+      return product
+    })
+    if (!saved) {
+      return response.conflict(PRODUCT_CONFLICT)
+    }
 
     response.json({
-      data: {
-        id: product.id,
-        tierId: product.tierId,
-        tierSlug: product.tier.slug,
-        tierName: product.tier.name,
-        provider: product.provider,
-        providerProductId: product.providerProductId,
-      },
+      data: serializeProduct(product),
       message: 'Product updated successfully',
     })
   }
@@ -616,17 +657,7 @@ export default class AdminController {
 
     response.json({
       data: prices.map((price) => ({
-        id: price.id,
-        productId: price.productId,
-        tierSlug: price.product.tier.slug,
-        tierName: price.product.tier.name,
-        provider: price.provider,
-        providerPriceId: price.providerPriceId,
-        interval: price.interval,
-        currency: price.currency,
-        unitAmount: price.unitAmount,
-        taxBehavior: price.taxBehavior,
-        isActive: price.isActive,
+        ...serializePrice(price),
         createdAt: price.createdAt.toISO(),
         updatedAt: price.updatedAt?.toISO() ?? null,
       })),
@@ -648,42 +679,36 @@ export default class AdminController {
       })
     }
 
-    // Check if price already exists for this provider price ID
-    const existing = await Price.findByProviderPriceId(data.provider, data.providerPriceId)
-    if (existing) {
-      return response.conflict({
-        error: 'ConflictError',
-        message: 'A price with this provider price ID already exists',
+    if (product.provider !== data.provider) {
+      return response.badRequest({
+        error: 'ProviderMismatch',
+        message: 'Price provider must match the product provider',
       })
     }
 
-    const price = await Price.create({
-      productId: data.productId,
-      provider: data.provider,
-      providerPriceId: data.providerPriceId,
-      interval: data.interval,
-      currency: data.currency.toLowerCase(),
-      unitAmount: data.unitAmount,
-      taxBehavior: data.taxBehavior ?? 'exclusive',
-      isActive: data.isActive ?? true,
+    const price = await writeUnlessDuplicate(async (trx) => {
+      const created = await Price.create(
+        {
+          productId: data.productId,
+          provider: data.provider,
+          providerPriceId: data.providerPriceId,
+          interval: data.interval,
+          currency: data.currency.toLowerCase(),
+          unitAmount: data.unitAmount,
+          taxBehavior: data.taxBehavior ?? 'exclusive',
+          isActive: data.isActive ?? true,
+        },
+        { client: trx }
+      )
+      await created.load('product', (q) => q.preload('tier'))
+      return created
     })
-
-    await price.load('product', (q) => q.preload('tier'))
+    if (!price) {
+      return response.conflict(PRICE_CONFLICT)
+    }
 
     response.created({
-      data: {
-        id: price.id,
-        productId: price.productId,
-        tierSlug: price.product.tier.slug,
-        tierName: price.product.tier.name,
-        provider: price.provider,
-        providerPriceId: price.providerPriceId,
-        interval: price.interval,
-        currency: price.currency,
-        unitAmount: price.unitAmount,
-        taxBehavior: price.taxBehavior,
-        isActive: price.isActive,
-      },
+      data: serializePrice(price),
       message: 'Price created successfully',
     })
   }
@@ -701,23 +726,17 @@ export default class AdminController {
     if (data.taxBehavior !== undefined) price.taxBehavior = data.taxBehavior
     if (data.isActive !== undefined) price.isActive = data.isActive
 
-    await price.save()
-    await price.load('product', (q) => q.preload('tier'))
+    const saved = await writeUnlessDuplicate(async (trx) => {
+      await price.useTransaction(trx).save()
+      await price.load('product', (q) => q.preload('tier'))
+      return price
+    })
+    if (!saved) {
+      return response.conflict(PRICE_CONFLICT)
+    }
 
     response.json({
-      data: {
-        id: price.id,
-        productId: price.productId,
-        tierSlug: price.product.tier.slug,
-        tierName: price.product.tier.name,
-        provider: price.provider,
-        providerPriceId: price.providerPriceId,
-        interval: price.interval,
-        currency: price.currency,
-        unitAmount: price.unitAmount,
-        taxBehavior: price.taxBehavior,
-        isActive: price.isActive,
-      },
+      data: serializePrice(price),
       message: 'Price updated successfully',
     })
   }

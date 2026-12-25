@@ -1,6 +1,21 @@
 import type { HttpContext } from '@adonisjs/core/http'
 import User from '#models/user'
 
+function serializeProfile(user: User): Record<string, unknown> {
+  return {
+    id: user.id,
+    email: user.email,
+    fullName: user.fullName,
+    role: user.role,
+    avatarUrl: user.avatarUrl,
+    emailVerified: user.emailVerified,
+    mfaEnabled: user.mfaEnabled,
+    currentTenantId: user.currentTenantId,
+    createdAt: user.createdAt.toISO(),
+    updatedAt: user.updatedAt?.toISO() ?? null,
+  }
+}
+
 /**
  * Users Controller
  *
@@ -16,20 +31,7 @@ export default class UsersController {
   async me({ auth, response }: HttpContext): Promise<void> {
     const user = auth.user!
 
-    response.json({
-      data: {
-        id: user.id,
-        email: user.email,
-        fullName: user.fullName,
-        role: user.role,
-        avatarUrl: user.avatarUrl,
-        emailVerified: user.emailVerified,
-        mfaEnabled: user.mfaEnabled,
-        currentTenantId: user.currentTenantId,
-        createdAt: user.createdAt.toISO(),
-        updatedAt: user.updatedAt?.toISO() ?? null,
-      },
-    })
+    response.json({ data: serializeProfile(user) })
   }
 
   /**
@@ -64,22 +66,9 @@ export default class UsersController {
         'createdAt',
         'updatedAt'
       )
-      .where('id', params.id)
+      .where('id', requestedId)
       .firstOrFail()
 
-    response.json({
-      data: {
-        id: user.id,
-        email: user.email,
-        fullName: user.fullName,
-        role: user.role,
-        avatarUrl: user.avatarUrl,
-        emailVerified: user.emailVerified,
-        mfaEnabled: user.mfaEnabled,
-        currentTenantId: user.currentTenantId,
-        createdAt: user.createdAt.toISO(),
-        updatedAt: user.updatedAt?.toISO() ?? null,
-      },
-    })
+    response.json({ data: serializeProfile(user) })
   }
 }

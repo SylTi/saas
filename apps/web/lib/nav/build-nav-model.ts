@@ -10,6 +10,7 @@
 import * as Icons from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import type { NavItem, NavSection, NavModel, NavContext } from '@saas/plugins-core'
+import { translateNavLabel } from '@saas/plugins-core'
 import type { NavItemWithIcon, NavSectionWithIcons, NavModelWithIcons } from './types'
 
 /**
@@ -60,6 +61,26 @@ export function toNavModelWithIcons(
     main: model.main.map((s: NavSection) => toNavSectionWithIcons(s, onClickHandlers)),
     admin: model.admin.map((s: NavSection) => toNavSectionWithIcons(s, onClickHandlers)),
     userMenu: model.userMenu.map((s: NavSection) => toNavSectionWithIcons(s, onClickHandlers)),
+  }
+}
+
+/**
+ * Resolve navigation labels in the reader's locale.
+ */
+export function translateNavModel(model: NavModelWithIcons, locale: string): NavModelWithIcons {
+  const translateSection = (section: NavSectionWithIcons): NavSectionWithIcons => ({
+    ...section,
+    label: section.label && translateNavLabel({ ...section, label: section.label }, locale),
+    items: section.items.map((item) => ({
+      ...item,
+      label: translateNavLabel(item, locale),
+    })),
+  })
+
+  return {
+    main: model.main.map(translateSection),
+    admin: model.admin.map(translateSection),
+    userMenu: model.userMenu.map(translateSection),
   }
 }
 
@@ -179,6 +200,7 @@ export function createDefaultNavModel(context: NavContext): NavModel {
         { id: 'core.profile', label: 'Profile', href: '/profile', icon: 'User', order: 100 },
         { id: 'core.security', label: 'Security', href: '/profile/security', icon: 'Shield', order: 200 },
         { id: 'core.settings', label: 'Settings', href: '/profile/settings', icon: 'Settings', order: 300 },
+        { id: 'core.logout', label: 'Log out', href: '#', icon: 'LogOut', order: 9999, onClick: 'logout' },
       ],
     })
 
@@ -200,7 +222,7 @@ export function createDefaultNavModel(context: NavContext): NavModel {
         label: 'Admin',
         order: 800,
         items: [
-          { id: 'core.admin.panel', label: 'Admin Panel', href: '/admin/dashboard', icon: 'Users', order: 100 },
+          { id: 'core.adminDashboard', label: 'Admin Panel', href: '/admin/dashboard', icon: 'Users', order: 100 },
         ],
       })
     }

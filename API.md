@@ -12,18 +12,20 @@ Base URL: `/api/v1`
 |--------|----------|-------------|------------|
 | POST | `/auth/register` | Register a new user (creates personal tenant) | Yes |
 | POST | `/auth/login` | Login with email/password | Yes |
+| POST | `/auth/mfa/challenge` | Finish an OAuth sign-in with an MFA code | Yes |
 | POST | `/auth/forgot-password` | Request password reset email | Yes |
 | POST | `/auth/reset-password` | Reset password with token | Yes |
-| GET | `/auth/verify-email/:token` | Verify email address | No |
 
 ### Protected Auth Routes (requires auth)
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
 | POST | `/auth/logout` | Logout current session |
+| POST | `/auth/logout-all` | Logout every session of the user |
 | GET | `/auth/me` | Get current user info + tenant |
 | PUT | `/auth/profile` | Update user profile |
 | PUT | `/auth/password` | Change password |
+| GET | `/auth/verify-email/:token` | Verify the email address of the signed-in user |
 | POST | `/auth/resend-verification` | Resend email verification |
 | GET | `/auth/login-history` | Get login history |
 
@@ -32,7 +34,7 @@ Base URL: `/api/v1`
 | Method | Endpoint | Description |
 |--------|----------|-------------|
 | POST | `/auth/mfa/setup` | Generate MFA secret/QR code |
-| POST | `/auth/mfa/enable` | Enable MFA with TOTP code |
+| POST | `/auth/mfa/enable` | Enable MFA with the TOTP code (`{ code }`) |
 | POST | `/auth/mfa/disable` | Disable MFA |
 | GET | `/auth/mfa/status` | Get MFA status |
 | POST | `/auth/mfa/regenerate-backup-codes` | Regenerate backup codes |
@@ -91,11 +93,11 @@ All tenant routes require authentication. The `X-Tenant-ID` header can be includ
 | Method | Endpoint | Description |
 |--------|----------|-------------|
 | POST | `/tenants/:id/switch` | Switch current tenant |
-| POST | `/tenants/:id/members` | Add member to tenant |
+| POST | `/tenants/:id/members` | Removed: always 410, send an invitation instead |
 | PUT | `/tenants/:id/members/:userId/role` | Update member role (owner only) |
 | DELETE | `/tenants/:id/members/:userId` | Remove member from tenant |
 | GET | `/tenants/:id/quotas` | Get tenant quota usage and limits |
-| PUT | `/tenants/:id/quotas` | Update tenant quota overrides |
+| PUT | `/tenants/:id/quotas` | Always 403: limits come from the plan (see the admin endpoint) |
 | POST | `/tenants/:id/leave` | Leave tenant (owner cannot leave) |
 
 ### Tenant Invitations

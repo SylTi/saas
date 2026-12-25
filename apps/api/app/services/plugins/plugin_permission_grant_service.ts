@@ -36,33 +36,24 @@ export default class PluginPermissionGrantService {
   }
 
   async upsertGrant(input: GrantInput, client: TransactionClientContract): Promise<void> {
-    const resourceId = toResourceId(input.resourceId)
-    const existing = await PluginPermissionGrant.query({ client })
-      .where('tenant_id', input.tenantId)
-      .where('plugin_id', input.pluginId)
-      .where('user_id', input.userId)
-      .where('ability', input.ability)
-      .where('resource_type', input.resourceType)
-      .where('resource_id', resourceId)
-      .first()
-
-    if (existing) {
-      existing.grantedBy = input.grantedBy
-      await existing.useTransaction(client).save()
-      return
-    }
-
-    await PluginPermissionGrant.create(
-      {
-        tenantId: input.tenantId,
-        pluginId: input.pluginId,
-        userId: input.userId,
-        ability: input.ability,
-        resourceType: input.resourceType,
-        resourceId,
-        grantedBy: input.grantedBy,
-      },
-      { client }
+    // One statement: two concurrent grants of the same scope must not fail on the unique key
+    await client.rawQuery(
+      `
+      INSERT INTO plugin_permission_grants
+        (tenant_id, plugin_id, user_id, ability, resource_type, resource_id, granted_by, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, NOW(), NOW())
+      ON CONFLICT (tenant_id, plugin_id, user_id, ability, resource_type, resource_id)
+      DO UPDATE SET granted_by = EXCLUDED.granted_by, updated_at = NOW()
+      `,
+      [
+        input.tenantId,
+        input.pluginId,
+        input.userId,
+        input.ability,
+        input.resourceType,
+        toResourceId(input.resourceId),
+        input.grantedBy,
+      ]
     )
   }
 

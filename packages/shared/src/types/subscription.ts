@@ -43,6 +43,10 @@ export interface SubscriptionDTO {
   status: SubscriptionStatus;
   startsAt: string;
   expiresAt: string | null;
+  /** False when access ends at expiresAt: cancelled, about to pause, or granted for a limited time */
+  willRenew: boolean;
+  /** Access stops at expiresAt, but the provider can bill again later: it can still be cancelled */
+  willPause: boolean;
   providerName: string | null;
   providerSubscriptionId: string | null;
   createdAt: string;

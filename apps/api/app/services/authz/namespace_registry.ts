@@ -91,13 +91,6 @@ export class NamespaceRegistry {
   }
 
   /**
-   * Get all registered namespaces.
-   */
-  getAllNamespaces(): string[] {
-    return Array.from(this.namespaces.keys())
-  }
-
-  /**
    * Clear all registrations. Used for testing.
    */
   clear(): void {

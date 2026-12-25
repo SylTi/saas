@@ -73,6 +73,15 @@ describe('capabilities', () => {
         expect(validateCapabilitiesForTier('A', billing).invalidCapabilities).toEqual(billing)
       })
 
+      it('allows outbound HTTP on tier B, C and main-app but not tier A', () => {
+        const http = [PLUGIN_CAPABILITIES['app:http']]
+
+        expect(validateCapabilitiesForTier('B', http).valid).toBe(true)
+        expect(validateCapabilitiesForTier('C', http).valid).toBe(true)
+        expect(validateCapabilitiesForTier('main-app', http).valid).toBe(true)
+        expect(validateCapabilitiesForTier('A', http).invalidCapabilities).toEqual(http)
+      })
+
       it('rejects main-app capabilities', () => {
         const result = validateCapabilitiesForTier('B', [
           PLUGIN_CAPABILITIES['ui:design:global'],

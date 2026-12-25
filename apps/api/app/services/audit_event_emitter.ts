@@ -20,6 +20,8 @@
 
 import type { AuditEvent, AuditEventActor, AuditEventResource, AuditEventType } from '@saas/shared'
 import { auditEventBus } from '#services/audit_event_bus'
+import { clientNetwork } from '#utils/client_network'
+import { sanitizeAuditMeta } from '#utils/audit_meta_sanitizer'
 
 /**
  * Request context for actor creation.
@@ -81,7 +83,7 @@ class AuditEventEmitter {
       at: new Date().toISOString(),
       actor: options.actor,
       resource: options.resource,
-      meta: options.meta ? this.sanitizeMeta(options.meta) : undefined,
+      meta: options.meta ? sanitizeAuditMeta(options.meta) : undefined,
     }
 
     auditEventBus.publish(event)
@@ -99,7 +101,7 @@ class AuditEventEmitter {
       at: new Date().toISOString(),
       actor: options.actor,
       resource: options.resource,
-      meta: options.meta ? this.sanitizeMeta(options.meta) : undefined,
+      meta: options.meta ? sanitizeAuditMeta(options.meta) : undefined,
     }
 
     auditEventBus.publishSync(event)
@@ -116,8 +118,21 @@ class AuditEventEmitter {
     return {
       type: 'user',
       id: userId,
-      ip: context?.ip ? this.sanitizeIp(context.ip) : null,
-      userAgent: context?.userAgent ? this.summarizeUserAgent(context.userAgent) : null,
+      ...this.describeClient(context),
+    }
+  }
+
+  /**
+   * Create an actor for a request without a signed-in user.
+   *
+   * @param context - Request context (IP, user agent)
+   * @returns Actor object for audit events
+   */
+  createAnonymousActor(context?: RequestContext): AuditEventActor {
+    return {
+      type: 'user',
+      id: null,
+      ...this.describeClient(context),
     }
   }
 
@@ -137,21 +152,13 @@ class AuditEventEmitter {
   }
 
   /**
-   * Sanitize IP address.
-   * For IPv6, truncates to prefix. For IPv4, keeps as-is.
-   *
-   * @param ip - Raw IP address
-   * @returns Sanitized IP
+   * Client details without the full IPv6 address or user agent.
    */
-  private sanitizeIp(ip: string): string {
-    // Handle IPv6 by keeping only the first 4 segments (network prefix)
-    if (ip.includes(':')) {
-      const segments = ip.split(':')
-      if (segments.length > 4) {
-        return segments.slice(0, 4).join(':') + '::'
-      }
+  private describeClient(context?: RequestContext): Pick<AuditEventActor, 'ip' | 'userAgent'> {
+    return {
+      ip: clientNetwork(context?.ip),
+      userAgent: context?.userAgent ? this.summarizeUserAgent(context.userAgent) : null,
     }
-    return ip
   }
 
   /**
@@ -180,53 +187,6 @@ class AuditEventEmitter {
     }
 
     return `${browser}/${os}`
-  }
-
-  /**
-   * Sanitize metadata to remove PII.
-   * Strips known sensitive fields and validates structure.
-   *
-   * @param meta - Raw metadata object
-   * @returns Sanitized metadata
-   */
-  private sanitizeMeta(meta: Record<string, unknown>): Record<string, unknown> {
-    const sensitiveFields = [
-      'email',
-      'password',
-      'token',
-      'secret',
-      'apiKey',
-      'api_key',
-      'accessToken',
-      'access_token',
-      'refreshToken',
-      'refresh_token',
-      'creditCard',
-      'credit_card',
-      'ssn',
-      'phone',
-      'address',
-    ]
-
-    const sanitized: Record<string, unknown> = {}
-
-    for (const [key, value] of Object.entries(meta)) {
-      // Skip sensitive fields
-      const lowerKey = key.toLowerCase()
-      if (sensitiveFields.some((field) => lowerKey.includes(field.toLowerCase()))) {
-        sanitized[key] = '[REDACTED]'
-        continue
-      }
-
-      // Handle nested objects (one level deep)
-      if (value && typeof value === 'object' && !Array.isArray(value)) {
-        sanitized[key] = this.sanitizeMeta(value as Record<string, unknown>)
-      } else {
-        sanitized[key] = value
-      }
-    }
-
-    return sanitized
   }
 }
 

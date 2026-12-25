@@ -1,3 +1,4 @@
+import env from '#start/env'
 import app from '@adonisjs/core/services/app'
 import { defineConfig } from '@adonisjs/core/http'
 
@@ -7,6 +8,15 @@ import { defineConfig } from '@adonisjs/core/http'
 export const http = defineConfig({
   generateRequestId: true,
   allowMethodSpoofing: false,
+
+  /**
+   * Proxies whose X-Forwarded-* headers are believed. `request.ip()`, and with it
+   * the rate limits and the audit trail, resolves the client address from this list.
+   *
+   * Loopback only by default: a client that reaches the API directly cannot choose
+   * its own address. Never trust every address.
+   */
+  trustProxy: env.get('TRUST_PROXY', 'loopback'),
 
   /**
    * Enabling async local storage will let you access HTTP context

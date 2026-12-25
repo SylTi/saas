@@ -89,6 +89,11 @@ describe('nav_validator', () => {
     })
   })
 
+  it('reports a null item or section instead of throwing', () => {
+    expect(validateNavItem(null as unknown as NavItem).valid).toBe(false)
+    expect(validateNavSection(null as unknown as NavSection).valid).toBe(false)
+  })
+
   describe('validateNavSection', () => {
     it('validates a valid section', () => {
       const section: NavSection = {
