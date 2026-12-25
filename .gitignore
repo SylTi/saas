@@ -57,6 +57,7 @@ coverage/
 packages/config/plugins.*.js
 packages/config/plugins.*.d.ts.map
 packages/config/plugins.client.d.ts
+packages/config/plugins.main-app.client.d.ts
 packages/config/plugins.config.d.ts
 packages/config/plugins.server.d.ts
 packages/config/plugins.migrations.d.ts

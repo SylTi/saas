@@ -1,7 +1,7 @@
 /**
  * Plugin Configuration
  *
- * This is the SINGLE FILE to edit when switching main-app plugins.
+ * Edit this file and plugins.main-app.client.ts when switching main-app plugins.
  *
  * Currently configured for: @plugins/main-app
  */
