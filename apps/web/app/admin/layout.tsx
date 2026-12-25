@@ -1,6 +1,7 @@
 import { type ReactNode } from "react"
 import { redirect } from "next/navigation"
 import { verifySession } from "@/lib/server/auth"
+import { getHomePath } from "@/lib/server/home-path"
 
 /**
  * Admin layout component (Server Component).
@@ -34,7 +35,7 @@ export default async function AdminLayout({
 
   if (session.user.role !== "admin") {
     // User's actual role (from DB) is not admin
-    redirect("/dashboard")
+    redirect(await getHomePath())
   }
 
   // User is verified admin with fresh role data - render children

@@ -4,11 +4,13 @@ import { useRouter } from 'next/navigation'
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@saas/ui/card'
 import { Button } from '@saas/ui/button'
 import { useI18n } from '@/contexts/i18n-context'
+import { useHomePath } from '@/contexts/home-path-context'
 import { XCircle } from 'lucide-react'
 
 export default function BillingCancelPage(): React.ReactElement {
   const { t } = useI18n('skeleton')
   const router = useRouter()
+  const homePath = useHomePath()
 
   return (
     <div className="container mx-auto py-16 flex items-center justify-center">
@@ -31,7 +33,7 @@ export default function BillingCancelPage(): React.ReactElement {
           <Button variant="outline" onClick={() => router.push('/billing')}>
             {t('billingCancel.viewPlans')}
           </Button>
-          <Button onClick={() => router.push('/dashboard')}>
+          <Button onClick={() => router.push(homePath)}>
             {t('common.goToDashboard')}
           </Button>
         </CardFooter>

@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import type { NextRequest } from 'next/server'
 import { getApiBaseUrl } from '@/lib/server/api-base-url'
 import { buildAuthCookieHeader } from '@/lib/server/auth-cookies'
+import { getHomePath } from '@/lib/server/home-path'
 
 const AUTH_FETCH_TIMEOUT_MS = 3000
 
@@ -170,8 +171,8 @@ export async function proxy(request: NextRequest): Promise<NextResponse> {
   }
 
   if (matchesRoute(pathname, adminRoutes) && session.role !== 'admin') {
-    // Not an admin, redirect to dashboard
-    return NextResponse.redirect(new URL('/dashboard', request.url))
+    // Not an admin, redirect to the signed-in home
+    return NextResponse.redirect(new URL(await getHomePath(), request.url))
   }
 
   return NextResponse.next()

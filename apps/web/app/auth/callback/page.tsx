@@ -7,6 +7,7 @@ import { Alert, AlertDescription } from '@saas/ui/alert'
 import { Button } from '@saas/ui/button'
 import { useAuth } from '@/contexts/auth-context'
 import { useI18n } from '@/contexts/i18n-context'
+import { useHomePath } from '@/contexts/home-path-context'
 import { getSafeRedirectPath } from '@/lib/safe-redirect'
 
 interface CallbackErrorProps {
@@ -68,6 +69,7 @@ function OAuthCallbackContent(): React.ReactElement {
   const router = useRouter()
   const searchParams = useSearchParams()
   const { refreshUser } = useAuth()
+  const homePath = useHomePath()
   const [hasRefreshFailed, setHasRefreshFailed] = useState(false)
 
   const success = searchParams.get('success')
@@ -77,7 +79,7 @@ function OAuthCallbackContent(): React.ReactElement {
   const callbackUrl = searchParams.get('callbackUrl')
 
   // Determine redirect URL - use callbackUrl if provided, otherwise default
-  const redirectUrl = getSafeRedirectPath(callbackUrl, isNewUser ? '/profile' : '/dashboard')
+  const redirectUrl = getSafeRedirectPath(callbackUrl, isNewUser ? '/profile' : homePath)
   const loginUrl = callbackUrl ? `/login?${new URLSearchParams({ returnTo: redirectUrl })}` : '/login'
 
   useEffect(() => {

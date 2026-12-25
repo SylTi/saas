@@ -14,6 +14,7 @@ import { Input } from "@saas/ui/input";
 import { Label } from "@saas/ui/label";
 import { useAuth } from "@/contexts/auth-context";
 import { useI18n } from "@/contexts/i18n-context";
+import { useHomePath } from "@/contexts/home-path-context";
 import { tenantsApi } from "@/lib/api";
 import { toastApiError } from "@/lib/api-error";
 import { toast } from "sonner";
@@ -22,6 +23,7 @@ import { Building2, Loader2 } from "lucide-react";
 export default function NewTenantPage(): React.ReactElement {
   const { t } = useI18n("skeleton");
   const router = useRouter();
+  const homePath = useHomePath();
   const { user, isLoading: authLoading, refreshUser } = useAuth();
   const [name, setName] = useState("");
   const [isLoading, setIsLoading] = useState(false);
@@ -47,7 +49,7 @@ export default function NewTenantPage(): React.ReactElement {
       await tenantsApi.switch(tenant.id);
       await refreshUser();
       toast.success(t("tenantNew.teamCreatedSuccess"));
-      router.push("/dashboard");
+      router.push(homePath);
     } catch (error) {
       toastApiError(error, t("tenantNew.teamCreateError"));
     } finally {

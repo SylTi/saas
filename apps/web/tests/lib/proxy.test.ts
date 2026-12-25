@@ -2,6 +2,9 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { NextRequest } from 'next/server'
 import { proxy } from '@/proxy'
 
+const { loadMainAppDesign } = vi.hoisted(() => ({ loadMainAppDesign: vi.fn() }))
+vi.mock('@saas/config/main-app', () => ({ loadMainAppDesign }))
+
 type TestCookie = { name: string; value: string }
 
 function createRequest(
@@ -30,6 +33,7 @@ describe('proxy auth verification', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     global.fetch = vi.fn()
+    loadMainAppDesign.mockResolvedValue({})
   })
 
   afterEach(() => {
@@ -95,6 +99,22 @@ describe('proxy auth verification', () => {
 
     expect(response.status).toBeGreaterThanOrEqual(300)
     expect(response.headers.get('location')).toContain('/dashboard')
+  })
+
+  it('redirects non-admin users to the home path of the design', async () => {
+    loadMainAppDesign.mockResolvedValue({ homePath: '/app' })
+    vi.mocked(global.fetch).mockResolvedValue(
+      new Response(JSON.stringify({ data: { role: 'user' } }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    )
+
+    const response = await proxy(
+      createRequest('/admin/users', { cookies: [{ name: 'adonis-session', value: 'session-id' }] })
+    )
+
+    expect(new URL(response.headers.get('location')!).pathname).toBe('/app')
   })
 
   it('allows admin routes for admin users', async () => {

@@ -12,6 +12,7 @@ import { ApiError } from '@/lib/api'
 import { getErrorMessage } from '@/lib/api-error'
 import { useAuth } from '@/contexts/auth-context'
 import { useI18n } from '@/contexts/i18n-context'
+import { useHomePath } from '@/contexts/home-path-context'
 import type { InvitationDetailsDTO } from '@saas/shared'
 
 type InviteState = 'loading' | 'loaded' | 'accepting' | 'accepted' | 'declined' | 'error' | 'no-token' | 'login-required'
@@ -42,6 +43,7 @@ function InviteContent(): React.ReactElement {
   const searchParams = useSearchParams()
   const token = searchParams.get('token')
   const { isAuthenticated, isLoading: authLoading, refreshUser } = useAuth()
+  const homePath = useHomePath()
 
   const [state, setState] = useState<InviteState>(() => (token ? 'loading' : 'no-token'))
   const [invitation, setInvitation] = useState<InvitationDetailsDTO | null>(null)
@@ -137,7 +139,7 @@ function InviteContent(): React.ReactElement {
             </CardDescription>
           </CardHeader>
           <CardContent className="text-center">
-            <Link href="/dashboard">
+            <Link href={homePath}>
               <Button>{t('common.goToDashboard')}</Button>
             </Link>
           </CardContent>
@@ -156,7 +158,7 @@ function InviteContent(): React.ReactElement {
             <CardDescription>{error}</CardDescription>
           </CardHeader>
           <CardContent className="text-center">
-            <Link href="/dashboard">
+            <Link href={homePath}>
               <Button>{t('common.goToDashboard')}</Button>
             </Link>
           </CardContent>
@@ -219,7 +221,7 @@ function InviteContent(): React.ReactElement {
             </CardDescription>
           </CardHeader>
           <CardContent className="text-center">
-            <Button onClick={() => router.push('/dashboard')}>{t('common.goToDashboard')}</Button>
+            <Button onClick={() => router.push(homePath)}>{t('common.goToDashboard')}</Button>
           </CardContent>
         </Card>
       </div>
@@ -238,7 +240,7 @@ function InviteContent(): React.ReactElement {
             </CardDescription>
           </CardHeader>
           <CardContent className="text-center">
-            <Link href="/dashboard">
+            <Link href={homePath}>
               <Button variant="outline">{t('common.goToDashboard')}</Button>
             </Link>
           </CardContent>

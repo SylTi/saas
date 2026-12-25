@@ -591,6 +591,31 @@ function MyComponent() {
 }
 ```
 
+## Main-App Home Path
+
+The host sends signed-in users to `/dashboard` by default. A `main-app` plugin whose product lives elsewhere, for example its pages under `/app`, sets `homePath` in its design (`src/design.ts`):
+
+```typescript
+export const design: AppDesign = {
+  designId: 'main-app',
+  // ...
+  homePath: '/app',
+}
+```
+
+The host uses it wherever it means "the signed-in home":
+
+- after a password login, an OAuth sign-in, or when an already signed-in user opens `/login` or `/register` without a valid `callbackUrl`/`returnTo`
+- when a non-admin opens an admin page (both the proxy and the admin layout)
+- after creating a team, and when the team page or an admin page is refused
+- the "go to dashboard" buttons that end a flow: email verification, team invitation, cancelled checkout, plugin placeholder pages, the host home page
+
+Navigation entries that name the dashboard page itself (header, user menu, nav models) still link to `/dashboard`.
+
+`homePath` must be a same-site path (`/app`, `/app/library`, `/app?tab=recent`). Other origins, protocol-relative URLs, auth pages (`/login`, `/register`, `/auth/*`, which would loop after login) and admin pages are ignored with an error in the server log, and the host uses `/dashboard`. Safe mode always uses `/dashboard`.
+
+In host code, read it with `useHomePath()` (`@/contexts/home-path-context`) in client components, or `await getHomePath()` (`@/lib/server/home-path`) on the server.
+
 ## Client Entrypoint
 
 Create `src/client.ts` for UI hooks:

@@ -294,6 +294,17 @@ export interface AppDesign {
   headerOverride?: HeaderOverride
 
   /**
+   * Where the host sends a signed-in user: after login, registration or OAuth
+   * sign-in, and away from pages they cannot use (admin pages for non-admins).
+   * Default: `'/dashboard'`.
+   *
+   * Must be a same-site path such as `'/app'`, outside the auth and admin pages;
+   * any other value is ignored with an error. Links that name the dashboard page
+   * itself (navigation entries) still point to `/dashboard`.
+   */
+  homePath?: string
+
+  /**
    * Shell overrides for different areas (alternative to specific overrides).
    * If not provided, default shells are used.
    * @deprecated Use AppShell, adminOverride, authOverride instead.

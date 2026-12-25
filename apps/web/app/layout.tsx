@@ -11,6 +11,7 @@ import { verifyUserCookie } from '@/lib/cookie-signing'
 import { type Theme, THEME_COOKIE_NAME, DEFAULT_THEME } from '@/lib/theme-config'
 import { getServerLocale } from '@/lib/i18n/server'
 import { isSafeMode } from '@/lib/server/safe-mode'
+import { getHomePath } from '@/lib/server/home-path'
 import { loadMainAppDesign } from '@saas/config/main-app'
 
 type AppBranding = {
@@ -60,6 +61,7 @@ export default async function RootLayout({
   children: React.ReactNode
 }>): Promise<React.ReactElement> {
   const { title } = await getAppBranding()
+  const homePath = await getHomePath()
   const cookieStore = await cookies()
   const userInfoCookie = cookieStore.get('user-info')
   const themeCookie = cookieStore.get(THEME_COOKIE_NAME)
@@ -87,6 +89,7 @@ export default async function RootLayout({
       <body className="antialiased">
         <Providers
           siteTitle={title}
+          homePath={homePath}
           initialHasUserInfoCookie={hasVerifiedUserCookie}
           initialUserRole={initialUserRole}
           initialLocale={initialLocale}

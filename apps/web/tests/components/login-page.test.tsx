@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import LoginPage from '@/app/(auth)/login/page'
 import { ApiError } from '@/lib/api'
 import { oauthApi } from '@/lib/auth'
+import { HomePathProvider } from '@/contexts/home-path-context'
 
 const { auth, router, query, apiPost } = vi.hoisted(() => ({
   apiPost: vi.fn(),
@@ -122,6 +123,20 @@ describe('login page', () => {
     submitCredentials()
 
     await waitFor(() => expect(router.replace).toHaveBeenCalledWith('/dashboard'))
+  })
+
+  it('sends a signed-in user to the home path of the design', async () => {
+    query.set('callbackUrl', '/\t/evil.com')
+    auth.login.mockResolvedValueOnce({})
+
+    render(
+      <HomePathProvider value="/app">
+        <LoginPage />
+      </HomePathProvider>
+    )
+    submitCredentials()
+
+    await waitFor(() => expect(router.replace).toHaveBeenCalledWith('/app'))
   })
 
   it('keeps an internal target after a password login', async () => {

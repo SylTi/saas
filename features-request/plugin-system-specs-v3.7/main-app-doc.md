@@ -142,6 +142,7 @@ The skeleton will use:
 - `AppProviders` if provided (wraps entire app)
 - `adminOverride` and `authOverride` only if provided and valid
 - `headerOverride` only if provided and valid
+- `homePath` if provided and a safe same-site path: where signed-in users land (default `/dashboard`, see `docs/plugin-development.md`)
 
 Rules:
 - `appTokens()` and `navBaseline()` must be **pure**
