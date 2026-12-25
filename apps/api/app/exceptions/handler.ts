@@ -5,6 +5,7 @@ import { AuditContext } from '#services/audit_context'
 import { AUDIT_EVENT_TYPES } from '#constants/audit_events'
 import { PluginFeatureDisabledError } from '#services/plugins/plugin_feature_policy_service'
 import { PluginBillingError } from '#services/plugins/plugin_billing_service'
+import { AuthzDeniedError } from '#exceptions/authz_errors'
 
 export default class HttpExceptionHandler extends ExceptionHandler {
   /**
@@ -24,6 +25,10 @@ export default class HttpExceptionHandler extends ExceptionHandler {
 
     if (error instanceof PluginBillingError) {
       return ctx.response.status(error.status).send(error.toResponse())
+    }
+
+    if (error instanceof AuthzDeniedError) {
+      return ctx.response.forbidden(error.toResponse())
     }
 
     // Handle RBAC denied errors with proper 403 response

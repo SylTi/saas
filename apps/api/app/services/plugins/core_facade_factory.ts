@@ -16,6 +16,7 @@ import { StaleFacadeUsageError } from '@saas/plugins-core'
 import { hookRegistry } from '@saas/plugins-core'
 import TenantMembership from '#models/tenant_membership'
 import { authzService } from '#services/authz/authz_service'
+import { AuthzDeniedError } from '#exceptions/authz_errors'
 import { auditEventEmitter } from '#services/audit_event_emitter'
 import { AUDIT_EVENT_TYPES } from '@saas/shared'
 import { notificationService } from '#services/notifications/notification_service'
@@ -267,7 +268,7 @@ function createPermissionsFacade(
     ) {
       const allowed = await this.check(userId, ability, resource)
       if (!allowed) {
-        throw new Error(`Authorization denied for ability "${ability}"`)
+        throw new AuthzDeniedError({ ability, resource })
       }
     },
 
