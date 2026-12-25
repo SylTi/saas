@@ -2,6 +2,9 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { NextRequest } from 'next/server'
 import { proxy } from '@/proxy'
 
+const { loadMainAppDesign } = vi.hoisted(() => ({ loadMainAppDesign: vi.fn() }))
+vi.mock('@saas/config/main-app', () => ({ loadMainAppDesign }))
+
 type TestCookie = { name: string; value: string }
 
 function createRequest(
@@ -30,6 +33,7 @@ describe('proxy auth verification', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     global.fetch = vi.fn()
+    loadMainAppDesign.mockResolvedValue({})
   })
 
   afterEach(() => {
@@ -171,5 +175,26 @@ describe('proxy auth verification', () => {
     const response = await proxy(createRequest('/profile'))
 
     expect(response.headers.get('location')).toContain('/login?returnTo=%2Fprofile')
+  })
+
+  it('serves the public pages of the main-app design to visitors without a session', async () => {
+    loadMainAppDesign.mockResolvedValue({ publicPages: ['/legal'] })
+
+    const response = await proxy(createRequest('/legal'))
+
+    expect(response.status).toBe(200)
+    expect(global.fetch).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['a path below a public page', '/legal/archive', ['/legal']],
+    ['a host route declared public', '/dashboard', ['/dashboard']],
+  ])('requires a session for %s', async (_name, path, publicPages) => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    loadMainAppDesign.mockResolvedValue({ publicPages })
+
+    const response = await proxy(createRequest(path))
+
+    expect(response.headers.get('location')).toContain(`/login?returnTo=${encodeURIComponent(path)}`)
   })
 })
