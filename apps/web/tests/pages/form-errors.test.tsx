@@ -169,3 +169,20 @@ describe('messages after a failed request', () => {
     expect(screen.queryByLabelText('security.passwordCodeLabel')).not.toBeInTheDocument()
   })
 })
+
+describe('invitation answer', () => {
+  beforeEach(() => {
+    vi.resetAllMocks()
+    auth.isAuthenticated = true
+    invitations.getByToken.mockResolvedValue({ tenant: { name: 'Acme' }, role: 'member' })
+  })
+
+  it('takes one answer at a time', async () => {
+    invitations.decline.mockReturnValue(new Promise(() => {}))
+    render(<TenantInvitePage />)
+    await press('tenantInvite.decline')
+
+    expect(screen.getByRole('button', { name: 'tenantInvite.decline' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'tenantInvite.acceptInvitation' })).toBeDisabled()
+  })
+})

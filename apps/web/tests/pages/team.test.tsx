@@ -165,4 +165,14 @@ describe('team page', () => {
     spies.forEach((spy) => spy.mockRestore())
     expect(JSON.stringify(written)).not.toContain('secret')
   })
+
+  it('locks the invitation fields while it is being sent', async () => {
+    tenants.sendInvitation.mockReturnValue(new Promise(() => {}))
+    render(<TeamPage />)
+    fireEvent.change(await screen.findByLabelText('team.emailAddress'), { target: { value: 'new@example.com' } })
+    fireEvent.click(screen.getByRole('button', { name: 'team.sendInvite' }))
+
+    expect(screen.getByLabelText('team.emailAddress')).toBeDisabled()
+    expect(screen.getByRole('combobox', { name: 'team.role' })).toBeDisabled()
+  })
 })
