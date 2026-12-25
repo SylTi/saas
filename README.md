@@ -92,7 +92,7 @@ NEXT_PUBLIC_API_URL=http://localhost:3333
 USER_COOKIE_SECRET=même-valeur-que-dans-apps/api/.env
 ```
 
-En développement, l'API écrit elle-même ces valeurs dans `apps/web/.env.development.local`.
+En développement (`NODE_ENV=development`), l'API écrit elle-même ces valeurs dans `apps/web/.env.development.local` (`USER_COOKIE_SECRET` seulement s'il est défini côté API). Les tests de l'API ne touchent pas ce fichier.
 Pour la production, voir [Mise en production](#mise-en-production).
 
 ## Démarrage
