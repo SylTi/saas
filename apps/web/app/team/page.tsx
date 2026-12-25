@@ -325,11 +325,13 @@ function TenantManagement({ user, authLoading }: {
                 type="email"
                 aria-label={t("team.emailAddress")}
                 placeholder={t("team.emailAddress")}
+                disabled={isSending}
                 value={inviteEmail}
                 onChange={(e) => setInviteEmail(e.target.value)}
                 className="flex-1"
               />
               <Select
+                disabled={isSending}
                 value={inviteRole}
                 onValueChange={(value: "admin" | "member" | "viewer") =>
                   setInviteRole(value)
