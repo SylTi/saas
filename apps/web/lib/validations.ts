@@ -3,6 +3,7 @@ import { z } from 'zod'
 /**
  * Validation schemas matching backend validators (apps/api/app/validators/auth.ts)
  * These must stay in sync with backend validation rules.
+ * Messages are keys of the skeleton translation catalog: render them with t().
  */
 
 /**
@@ -12,18 +13,18 @@ import { z } from 'zod'
 export const registerSchema = z.object({
   fullName: z
     .string()
-    .min(2, 'Name must be at least 2 characters')
-    .max(255, 'Name must be at most 255 characters')
+    .min(2, 'validation.nameMin')
+    .max(255, 'validation.nameMax')
     .optional()
     .or(z.literal('')),
-  email: z.string().email('Invalid email address'),
+  email: z.string().email('validation.invalidEmail'),
   password: z
     .string()
-    .min(8, 'Password must be at least 8 characters')
-    .max(128, 'Password must be at most 128 characters'),
+    .min(8, 'validation.passwordMin')
+    .max(128, 'validation.passwordMax'),
   passwordConfirmation: z.string(),
 }).refine((data) => data.password === data.passwordConfirmation, {
-  message: "Passwords don't match",
+  message: 'validation.passwordsDontMatch',
   path: ['passwordConfirmation'],
 })
 
@@ -36,15 +37,15 @@ export type RegisterFormData = z.infer<typeof registerSchema>
 const mfaOrBackupCode = z
   .string()
   .trim()
-  .regex(/^(\d{6}|[A-Za-z0-9]{5}-?[A-Za-z0-9]{5})$/, 'Enter a 6-digit code or a backup code')
+  .regex(/^(\d{6}|[A-Za-z0-9]{5}-?[A-Za-z0-9]{5})$/, 'validation.mfaOrBackupCode')
 
 /**
  * Login form validation
  * Backend: email (required, email), password (required), mfaCode (optional, TOTP or backup code)
  */
 export const loginSchema = z.object({
-  email: z.string().email('Invalid email address'),
-  password: z.string().min(1, 'Password is required'),
+  email: z.string().email('validation.invalidEmail'),
+  password: z.string().min(1, 'validation.passwordRequired'),
   mfaCode: mfaOrBackupCode.optional().or(z.literal('')),
 })
 
@@ -55,7 +56,7 @@ export type LoginFormData = z.infer<typeof loginSchema>
  * Backend: email (required, email)
  */
 export const forgotPasswordSchema = z.object({
-  email: z.string().email('Invalid email address'),
+  email: z.string().email('validation.invalidEmail'),
 })
 
 export type ForgotPasswordFormData = z.infer<typeof forgotPasswordSchema>
@@ -67,11 +68,11 @@ export type ForgotPasswordFormData = z.infer<typeof forgotPasswordSchema>
 export const resetPasswordSchema = z.object({
   password: z
     .string()
-    .min(8, 'Password must be at least 8 characters')
-    .max(128, 'Password must be at most 128 characters'),
+    .min(8, 'validation.passwordMin')
+    .max(128, 'validation.passwordMax'),
   passwordConfirmation: z.string(),
 }).refine((data) => data.password === data.passwordConfirmation, {
-  message: "Passwords don't match",
+  message: 'validation.passwordsDontMatch',
   path: ['passwordConfirmation'],
 })
 
@@ -84,8 +85,8 @@ export type ResetPasswordFormData = z.infer<typeof resetPasswordSchema>
 export const mfaCodeSchema = z.object({
   code: z
     .string()
-    .length(6, 'Code must be 6 digits')
-    .regex(/^\d+$/, 'Code must contain only digits'),
+    .length(6, 'validation.codeLength')
+    .regex(/^\d+$/, 'validation.codeDigits'),
 })
 
 /**
@@ -105,11 +106,11 @@ export type DisableMfaFormData = z.infer<typeof disableMfaSchema>
 export const profileSchema = z.object({
   fullName: z
     .string()
-    .min(2, 'Name must be at least 2 characters')
-    .max(255, 'Name must be at most 255 characters')
+    .min(2, 'validation.nameMin')
+    .max(255, 'validation.nameMax')
     .optional()
     .or(z.literal('')),
-  avatarUrl: z.string().url('Must be a valid URL').optional().or(z.literal('')),
+  avatarUrl: z.string().url('validation.invalidUrl').optional().or(z.literal('')),
 })
 
 export type ProfileFormData = z.infer<typeof profileSchema>
@@ -120,15 +121,15 @@ export type ProfileFormData = z.infer<typeof profileSchema>
  * mfaCode (optional, TOTP or backup code)
  */
 export const changePasswordSchema = z.object({
-  currentPassword: z.string().min(1, 'Current password is required'),
+  currentPassword: z.string().min(1, 'validation.currentPasswordRequired'),
   newPassword: z
     .string()
-    .min(8, 'Password must be at least 8 characters')
-    .max(128, 'Password must be at most 128 characters'),
+    .min(8, 'validation.passwordMin')
+    .max(128, 'validation.passwordMax'),
   newPasswordConfirmation: z.string(),
   mfaCode: mfaOrBackupCode.optional().or(z.literal('')),
 }).refine((data) => data.newPassword === data.newPasswordConfirmation, {
-  message: "Passwords don't match",
+  message: 'validation.passwordsDontMatch',
   path: ['newPasswordConfirmation'],
 })
 

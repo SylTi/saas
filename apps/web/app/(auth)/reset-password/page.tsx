@@ -112,7 +112,7 @@ function ResetPasswordForm(): React.ReactElement {
               className="mt-1"
             />
             {errors.password && (
-              <p className="mt-1 text-sm text-destructive">{errors.password.message}</p>
+              <p className="mt-1 text-sm text-destructive">{t(errors.password.message ?? '')}</p>
             )}
           </div>
 
@@ -126,7 +126,7 @@ function ResetPasswordForm(): React.ReactElement {
               className="mt-1"
             />
             {errors.passwordConfirmation && (
-              <p className="mt-1 text-sm text-destructive">{errors.passwordConfirmation.message}</p>
+              <p className="mt-1 text-sm text-destructive">{t(errors.passwordConfirmation.message ?? '')}</p>
             )}
           </div>
         </div>

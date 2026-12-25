@@ -8,6 +8,7 @@ import {
   profileSchema,
   changePasswordSchema,
 } from '@/lib/validations'
+import { SKELETON_TRANSLATIONS } from '@/lib/i18n/skeleton-translations'
 
 describe('validation schemas essentials', () => {
   it('register schema accepts valid payload', () => {
@@ -74,5 +75,19 @@ describe('validation schemas essentials', () => {
       newPasswordConfirmation: 'different123',
     })
     expect(result.success).toBe(false)
+  })
+
+  it('reports errors as keys of the translation catalog', () => {
+    const results = [
+      registerSchema.safeParse({ fullName: 'A', email: 'bad', password: 'short', passwordConfirmation: 'x' }),
+      loginSchema.safeParse({ email: 'bad', password: '', mfaCode: 'abc' }),
+      mfaCodeSchema.safeParse({ code: '12a' }),
+      profileSchema.safeParse({ fullName: 'A'.repeat(256), avatarUrl: 'not a url' }),
+      changePasswordSchema.safeParse({ currentPassword: '', newPassword: 'A'.repeat(129), newPasswordConfirmation: '' }),
+    ]
+    const messages = results.flatMap((result) => result.error?.issues.map((issue) => issue.message) ?? [])
+
+    expect(messages.length).toBeGreaterThan(0)
+    expect(messages.filter((message) => !(message in SKELETON_TRANSLATIONS.en))).toEqual([])
   })
 })
