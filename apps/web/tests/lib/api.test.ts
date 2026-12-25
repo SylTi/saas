@@ -8,6 +8,7 @@ import {
   billingApi,
   invitationsApi,
   logoutEverywhere,
+  setDisplayedAccount,
   setTenantId,
   tenantsApi,
 } from '@/lib/api'
@@ -27,6 +28,30 @@ describe('api client essentials', () => {
   afterEach(() => {
     globalThis.fetch = originalFetch
     setTenantId(null)
+    setDisplayedAccount(null)
+  })
+
+  it('names the displayed account and workspace even after another tab changed them', async () => {
+    setDisplayedAccount({ userId: 3, tenantId: 7 })
+    setTenantId(8)
+    mockFetch.mockResolvedValue({ ok: true, json: async () => ({ data: {} }) })
+
+    await api.get('/api/v1/tenants/7')
+    await api.get('/api/v1/auth-tokens?pluginId=notes')
+
+    const base = 'http://localhost:3333/api/v1'
+    const shown = expect.objectContaining({ headers: expect.objectContaining({ 'X-Tenant-ID': '7' }) })
+    expect(mockFetch).toHaveBeenCalledWith(`${base}/tenants/7?expectedUserId=3`, shown)
+    expect(mockFetch).toHaveBeenCalledWith(`${base}/auth-tokens?pluginId=notes&expectedUserId=3`, shown)
+  })
+
+  it('lets the session check learn that the account changed', async () => {
+    setDisplayedAccount({ userId: 3, tenantId: 7 })
+    mockFetch.mockResolvedValue({ ok: true, json: async () => ({ data: {} }) })
+
+    await api.get('/api/v1/auth/me')
+
+    expect(mockFetch).toHaveBeenCalledWith('http://localhost:3333/api/v1/auth/me', expect.anything())
   })
 
   it('sends the displayed tenant in the subscription query and the active tenant in the header', async () => {

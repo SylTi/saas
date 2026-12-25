@@ -16,6 +16,8 @@ GET /
 
 Most endpoints require authentication via session cookies. Protected endpoints return `401 Unauthorized` if not authenticated.
 
+A protected endpoint also accepts an `expectedUserId` query parameter: the id of the account the client shows. When the session belongs to another user (for example after signing in as someone else in another tab), it returns `403` `AccountChanged` and does nothing. The web app sends it on every request except `GET /auth/me`, with the `X-Tenant-ID` of the workspace it shows.
+
 A session ends after 2 hours without a request, and at the latest 24 hours after sign-in. Resetting or changing the password, enabling or disabling MFA, and `POST /auth/logout-all` end the other sessions of the user.
 
 ### Register
