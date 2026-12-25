@@ -105,4 +105,47 @@ describe('integration tokens', () => {
     await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
     expect(screen.queryByText('Laptop')).not.toBeInTheDocument()
   })
+
+  it('keeps a required scope ticked and sends it with the token', async () => {
+    render(
+      <IntegrationsClient
+        pluginId="notes"
+        tokenKinds={[
+          {
+            id: 'api',
+            title: 'API',
+            scopes: [
+              { id: 'read', label: 'Read', required: true },
+              { id: 'write', label: 'Write', defaultChecked: true },
+            ],
+          },
+        ]}
+        appName="App"
+      />,
+    )
+    await submitToken()
+    await waitFor(() => expect(tokens.create).toHaveBeenCalled())
+    expect(tokens.create.mock.calls[0][0].scopes).toEqual(['read', 'write'])
+
+    fireEvent.click(screen.getByRole('button', { name: 'integrations.done' }))
+    fireEvent.click(screen.getByRole('button', { name: 'integrations.createToken' }))
+    const read = screen.getByRole('checkbox', { name: 'Read' })
+    expect(read).toBeChecked()
+    expect(read).toBeDisabled()
+  })
+
+  it('links to the page of a kind managed elsewhere', async () => {
+    render(
+      <IntegrationsClient
+        pluginId="notes"
+        tokenKinds={kinds}
+        linkedKinds={[{ id: 'assistant', title: 'Assistants', page: '/dashboard/assistants', scopes: [{ id: 'read', label: 'Read' }] }]}
+        appName="App"
+      />,
+    )
+    expect(await screen.findByText('Laptop')).toBeInTheDocument()
+    expect(screen.getByText('Assistants')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'integrations.open' })).toHaveAttribute('href', '/dashboard/assistants')
+    expect(screen.queryByRole('tab', { name: 'Assistants' })).not.toBeInTheDocument()
+  })
 })

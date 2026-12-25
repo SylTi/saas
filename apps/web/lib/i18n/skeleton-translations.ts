@@ -376,6 +376,7 @@ export const SKELETON_TRANSLATIONS: PluginTranslations = {
     'integrations.copyFailed':
       'Your browser blocked the copy. Select the token and copy it by hand.',
     'integrations.done': 'Done',
+    'integrations.open': 'Open',
     'integrations.createDescription': 'Generate an integration token.',
     'integrations.tokenName': 'Token name',
     'integrations.tokenNamePlaceholder': 'e.g., Claude Desktop',
