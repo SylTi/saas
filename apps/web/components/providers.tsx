@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState, type ReactNode, type ComponentType } from 'react'
+import { useState, type ReactNode, type ComponentType } from 'react'
 import { usePathname } from 'next/navigation'
 import type { UserDTO } from '@saas/shared'
 import type { AppDesign, PluginTranslations } from '@saas/plugins-core'
@@ -14,7 +14,7 @@ import { ShellWrapper } from '@/components/shells/shell-wrapper'
 import { Header } from '@/components/header'
 import { DocumentTitle } from '@/components/document-title'
 import { SessionErrorNotice } from '@/components/session-error-notice'
-import { loadMainAppClientDesign } from '@saas/config/main-app/client'
+import { getMainAppClientDesign } from '@saas/config/main-app/client'
 import { type Theme } from '@/lib/theme-config'
 import { matchesPathPattern } from '@/lib/routing/path-pattern'
 
@@ -101,32 +101,20 @@ export function Providers(props: ProvidersProps): React.ReactElement {
 
   const pathname = usePathname()
 
-  const [clientDesign, setClientDesign] = useState<AppDesign | null>(null)
-
-  useEffect(() => {
+  // Resolved during the first render so server and client render the design
+  // from the start, and the provider tree never changes shape afterwards.
+  const [clientDesign] = useState<AppDesign | null>(() => {
     if (serverSafeMode) {
-      return
+      return null
     }
 
-    let cancelled = false
-
-    void loadMainAppClientDesign()
-      .then((design) => {
-        if (!cancelled) {
-          setClientDesign(design)
-        }
-      })
-      .catch((error: unknown) => {
-        console.error('[Providers] Failed to load main-app client design:', error)
-        if (!cancelled) {
-          setClientDesign(null)
-        }
-      })
-
-    return () => {
-      cancelled = true
+    try {
+      return getMainAppClientDesign()
+    } catch (error: unknown) {
+      console.error('[Providers] Failed to load main-app client design:', error)
+      return null
     }
-  }, [serverSafeMode])
+  })
 
   // Get plugin's AppProviders if available (cast from unknown to proper React type)
   const PluginAppProviders = !serverSafeMode && clientDesign?.AppProviders

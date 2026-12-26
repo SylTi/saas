@@ -1,13 +1,13 @@
 /**
  * Main App Design Loader (Client)
  *
- * Resolves the configured main-app plugin client design at runtime.
+ * Resolves the configured main-app plugin client design.
  * Supports modules exporting either `clientDesign` or `design`.
  */
 
 import { isAppDesign, registerPluginTranslations, type AppDesign, type PluginTranslations } from '@saas/plugins-core'
 import { getMainAppPluginId } from './plugins.config.js'
-import { clientPluginLoaders } from './plugins.client.js'
+import { mainAppClientModule } from './plugins.main-app.client.js'
 
 type MainAppClientModule = {
   clientDesign?: unknown
@@ -15,17 +15,11 @@ type MainAppClientModule = {
   translations?: PluginTranslations
 }
 
-let cachedClientDesignPromise: Promise<AppDesign> | null = null
+let cachedClientDesign: AppDesign | null = null
 
-async function resolveMainAppClientDesign(): Promise<AppDesign> {
+function resolveMainAppClientDesign(): AppDesign {
   const pluginId = getMainAppPluginId()
-  const loader = clientPluginLoaders[pluginId]
-
-  if (!loader) {
-    throw new Error(`No client loader configured for main-app plugin "${pluginId}"`)
-  }
-
-  const module = (await loader()) as MainAppClientModule
+  const module = mainAppClientModule as MainAppClientModule
 
   if (module.translations) {
     registerPluginTranslations(pluginId, module.translations)
@@ -44,13 +38,21 @@ async function resolveMainAppClientDesign(): Promise<AppDesign> {
   )
 }
 
-export async function loadMainAppClientDesign(): Promise<AppDesign> {
-  if (!cachedClientDesignPromise) {
-    cachedClientDesignPromise = resolveMainAppClientDesign()
+/**
+ * Get the main-app client design synchronously.
+ * Throws when the main-app client module has no valid design export.
+ */
+export function getMainAppClientDesign(): AppDesign {
+  if (!cachedClientDesign) {
+    cachedClientDesign = resolveMainAppClientDesign()
   }
-  return cachedClientDesignPromise
+  return cachedClientDesign
+}
+
+export async function loadMainAppClientDesign(): Promise<AppDesign> {
+  return getMainAppClientDesign()
 }
 
 export function resetMainAppClientDesignCacheForTests(): void {
-  cachedClientDesignPromise = null
+  cachedClientDesign = null
 }
