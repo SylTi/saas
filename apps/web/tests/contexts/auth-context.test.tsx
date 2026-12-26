@@ -2,7 +2,7 @@ import { act, renderHook, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AuthProvider, useAuth } from '@/contexts/auth-context'
-import { ApiError } from '@/lib/api'
+import { api, ApiError } from '@/lib/api'
 import { pendingVerification } from '@/lib/pending-verification'
 
 const { me, login, logout } = vi.hoisted(() => ({ me: vi.fn(), login: vi.fn(), logout: vi.fn() }))
@@ -41,6 +41,31 @@ describe('AuthProvider', () => {
     expect(result.current.isAuthenticated).toBe(true)
     expect(result.current.sessionError).toBe(serverError)
     expect(document.cookie).toContain('tenant_id=7')
+  })
+
+  it('binds API requests to the account it shows until the session is gone', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ data: {} }) })
+    vi.stubGlobal('fetch', fetchMock)
+    me.mockResolvedValue({ ...user, id: 3 })
+    const { result } = renderHook(() => useAuth(), { wrapper })
+    await waitFor(() => expect(result.current.user?.id).toBe(3))
+
+    await api.get('/api/v1/tenants')
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      expect.stringMatching(/\/api\/v1\/tenants\?expectedUserId=3$/),
+      expect.anything()
+    )
+
+    me.mockResolvedValue(null)
+    await act(async () => {
+      await result.current.refreshUser()
+    })
+    await api.get('/api/v1/tenants')
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      expect.stringMatching(/\/api\/v1\/tenants$/),
+      expect.anything()
+    )
+    vi.unstubAllGlobals()
   })
 
   it('clears the user when the API says the session is gone', async () => {
