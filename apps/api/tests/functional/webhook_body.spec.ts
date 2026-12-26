@@ -25,7 +25,12 @@ test.group('Payment webhook bodies', () => {
       .flat()
       .filter((route) => route.methods.some((method) => shield.csrf.methods?.includes(method)))
       .map((route) => route.pattern)
-      .filter((pattern) => exceptRoutes({ route: { pattern } } as unknown as HttpContext))
+      .filter((pattern) =>
+        exceptRoutes({
+          route: { pattern },
+          request: { header: () => undefined },
+        } as unknown as HttpContext)
+      )
 
     assert.sameMembers(
       exemptPaths,

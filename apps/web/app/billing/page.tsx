@@ -370,6 +370,8 @@ function BillingContent({ user, authLoading }: {
                   }}
                   isLoading={checkoutLoading || (validatingDiscount && selectedPriceId === priceId)}
                   discountValidation={priceDiscount}
+                  // Visitors without a workspace never had a trial; a workspace's history loads first
+                  trialAvailable={subscription?.trialAvailable ?? !tenantId}
                 />
               )
             })}

@@ -47,6 +47,7 @@ test.group('Billing reads without payment credentials', (group) => {
       const config = env.get as sinon.SinonStub
       config.withArgs('PAYMENT_PROVIDER').returns('paddle')
       const active = sandbox.stub(Subscription, 'getActiveForTenant').resolves(null)
+      const hadTrial = sandbox.stub(Subscription, 'hasHadTrial').resolves(true)
       const customer = sandbox.stub(PaymentCustomer, 'findByTenant').resolves(new PaymentCustomer())
       const json = sandbox.stub()
       const ctx = {
@@ -59,11 +60,17 @@ test.group('Billing reads without payment credentials', (group) => {
 
       const canManage = role === 'owner'
       assert.isTrue(active.calledOnceWith(7))
+      assert.isTrue(hadTrial.calledOnceWith(7))
       if (canManage) assert.isTrue(customer.calledOnceWithExactly(7, 'paddle'))
       else assert.isTrue(customer.notCalled)
       assert.isTrue(
         json.calledOnceWithExactly({
-          data: { subscription: null, canManage, hasPaymentMethod: canManage },
+          data: {
+            subscription: null,
+            canManage,
+            hasPaymentMethod: canManage,
+            trialAvailable: false,
+          },
         })
       )
     })

@@ -1,10 +1,10 @@
 import { test, expect } from '@playwright/test'
+import { webOrigin } from '../setup/targets'
 
 const FORGED_COOKIE = {
   name: 'user-info',
   value: 'forged-cookie',
-  domain: 'localhost',
-  path: '/',
+  url: webOrigin,
 }
 
 test.describe('Forged user cookie protection', () => {

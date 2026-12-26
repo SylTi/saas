@@ -1,6 +1,7 @@
 import { test } from '@japa/runner'
 import Stripe from 'stripe'
-import StripeProvider from '#services/providers/stripe_provider'
+import StripeProvider, { subscriptionCheckoutParams } from '#services/providers/stripe_provider'
+import type Price from '#models/price'
 import { mapProviderStatus } from '#services/providers/subscription_webhook_sync'
 
 test.group('Stripe Provider - subscriptions', () => {
@@ -63,4 +64,62 @@ test.group('Stripe Provider - subscriptions', () => {
     .run(({ assert }, { providerStatus, expected }) => {
       assert.equal(mapProviderStatus('stripe', providerStatus), expected)
     })
+})
+
+test.group('Stripe Provider - subscription checkout params', () => {
+  const input = {
+    tenant: { tenantId: 7, email: 'owner@example.test' },
+    priceId: 3,
+    price: { providerPriceId: 'price_1', product: { tierId: 2 } } as unknown as Price,
+    successUrl: 'https://app.example.test/success',
+    cancelUrl: 'https://app.example.test/cancel',
+    metadata: { discount_code_id: '11' },
+    clientReferenceId: 'tenant_7',
+    customerId: undefined,
+    couponId: undefined,
+  }
+  // The request sent before trials existed
+  const withoutTrial = {
+    mode: 'subscription',
+    payment_method_types: ['card'],
+    line_items: [{ price: 'price_1', quantity: 1 }],
+    success_url: 'https://app.example.test/success',
+    cancel_url: 'https://app.example.test/cancel',
+    discounts: undefined,
+    client_reference_id: 'tenant_7',
+    customer: undefined,
+    customer_email: 'owner@example.test',
+    metadata: { discount_code_id: '11', tenant_id: '7', tier_id: '2' },
+  }
+
+  test('sends the same request as before without a trial', ({ assert }) => {
+    const params = subscriptionCheckoutParams(input)
+
+    assert.deepEqual(params, withoutTrial)
+    assert.deepEqual(Object.keys(params), Object.keys(withoutTrial))
+  })
+
+  test('starts the trial and collects the card up front', ({ assert }) => {
+    assert.deepEqual(subscriptionCheckoutParams({ ...input, trialDays: 14 }), {
+      ...withoutTrial,
+      subscription_data: { trial_period_days: 14 },
+      payment_method_collection: 'always',
+    })
+  })
+
+  test('keeps the coupon and the existing customer with a trial', ({ assert }) => {
+    const params = subscriptionCheckoutParams({
+      ...input,
+      customerId: 'cus_1',
+      couponId: 'coupon_1',
+      trialDays: 7,
+    })
+
+    assert.containSubset(params, {
+      customer: 'cus_1',
+      customer_email: undefined,
+      discounts: [{ coupon: 'coupon_1' }],
+      subscription_data: { trial_period_days: 7 },
+    })
+  })
 })

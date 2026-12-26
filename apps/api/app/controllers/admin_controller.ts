@@ -29,6 +29,7 @@ import {
   type DeletedTenant,
 } from '#services/user_deletion_service'
 import { hookRegistry } from '@saas/plugins-core'
+import { supportsCheckoutTrial } from '@saas/shared'
 import { systemOps } from '#services/system_operation_service'
 import { isUniqueViolation } from '#utils/database_errors'
 
@@ -39,6 +40,21 @@ const PRODUCT_CONFLICT = {
 const PRICE_CONFLICT = {
   error: 'ConflictError',
   message: 'A price with this provider price ID already exists',
+}
+
+/**
+ * Refuse a trial that the checkout of the provider cannot start, rather than charge customers
+ * who were promised one
+ */
+function trialNotSupported(
+  provider: string,
+  trialDays: number | null | undefined
+): { error: string; message: string } | null {
+  if (!trialDays || supportsCheckoutTrial(provider)) return null
+  return {
+    error: 'TrialNotSupported',
+    message: `The ${provider} checkout cannot start a free trial. Configure the trial on the price in ${provider} instead, and leave the trial length empty here.`,
+  }
 }
 
 /**
@@ -84,6 +100,7 @@ function serializePrice(price: Price): Record<string, unknown> {
     unitAmount: price.unitAmount,
     taxBehavior: price.taxBehavior,
     isActive: price.isActive,
+    trialDays: price.trialDays,
   }
 }
 
@@ -549,6 +566,7 @@ export default class AdminController {
           unitAmount: price.unitAmount,
           taxBehavior: price.taxBehavior,
           isActive: price.isActive,
+          trialDays: price.trialDays,
           providerPriceId: price.providerPriceId,
         })),
         createdAt: product.createdAt.toISO(),
@@ -686,6 +704,11 @@ export default class AdminController {
       })
     }
 
+    const unsupportedTrial = trialNotSupported(data.provider, data.trialDays)
+    if (unsupportedTrial) {
+      return response.badRequest(unsupportedTrial)
+    }
+
     const price = await writeUnlessDuplicate(async (trx) => {
       const created = await Price.create(
         {
@@ -697,6 +720,7 @@ export default class AdminController {
           unitAmount: data.unitAmount,
           taxBehavior: data.taxBehavior ?? 'exclusive',
           isActive: data.isActive ?? true,
+          trialDays: data.trialDays ?? null,
         },
         { client: trx }
       )
@@ -720,11 +744,17 @@ export default class AdminController {
     const price = await Price.findOrFail(params.id)
     const data = await request.validateUsing(updatePriceValidator)
 
+    const unsupportedTrial = trialNotSupported(price.provider, data.trialDays)
+    if (unsupportedTrial) {
+      return response.badRequest(unsupportedTrial)
+    }
+
     // Note: interval and currency should not be changed after creation
     if (data.providerPriceId !== undefined) price.providerPriceId = data.providerPriceId
     if (data.unitAmount !== undefined) price.unitAmount = data.unitAmount
     if (data.taxBehavior !== undefined) price.taxBehavior = data.taxBehavior
     if (data.isActive !== undefined) price.isActive = data.isActive
+    if (data.trialDays !== undefined) price.trialDays = data.trialDays
 
     const saved = await writeUnlessDuplicate(async (trx) => {
       await price.useTransaction(trx).save()

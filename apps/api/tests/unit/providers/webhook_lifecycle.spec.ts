@@ -213,6 +213,7 @@ test.group('Webhook lifecycle', (group) => {
         tierId: LOCAL_TIER_ID,
         status: 'active',
         cancelAtPeriodEnd: false,
+        trialEndsAt: null,
         providerName: provider,
         providerSubscriptionId: 'sub_1',
       })

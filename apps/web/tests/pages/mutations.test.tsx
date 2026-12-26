@@ -291,6 +291,7 @@ const changes: [string, Change][] = [
         unitAmount: 1500,
         taxBehavior: 'exclusive',
         isActive: true,
+        trialDays: null,
       },
     ],
     success: 'adminStripe.priceCreateSuccess',

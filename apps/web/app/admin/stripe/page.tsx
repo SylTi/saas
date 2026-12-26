@@ -14,7 +14,7 @@ import { EmptyTableRow } from "@/components/empty-table-row"
 import { LoadError } from "@/components/load-error"
 import { PageSpinner } from "@/components/page-spinner"
 import { useI18n } from "@/contexts/i18n-context"
-import type { SubscriptionTierDTO } from "@saas/shared"
+import { MAX_TRIAL_DAYS, supportsCheckoutTrial, type SubscriptionTierDTO } from "@saas/shared"
 import {
   Table,
   TableBody,
@@ -74,6 +74,8 @@ type PriceFormState = {
   unitAmount: string;
   taxBehavior: "inclusive" | "exclusive";
   isActive: boolean;
+  /** Empty for no trial */
+  trialDays: string;
 };
 
 const defaultProductForm: ProductFormState = {
@@ -89,6 +91,7 @@ const defaultPriceForm: PriceFormState = {
   unitAmount: "",
   taxBehavior: "exclusive",
   isActive: true,
+  trialDays: "",
 }
 
 interface StripeCatalog {
@@ -211,8 +214,12 @@ export default function AdminStripePage(): React.ReactElement {
     setIsPriceDialogOpen(true)
   }
 
+  const selectedProduct = products.find(({ id }) => id === Number(priceForm.productId))
+  // Before a product is chosen, the field stays usable: most catalogs use one provider
+  const trialSupported = !selectedProduct || supportsCheckoutTrial(selectedProduct.provider)
+
   const handlePriceSubmit = async (): Promise<void> => {
-    const product = products.find(({ id }) => id === Number(priceForm.productId))
+    const product = selectedProduct
     if (
       !product ||
       !priceForm.providerPriceId.trim() ||
@@ -233,6 +240,7 @@ export default function AdminStripePage(): React.ReactElement {
           unitAmount: Number(priceForm.unitAmount),
           taxBehavior: priceForm.taxBehavior,
           isActive: priceForm.isActive,
+          trialDays: trialSupported && priceForm.trialDays ? Number(priceForm.trialDays) : null,
         }),
       success: t("adminStripe.priceCreateSuccess"),
       error: t("adminStripe.priceSaveError"),
@@ -435,13 +443,14 @@ export default function AdminStripePage(): React.ReactElement {
                 <TableHead>{t("adminStripe.tableInterval")}</TableHead>
                 <TableHead>{t("adminStripe.tableAmount")}</TableHead>
                 <TableHead>{t("adminStripe.tableTax")}</TableHead>
+                <TableHead>{t("adminStripe.tableTrial")}</TableHead>
                 <TableHead>{t("adminStripe.tableStatus")}</TableHead>
                 <TableHead className="text-right">{t("adminStripe.tableActions")}</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {prices.length === 0 ? (
-                <EmptyTableRow colSpan={7}>
+                <EmptyTableRow colSpan={8}>
                   {products.length === 0
                     ? t("adminStripe.linkProductFirst")
                     : t("adminStripe.noPrices")}
@@ -465,6 +474,11 @@ export default function AdminStripePage(): React.ReactElement {
                     </TableCell>
                     <TableCell className="text-sm text-muted-foreground">
                       {price.taxBehavior}
+                    </TableCell>
+                    <TableCell className="text-sm text-muted-foreground">
+                      {price.trialDays
+                        ? t("adminStripe.trialDaysValue", { count: price.trialDays })
+                        : t("adminStripe.noTrial")}
                     </TableCell>
                     <TableCell>
                       <Badge variant={price.isActive ? "default" : "outline"}>
@@ -693,6 +707,31 @@ export default function AdminStripePage(): React.ReactElement {
                   </SelectContent>
                 </Select>
               </div>
+            </div>
+            <div>
+              <Label htmlFor="price-trial-days">{t("adminStripe.fieldTrialDays")}</Label>
+              <Input
+                id="price-trial-days"
+                type="number"
+                min={1}
+                max={MAX_TRIAL_DAYS}
+                step={1}
+                placeholder={t("adminStripe.trialDaysPlaceholder")}
+                value={trialSupported ? priceForm.trialDays : ""}
+                disabled={!trialSupported}
+                aria-describedby="price-trial-days-help"
+                onChange={(e) =>
+                  setPriceForm((prev) => ({
+                    ...prev,
+                    trialDays: e.target.value,
+                  }))
+                }
+              />
+              <p id="price-trial-days-help" className="text-xs text-muted-foreground mt-1">
+                {trialSupported
+                  ? t("adminStripe.trialDaysHelp", { max: MAX_TRIAL_DAYS })
+                  : t("adminStripe.trialNotSupported", { provider: selectedProduct?.provider ?? "" })}
+              </p>
             </div>
             <div className="flex items-center gap-2">
               <input

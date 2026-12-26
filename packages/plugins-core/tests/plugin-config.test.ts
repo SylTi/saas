@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, it, expect, vi } from 'vitest'
-import { ALL_PLUGINS } from '../../config/plugins.config.js'
+import { ALL_PLUGINS, MAIN_APP_PLUGIN } from '../../config/plugins.config.js'
+import { getMainAppClientDesign } from '../../config/main-app.client.ts'
 import {
   assertManifestIdentity,
   isPluginRegistered,
@@ -34,6 +35,12 @@ describe('tracked plugin configuration', () => {
     for (const manifest of manifests.values()) {
       expect(validatePluginManifest(manifest)).toEqual({ valid: true, errors: [], warnings: [] })
     }
+  })
+
+  it('statically imports the client module of the configured main-app plugin', async () => {
+    const configured = (await MAIN_APP_PLUGIN.clientImport()) as { clientDesign?: unknown }
+
+    expect(getMainAppClientDesign()).toBe(configured.clientDesign)
   })
 })
 

@@ -4,7 +4,7 @@ import rlsPlugin from './eslint-rules/index.js'
 const baseConfig = configApp()
 
 export default [
-  { ignores: ['.adonisjs/**'] },
+  { ignores: ['.adonisjs/**', 'database/schema.ts'] },
   ...baseConfig,
   {
     plugins: {

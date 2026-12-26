@@ -4,9 +4,10 @@ set -euo pipefail
 ROOT_DIR="$(git rev-parse --show-toplevel)"
 cd "$ROOT_DIR"
 
-# Local plugin switching is centralized in plugins.config.ts.
+# Local plugin switching is centralized in plugins.config.ts and plugins.main-app.client.ts.
 TARGET_FILES=(
   "packages/config/plugins.config.ts"
+  "packages/config/plugins.main-app.client.ts"
 )
 
 ACTION="${1:-status}"

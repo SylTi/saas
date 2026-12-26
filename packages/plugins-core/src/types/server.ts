@@ -35,11 +35,28 @@ export interface PluginHttpContext {
       config?: Record<string, unknown> | null
     }
   }
+  /** Set when an auth token of a kind with `routes` authenticated the request instead of a session */
+  authToken?: PluginRequestAuthToken
   request?: unknown
 }
 
+/** The verified auth token behind a request */
+export type PluginRequestAuthToken = {
+  id: string
+  pluginId: string
+  kind: string
+  tenantId: number
+  userId: number
+  scopes: string[]
+}
+
+/** Role of a member in a tenant */
+export type TenantMemberRole = 'owner' | 'admin' | 'member' | 'viewer'
+
 export type RouteFeatureOptions = {
   requiredFeatures?: string[]
+  /** Private routes only: the caller's role in the tenant must be one of these, or the route answers 403 */
+  roles?: TenantMemberRole[]
   /** Reachable without signing in. The tenant comes from the request and must have the plugin enabled. */
   public?: boolean
   /** Public route that serves no tenant: the handler gets neither a tenant nor a tenantDb */
@@ -536,6 +553,27 @@ export interface PluginAuthTokensService {
 }
 
 /**
+ * Opaque DB client bound to the platform context of one plugin by the host runtime.
+ */
+export type PlatformDbClient = unknown
+
+/**
+ * Database access to the plugin's platform tables ("core:db:platform", Tier C).
+ *
+ * Not bound to a request: it works on any route, tenantless or not, in listeners and in jobs.
+ * The transaction only reaches the platform tables of this plugin: tenant tables and the
+ * core tables see no tenant and no user in it.
+ */
+export interface PluginPlatformDb {
+  /**
+   * Run the callback in a transaction of its own, committed when it returns and rolled back
+   * when it throws. It takes a connection from a small pool shared by every plugin: keep it
+   * short, do not nest calls, and await nothing but its queries.
+   */
+  transaction<T>(callback: (trx: PlatformDbClient) => Promise<T>): Promise<T>
+}
+
+/**
  * Plugin server registration context.
  */
 export interface ServerPluginContext {
@@ -554,6 +592,8 @@ export interface ServerPluginContext {
   featurePolicy: PluginFeaturePolicyService
   billing: PluginBillingService
   core: CoreFacadeFactory | null
+  /** Null unless the Tier C plugin was granted "core:db:platform" */
+  platformDb: PluginPlatformDb | null
 }
 
 /**

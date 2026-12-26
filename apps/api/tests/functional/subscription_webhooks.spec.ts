@@ -181,6 +181,34 @@ for (const [name, createDriver] of Object.entries(DRIVERS)) {
       )
     })
 
+    // Only their checkouts start the trials that the application limits to one per tenant
+    if (name === 'stripe' || name === 'polar') {
+      test('a checkout that starts a trial records it, so the tenant gets no other', async ({
+        assert,
+      }) => {
+        const { input, tenantId } = await createBuyer(name)
+        assert.isFalse(await Subscription.hasHadTrial(tenantId))
+
+        await driver.deliver(driver.started({ ...input, status: 'trialing', trialEnd: PERIOD_END }))
+
+        const row = await adminDb()
+          .from('subscriptions')
+          .where('provider_subscription_id', input.subscriptionId)
+          .firstOrFail()
+        assert.equal(row.status, 'active')
+        assert.equal(row.trial_ends_at.getTime(), PERIOD_END.toMillis())
+        assert.isTrue(await Subscription.hasHadTrial(tenantId))
+      })
+
+      test('a checkout without a trial records none', async ({ assert }) => {
+        const { input, tenantId } = await createBuyer(name)
+
+        await driver.deliver(driver.started(input))
+
+        assert.isFalse(await Subscription.hasHadTrial(tenantId))
+      })
+    }
+
     // A completed Paddle transaction has always been paid
     if (name !== 'paddle') {
       test('a checkout that did not lead to an active subscription gives no access', async ({

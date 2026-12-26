@@ -91,6 +91,11 @@ export interface NewProviderSubscription {
   cancelAtPeriodEnd: boolean
   /** Discount code used in the checkout, from its metadata */
   discount: DiscountRedemption | null
+  /**
+   * End of the free trial the subscription starts with. Reported by the providers whose checkout
+   * can start one (CHECKOUT_TRIAL_PROVIDERS), so that a tenant gets only one.
+   */
+  trialEndsAt?: DateTime | null
   /** Stop the renewal of a subscription at this provider */
   cancelAtProvider: (providerSubscriptionId: string) => Promise<void>
 }
@@ -216,6 +221,7 @@ export async function provisionSubscription(
       startsAt: DateTime.now(),
       expiresAt: input.expiresAt,
       cancelAtPeriodEnd: input.cancelAtPeriodEnd,
+      trialEndsAt: input.trialEndsAt ?? null,
       providerName: provider,
       providerSubscriptionId,
     },
