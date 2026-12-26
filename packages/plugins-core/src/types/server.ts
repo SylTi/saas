@@ -550,6 +550,55 @@ export interface PluginAuthTokensService {
     ctx: PluginHttpContext,
     input: { tokenValue: string; kind?: string; requiredScopes?: string[] }
   ): Promise<PluginAuthTokenValidation>
+  /**
+   * Tier C, with "core:auth-tokens:issue": issue a token of an `issuer: "oauth"` kind to a
+   * member of a tenant. Needs no route context, so it also works on tenantless routes.
+   * Throws a PluginAuthTokenIssueError when the kind, the scopes or the user are refused.
+   */
+  issue(input: PluginOAuthTokenIssueInput): Promise<{ token: PluginAuthTokenDTO; tokenValue: string }>
+  /**
+   * Same capability: revoke a token of an `issuer: "oauth"` kind. False when it does not exist.
+   */
+  revokeIssued(input: { tenantId: number; tokenId: string }): Promise<boolean>
+}
+
+export type PluginOAuthTokenIssueInput = {
+  /** Plugin that declares the kind */
+  pluginId: string
+  kind: string
+  tenantId: number
+  /** Must be a member of the tenant */
+  userId: number
+  /** Scopes of the kind; its required scopes must be included */
+  scopes: string[]
+  /** ISO 8601, in the future */
+  expiresAt: string
+  /** Shown wherever the tokens are listed, e.g. the name of the OAuth client */
+  name: string
+  metadata?: Record<string, unknown> | null
+}
+
+export type PluginAuthTokenIssueErrorCode =
+  /** Unknown kind, a kind without `issuer: "oauth"`, or one whose routes the caller does not serve */
+  | 'E_TOKEN_KIND'
+  /** A scope outside the kind, or a required scope missing */
+  | 'E_TOKEN_SCOPES'
+  /** The user is not a member of the tenant */
+  | 'E_TOKEN_OWNER'
+  /** A quota or an issuance policy of the tenant refuses the token */
+  | 'E_TOKEN_POLICY'
+
+/**
+ * Refusal of `authTokens.issue()`.
+ */
+export class PluginAuthTokenIssueError extends Error {
+  readonly code: PluginAuthTokenIssueErrorCode
+
+  constructor(code: PluginAuthTokenIssueErrorCode, message: string) {
+    super(message)
+    this.name = 'PluginAuthTokenIssueError'
+    this.code = code
+  }
 }
 
 /**

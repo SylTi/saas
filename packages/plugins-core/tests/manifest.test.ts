@@ -404,6 +404,32 @@ describe('validatePluginManifest', () => {
         'authTokens.kinds["integration"].routes must be a non-empty array if provided',
       ])
     })
+
+    it('lets an OAuth kind list the routes of another plugin, still not admin routes', () => {
+      const result = withRoutes({
+        issuer: 'oauth',
+        routes: [
+          { method: 'POST', pattern: '/api/v1/apps/mcp/mcp', scope: null },
+          { method: 'GET', pattern: '/api/v1/admin/users', scope: null },
+        ],
+      })
+
+      expect(result.errors).toEqual([
+        'authTokens.kinds["integration"].routes pattern "/api/v1/admin/users" is an admin route',
+      ])
+    })
+
+    it('rejects an OAuth kind without routes and an unknown issuer', () => {
+      expect(withRoutes({ issuer: 'oauth' }).errors).toEqual([
+        'authTokens.kinds["integration"].issuer "oauth" requires routes',
+      ])
+      expect(
+        withRoutes({
+          issuer: 'saml' as 'oauth',
+          routes: [{ method: 'GET', pattern: '/api/v1/notifications', scope: null }],
+        }).errors
+      ).toEqual(['authTokens.kinds["integration"].issuer must be "oauth" if provided'])
+    })
   })
 
   describe('tier A restrictions', () => {

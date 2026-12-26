@@ -94,6 +94,12 @@ export interface PluginAuthTokenKind {
   routes?: PluginAuthTokenRoute[]
   /** Also accept `Authorization: Basic base64(<any username>:<token>)`. Requires `routes` */
   basicAuth?: boolean
+  /**
+   * `"oauth"`: the tokens are only issued by an OAuth sign-in that a Tier C plugin runs
+   * (`authTokens.issue`), never through `/api/v1/auth-tokens`. Requires `routes`, which may
+   * then include routes of that plugin, such as its MCP endpoint.
+   */
+  issuer?: 'oauth'
 }
 
 /**
@@ -583,9 +589,15 @@ function validateAuthTokenRoutes(
   if (kind.basicAuth !== undefined && typeof kind.basicAuth !== 'boolean') {
     errors.push(`${label}.basicAuth must be a boolean if provided`)
   }
+  if (kind.issuer !== undefined && kind.issuer !== 'oauth') {
+    errors.push(`${label}.issuer must be "oauth" if provided`)
+  }
   if (kind.routes === undefined) {
     if (kind.basicAuth) {
       errors.push(`${label}.basicAuth requires routes`)
+    }
+    if (kind.issuer === 'oauth') {
+      errors.push(`${label}.issuer "oauth" requires routes`)
     }
     return
   }
@@ -606,7 +618,9 @@ function validateAuthTokenRoutes(
       errors.push(`${label}.routes[].pattern must be a string starting with "/"`)
       continue
     }
+    // The Tier C plugin that issues an OAuth kind may serve some of its routes (authTokens.issue)
     if (
+      kind.issuer !== 'oauth' &&
       route.pattern.startsWith('/api/v1/apps/') &&
       !route.pattern.startsWith(`/api/v1/apps/${pluginId}/`)
     ) {
