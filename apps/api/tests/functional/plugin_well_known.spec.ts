@@ -36,7 +36,12 @@ await mountPluginFixture(manifest(PLUGIN_ID, ['demo-doc']), async ({ routes }) =
   await routes.get('/refuses', (ctx) => respond(ctx).unauthorized({ error: 'Unauthorized' }), {
     challenge: CHALLENGE,
   })
+  await routes.get('/computed', (ctx) => respond(ctx).ok({ userId: ctx.auth?.user?.id }), {
+    challenge: () => computedChallenge,
+  })
 })
+
+let computedChallenge: string | null = null
 
 async function mountFailure(pluginId: string, wellKnown: string[], name: string): Promise<string> {
   try {
@@ -111,5 +116,22 @@ test.group('Plugin well-known documents and challenges', (group) => {
       .set('X-Tenant-ID', String(tenant.id))
     assert.equal(refused.status, 401)
     assert.equal(refused.headers['www-authenticate'], CHALLENGE)
+  })
+
+  test('a challenge function is read at each 401 answer', async ({ assert }) => {
+    const path = `/api/v1/apps/${PLUGIN_ID}/computed`
+
+    computedChallenge = null
+    const without = await request(BASE_URL).get(path)
+    assert.equal(without.status, 401)
+    assert.isUndefined(without.headers['www-authenticate'])
+
+    computedChallenge = 'Bearer realm="later"'
+    const later = await request(BASE_URL).get(path)
+    assert.equal(later.headers['www-authenticate'], 'Bearer realm="later"')
+
+    computedChallenge = 'Bearer\r\nX-Injected: 1'
+    const invalid = await request(BASE_URL).get(path)
+    assert.isUndefined(invalid.headers['www-authenticate'])
   })
 })

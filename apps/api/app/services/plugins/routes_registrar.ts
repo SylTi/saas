@@ -185,8 +185,8 @@ export type RouteOptions = {
    * gets no plugin state and must check any tenant it derives itself.
    */
   tenantless?: boolean
-  /** Private routes only: `WWW-Authenticate` header of the route's 401 answers */
-  challenge?: string
+  /** Private routes only: `WWW-Authenticate` header of the route's 401 answers, or its source */
+  challenge?: string | (() => string | null)
 }
 
 type RouteRegistrationOptions = RouteOptions | RouteMiddleware[]
@@ -222,21 +222,29 @@ type PreparedRoute = {
 /** Document names under /.well-known and the plugin that serves each */
 const wellKnownOwners = new Map<string, string>()
 
+const ONE_LINE = /^[^\r\n]+$/
+
 /**
  * Add `WWW-Authenticate` to the 401 answers of a route, those of the auth middleware included.
  */
-function challengeUnauthorized(value: string): MiddlewareFn {
+function challengeUnauthorized(challenge: NonNullable<RouteOptions['challenge']>): MiddlewareFn {
+  const setHeader = (response: HttpContext['response']): void => {
+    const value = typeof challenge === 'function' ? challenge() : challenge
+    if (typeof value === 'string' && ONE_LINE.test(value)) {
+      response.header('WWW-Authenticate', value)
+    }
+  }
   return async (ctx, next) => {
     try {
       await next()
     } catch (error) {
       if (error instanceof authErrors.E_UNAUTHORIZED_ACCESS) {
-        ctx.response.header('WWW-Authenticate', value)
+        setHeader(ctx.response)
       }
       throw error
     }
     if (ctx.response.getStatus() === 401) {
-      ctx.response.header('WWW-Authenticate', value)
+      setHeader(ctx.response)
     }
   }
 }
@@ -434,12 +442,12 @@ export class RoutesRegistrar {
       const { challenge } = normalizedOptions
       if (
         normalizedOptions.public ||
-        typeof challenge !== 'string' ||
-        !/^[^\r\n]+$/.test(challenge)
+        (typeof challenge !== 'function' &&
+          (typeof challenge !== 'string' || !ONE_LINE.test(challenge)))
       ) {
         throw new Error(
           `Plugin "${this.pluginId}" route "${normalizedPath}": challenge must be a one-line ` +
-            `header value, on a private route`
+            `header value or a function, on a private route`
         )
       }
     }

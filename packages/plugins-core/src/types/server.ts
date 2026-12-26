@@ -63,9 +63,10 @@ export type RouteFeatureOptions = {
   tenantless?: boolean
   /**
    * Private routes only: the `WWW-Authenticate` header of the route's `401` answers, such as
-   * `Bearer resource_metadata="https://app.example.com/.well-known/oauth-protected-resource/..."`
+   * `Bearer resource_metadata="https://app.example.com/.well-known/oauth-protected-resource/..."`.
+   * A function is called for each `401` answer; it returns null to send no header.
    */
-  challenge?: string
+  challenge?: string | (() => string | null)
 }
 
 /**
