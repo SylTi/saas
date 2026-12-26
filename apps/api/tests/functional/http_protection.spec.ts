@@ -54,6 +54,7 @@ test.group('Route throttles', () => {
     ['POST', '/api/v1/auth/mfa/enable', sensitiveThrottle],
     ['POST', '/api/v1/auth/mfa/disable', sensitiveThrottle],
     ['POST', '/api/v1/auth/mfa/regenerate-backup-codes', sensitiveThrottle],
+    ['GET', '/api/v1/auth/oauth/providers', apiThrottle],
     ['GET', '/api/v1/auth/oauth/:provider/redirect', apiThrottle],
     ['GET', '/api/v1/auth/oauth/:provider/callback', apiThrottle],
     ['GET', '/api/v1/invitations/:token', apiThrottle],

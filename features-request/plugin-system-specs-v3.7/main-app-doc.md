@@ -124,6 +124,7 @@ The skeleton will use:
 - `skeletonTranslations` if provided, except in safe mode (wording of the skeleton's own pages, per locale, merged key by key over the core catalogs; see docs/plugin-development.md)
 - `fullPagePaths` and `headerlessPaths` if provided (invalid patterns are ignored)
 - `defaultLocale` if provided (see 5.1.6)
+- `oauthProviders` only if provided (see 5.1.7)
 
 Rules:
 - `appTokens()` and `navBaseline()` must be **pure**
@@ -453,6 +454,27 @@ export const design: AppDesign = {
 - Full-page paths keep every app-level provider (`AppProviders`, auth, design) but render outside
   `NavigationProvider`.
 - Invalid patterns are ignored with a logged error. With `SAFE_MODE=1` both lists are ignored.
+
+### 5.1.7 Choosing the OAuth providers (optional)
+The login and register pages show a button for each OAuth provider that the API has
+credentials for (both `*_CLIENT_ID` and `*_CLIENT_SECRET` set), and none at all, separator
+included, when no provider is configured. The settings page offers to link the same providers.
+
+Set `oauthProviders` to offer only some of them:
+
+~~~tsx
+export const design: AppDesign = {
+  // ...appTokens, AppShell, navBaseline
+  oauthProviders: ['google'],
+}
+~~~
+
+- Unset: every provider the API has credentials for.
+- A list: those of its providers that the API has credentials for. `[]` hides them all.
+- It cannot enable a provider without credentials, and the API keeps accepting the enabled
+  ones: this only chooses the buttons.
+- A user can still unlink, from the settings page, a provider that is no longer offered.
+- Ignored in safe mode.
 
 ---
 

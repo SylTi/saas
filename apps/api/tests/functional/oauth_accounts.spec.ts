@@ -5,7 +5,9 @@ import { AllyManager } from '@adonisjs/ally'
 import OAuthAccount, { type OAuthProvider } from '#models/oauth_account'
 import type User from '#models/user'
 import { AUDIT_EVENT_TYPES } from '#constants/audit_events'
+import env from '#start/env'
 import { AuditContext } from '#services/audit_context'
+import { oauthProviders, type SupportedOAuthProvider } from '#services/oauth_providers'
 import { PENDING_CHANGE_LIFETIME_MS, RECENT_SIGN_IN_SECONDS } from '#services/session_user_provider'
 import { truncateAllTables } from '../bootstrap.js'
 import {
@@ -35,6 +37,10 @@ function stubProviderUser(id: string): void {
       }),
     })
   })
+}
+
+function enableProviders(...providers: SupportedOAuthProvider[]): void {
+  sinon.stub(oauthProviders, 'enabled').returns(providers)
 }
 
 async function signIn(browser: Browser, user: User): Promise<void> {
@@ -74,6 +80,7 @@ for (const path of ['link/callback', 'callback']) {
   test.group(`Linking a provider - ${path}`, (group) => {
     group.each.setup(async () => {
       await truncateAllTables()
+      enableProviders('google', 'github')
       stubProviderUser('google-1')
     })
     group.each.teardown(() => sinon.restore())
@@ -187,6 +194,7 @@ for (const path of ['link/callback', 'callback']) {
 test.group('Starting a link', (group) => {
   group.each.setup(async () => {
     await truncateAllTables()
+    enableProviders('google', 'github')
   })
   group.each.teardown(() => sinon.restore())
 
@@ -206,6 +214,65 @@ test.group('Starting a link', (group) => {
 
     await signIn(browser, user)
     assert.isNotEmpty(await startLink(browser))
+  })
+
+  test('refuses a provider that is not enabled', async ({ assert }) => {
+    ;(oauthProviders.enabled as sinon.SinonStub).returns(['github'])
+    const browser = request.agent(BASE_URL)
+    await signIn(browser, await createUser())
+
+    const response = await browser
+      .get(`${OAUTH_URL}/google/link`)
+      .set('Accept', 'application/json')
+      .expect(404)
+
+    assert.equal(response.body.error, 'ProviderNotEnabled')
+  })
+})
+
+test.group('Enabled providers', (group) => {
+  group.each.teardown(() => sinon.restore())
+
+  /** Only the credentials of the given variables are set */
+  function setCredentials(values: Record<string, string>): void {
+    const stub: sinon.SinonStub = sinon.stub(env, 'get')
+    stub.callThrough()
+    for (const key of [
+      'GOOGLE_CLIENT_ID',
+      'GOOGLE_CLIENT_SECRET',
+      'GITHUB_CLIENT_ID',
+      'GITHUB_CLIENT_SECRET',
+    ]) {
+      stub.withArgs(key).returns(values[key] ?? '')
+    }
+  }
+
+  test('lists the providers with credentials, without a session', async ({ assert }) => {
+    setCredentials({ GITHUB_CLIENT_ID: 'github-id', GITHUB_CLIENT_SECRET: 'github-secret' })
+
+    const response = await request(BASE_URL).get(`${OAUTH_URL}/providers`).expect(200)
+
+    assert.deepEqual(response.body, { data: ['github'] })
+  })
+
+  test('lists nothing when no provider has credentials', async ({ assert }) => {
+    setCredentials({ GOOGLE_CLIENT_ID: 'google-id' })
+
+    const response = await request(BASE_URL).get(`${OAUTH_URL}/providers`).expect(200)
+
+    assert.deepEqual(response.body, { data: [] })
+  })
+
+  test('refuses to start a sign-in with a provider without credentials', async ({ assert }) => {
+    setCredentials({ GITHUB_CLIENT_ID: 'github-id', GITHUB_CLIENT_SECRET: 'github-secret' })
+
+    const response = await request(BASE_URL)
+      .get(`${OAUTH_URL}/google/redirect`)
+      .set('Accept', 'application/json')
+      .expect(404)
+
+    assert.equal(response.body.error, 'ProviderNotEnabled')
+    assert.isUndefined(response.headers.location)
   })
 })
 
@@ -238,6 +305,7 @@ test.group('OAuth link callback', (group) => {
 test.group('Unlinking a provider', (group) => {
   group.each.setup(async () => {
     await truncateAllTables()
+    enableProviders('google', 'github')
   })
   group.each.teardown(() => sinon.restore())
 
@@ -317,6 +385,29 @@ test.group('Unlinking a provider', (group) => {
       responses.map(({ status }) => status),
       [200, 400]
     )
+  })
+
+  test('removes a provider that is no longer enabled', async ({ assert }) => {
+    ;(oauthProviders.enabled as sinon.SinonStub).returns(['google'])
+    const { user, cookies } = await createPasswordlessUser()
+    await linkAccount(user, 'google', 'google-1')
+    await linkAccount(user, 'github', 'github-1')
+
+    await unlink('github', cookies).expect(200)
+
+    assert.deepEqual(await links(), [`${user.id}:google:google-1`])
+  })
+
+  test('a user without a password keeps their last enabled provider', async ({ assert }) => {
+    ;(oauthProviders.enabled as sinon.SinonStub).returns(['google'])
+    const { user, cookies } = await createPasswordlessUser()
+    await linkAccount(user, 'google', 'google-1')
+    await linkAccount(user, 'github', 'github-1')
+
+    const response = await unlink('google', cookies).expect(400)
+
+    assert.equal(response.body.error, 'CannotUnlink')
+    assert.lengthOf(await links(), 2)
   })
 
   test('answers the same when the provider was not linked', async ({ assert }) => {

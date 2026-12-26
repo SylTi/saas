@@ -105,9 +105,10 @@ router
       .prefix('/auth/mfa')
       .use([middleware.auth(), middleware.authContext(), apiThrottle])
 
-    // OAuth - Public routes (redirects)
+    // OAuth - Public routes (enabled providers, redirects)
     router
       .group(() => {
+        router.get('/providers', [OAuthController, 'providers'])
         router.get('/:provider/redirect', [OAuthController, 'redirect'])
         router.get('/:provider/callback', [OAuthController, 'callback'])
       })

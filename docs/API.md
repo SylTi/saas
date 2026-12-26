@@ -355,6 +355,25 @@ POST /api/v1/auth/logout-all
 
 **Authentication:** Required
 
+### List Enabled OAuth Providers
+
+The providers the API can sign in with: those whose client id and client secret are both set (`GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET`, `GITHUB_CLIENT_ID`/`GITHUB_CLIENT_SECRET`). The web app reads it on the server to choose the buttons of the login, register and settings pages; the main-app design can narrow it further with `oauthProviders`.
+
+```
+GET /api/v1/auth/oauth/providers
+```
+
+**Authentication:** Not required
+
+**Response:**
+```json
+{
+  "data": ["google"]
+}
+```
+
+`data` is empty when no provider is configured.
+
 ### Start an OAuth Sign-In
 
 Redirects the browser to the provider, `google` or `github`.
@@ -368,7 +387,7 @@ GET /api/v1/auth/oauth/:provider/redirect
 **Query Parameters:**
 - `callbackUrl` (optional): path to open after the sign-in. It starts with a single `/`, contains no backslash or control character and has at most 512 characters; any other value is ignored.
 
-**Errors:** `400` `InvalidProvider`
+**Errors:** `400` `InvalidProvider`, `404` `ProviderNotEnabled` (the provider is [not configured](#list-enabled-oauth-providers))
 
 ### OAuth Callback
 
@@ -388,7 +407,7 @@ GET /api/v1/auth/oauth/:provider/callback
 
 ### OAuth Callback Errors
 
-`GET /auth/oauth/:provider/callback` answers with a redirect, except for a `503` when an installed sign-in policy cannot be checked. A failed sign-in goes to `/login?error=<code>` on the frontend: `invalid_provider`, `session_expired`, `access_denied`, `sign_in_denied` or `authentication_failed`. When the sign-in was started with a `callbackUrl`, it is added to that address, so that the next attempt returns to the same page. After `sign_in_denied` nothing is kept: no new account, no provider link and no session. A link started by a user who is no longer signed in also ends with `session_expired`. A link that was not finished within 10 minutes is refused with `/auth/callback?error=<message>`, and never signs anyone in.
+`GET /auth/oauth/:provider/callback` answers with a redirect, except for a `503` when an installed sign-in policy cannot be checked. A failed sign-in goes to `/login?error=<code>` on the frontend: `invalid_provider` (also for a provider that is [not enabled](#list-enabled-oauth-providers)), `session_expired`, `access_denied`, `sign_in_denied` or `authentication_failed`. When the sign-in was started with a `callbackUrl`, it is added to that address, so that the next attempt returns to the same page. After `sign_in_denied` nothing is kept: no new account, no provider link and no session. A link started by a user who is no longer signed in also ends with `session_expired`. A link that was not finished within 10 minutes is refused with `/auth/callback?error=<message>`, and never signs anyone in.
 
 ### List Linked OAuth Accounts
 
@@ -423,7 +442,7 @@ GET /api/v1/auth/oauth/:provider/link
 
 **Authentication:** Required
 
-**Errors:** `400` `InvalidProvider`, `400` `AlreadyLinked`. When [the sign-in is not recent](#recent-sign-in), the browser is redirected to `/auth/callback?error=recent_sign_in_required` on the frontend instead of the provider.
+**Errors:** `400` `InvalidProvider`, `404` `ProviderNotEnabled`, `400` `AlreadyLinked`. When [the sign-in is not recent](#recent-sign-in), the browser is redirected to `/auth/callback?error=recent_sign_in_required` on the frontend instead of the provider.
 
 ### OAuth Link Callback
 
@@ -445,9 +464,9 @@ DELETE /api/v1/auth/oauth/:provider/unlink
 
 **Authentication:** Required
 
-**Response:** `200` with a `message`, also when no account of this provider was linked.
+**Response:** `200` with a `message`, also when no account of this provider was linked. A provider that is no longer [enabled](#list-enabled-oauth-providers) can still be unlinked.
 
-**Errors:** `400` `InvalidProvider`, `400` `CannotUnlink` (the account has no password and no other linked provider)
+**Errors:** `400` `InvalidProvider`, `400` `CannotUnlink` (the account has no password and no other linked provider that is still enabled)
 
 ### Recent Sign-In
 

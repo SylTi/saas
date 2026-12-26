@@ -5,6 +5,7 @@ import OAuthController from '#controllers/oauth_controller'
 import User from '#models/user'
 import OAuthAccount from '#models/oauth_account'
 import { auditEventEmitter } from '#services/audit_event_emitter'
+import { oauthProviders } from '#services/oauth_providers'
 import { signInPolicy, SignInPolicyUnavailableError } from '#services/sign_in_policy'
 import { PENDING_CHANGE_LIFETIME_MS, RECENT_SIGN_IN_SECONDS } from '#services/session_user_provider'
 import { systemOps } from '#services/system_operation_service'
@@ -15,6 +16,7 @@ function createRedirectContext(options?: { provider?: string; callbackUrl?: stri
   const response = {
     redirect: sinon.stub().returnsThis(),
     badRequest: sinon.stub().returnsThis(),
+    notFound: sinon.stub().returnsThis(),
     getHeader: sinon.stub().withArgs('location').returns(providerUrl),
   }
 
@@ -124,7 +126,45 @@ function createUser(mfaEnabled: boolean): User {
   return user
 }
 
-test.group('OAuthController', () => {
+test.group('OAuthController', (group) => {
+  const sandbox = sinon.createSandbox()
+  let enabled: sinon.SinonStub
+
+  group.each.setup(() => {
+    enabled = sandbox.stub(oauthProviders, 'enabled').returns(['google', 'github'])
+  })
+  group.each.teardown(() => sandbox.restore())
+
+  test('lists the enabled providers', async ({ assert }) => {
+    enabled.returns(['github'])
+    const response = { ok: sinon.stub() }
+
+    await new OAuthController().providers({ response } as never)
+
+    assert.isTrue(response.ok.calledOnceWithExactly({ data: ['github'] }))
+  })
+
+  test('refuses to start a sign-in with a provider that is not enabled', async ({ assert }) => {
+    enabled.returns(['google'])
+    const ctx = createRedirectContext({ provider: 'github' })
+
+    await new OAuthController().redirect(ctx as never)
+
+    assert.isTrue(ctx.response.notFound.calledOnce)
+    assert.equal(ctx.response.notFound.firstCall.args[0].error, 'ProviderNotEnabled')
+    assert.isFalse(ctx.ally.use.called)
+    assert.isFalse(ctx.response.redirect.called)
+  })
+
+  test('refuses an unknown provider', async ({ assert }) => {
+    const ctx = createRedirectContext({ provider: 'myspace' })
+
+    await new OAuthController().redirect(ctx as never)
+
+    assert.equal(ctx.response.badRequest.firstCall.args[0].error, 'InvalidProvider')
+    assert.isFalse(ctx.ally.use.called)
+  })
+
   test('stores valid callbackUrl in session keyed by OAuth state', async ({ assert }) => {
     const controller = new OAuthController()
     const ctx = createRedirectContext({ callbackUrl: '/dashboard?tab=billing' })
@@ -203,6 +243,7 @@ test.group('OAuthController callback', (group) => {
   let transaction: sinon.SinonStub
 
   group.each.setup(() => {
+    sandbox.stub(oauthProviders, 'enabled').returns(['google', 'github'])
     controller = new OAuthController()
     complete = sandbox.stub(controller['signIn'], 'complete').resolves()
     transaction = sandbox
@@ -363,6 +404,30 @@ test.group('OAuthController callback', (group) => {
 
     assert.instanceOf(error, SignInPolicyUnavailableError)
     assert.isFalse(complete.called)
+  })
+
+  test('a callback of a provider that is not enabled signs nobody in', async ({ assert }) => {
+    ;(oauthProviders.enabled as sinon.SinonStub).returns(['github'])
+    const ctx = createCallbackContext()
+
+    await controller.callback(ctx as never)
+
+    assert.isFalse(ctx.ally.use.called)
+    assert.isFalse(complete.called)
+    const url = redirectedTo(ctx)
+    assert.equal(url.pathname, '/login')
+    assert.equal(url.searchParams.get('error'), 'invalid_provider')
+  })
+
+  test('link refuses a provider that is not enabled', async ({ assert }) => {
+    ;(oauthProviders.enabled as sinon.SinonStub).returns(['github'])
+    const ctx = createLinkContext(RECENT_SIGN_IN_SECONDS - 5)
+
+    await controller.link(ctx as never)
+
+    assert.equal(ctx.response.notFound.firstCall.args[0].error, 'ProviderNotEnabled')
+    assert.isFalse(ctx.ally.use.called)
+    assert.isFalse(ctx.session.put.called)
   })
 
   test('link stores the state for the signed-in user', async ({ assert }) => {

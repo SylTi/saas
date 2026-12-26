@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import ProfileLayout from '@/app/profile/layout'
 import ProfilePage from '@/app/profile/page'
 import SettingsPage from '@/app/profile/settings/page'
+import { OAuthProvidersProvider } from '@/contexts/oauth-providers-context'
 import { ApiError } from '@/lib/api'
 
 const { auth, authApi, oauthApi, router, toast, i18n } = vi.hoisted(() => ({
@@ -162,6 +163,47 @@ describe('settings page', () => {
     rerender(<SettingsPage />)
     expect(screen.getByText('me@gmail.test')).toBeInTheDocument()
     expect(oauthApi.getAccounts).toHaveBeenCalledTimes(1)
+  })
+
+  function renderWithProviders(providers: Array<'google' | 'github'>): void {
+    render(
+      <OAuthProvidersProvider providers={providers}>
+        <SettingsPage />
+      </OAuthProvidersProvider>
+    )
+  }
+
+  it('offers to link the enabled providers that are not linked yet', async () => {
+    oauthApi.getLinkUrl.mockReturnValue('#link')
+    renderWithProviders(['google', 'github'])
+    await screen.findByText('me@gmail.test')
+    expect(screen.getAllByRole('button', { name: 'settings.unlink' })).toHaveLength(1)
+    fireEvent.click(screen.getByRole('button', { name: 'settings.link' }))
+    expect(oauthApi.getLinkUrl).toHaveBeenCalledWith('github')
+  })
+
+  it('lists no provider the server did not enable', async () => {
+    renderWithProviders(['google'])
+    await screen.findByText('me@gmail.test')
+    expect(screen.queryByText('GitHub')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'settings.link' })).not.toBeInTheDocument()
+  })
+
+  it('still unlinks a provider that was disabled after it was linked', async () => {
+    oauthApi.getAccounts.mockResolvedValue([{ id: 4, provider: 'github', email: 'me@github.test' }])
+    renderWithProviders(['google'])
+    await screen.findByText('me@github.test')
+    expect(screen.getByRole('button', { name: 'settings.link' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'settings.unlink' }))
+    fireEvent.click(screen.getByRole('button', { name: 'settings.unlink' }))
+    await waitFor(() => expect(oauthApi.unlink).toHaveBeenCalledWith('github'))
+  })
+
+  it('hides linked accounts when no provider is enabled or linked', async () => {
+    oauthApi.getAccounts.mockResolvedValue([])
+    renderWithProviders([])
+    expect(await screen.findByText('settings.noLoginHistory')).toBeInTheDocument()
+    expect(screen.queryByText('settings.linkedAccountsTitle')).not.toBeInTheDocument()
   })
 
   it('offers a retry instead of empty lists when it cannot load', async () => {

@@ -4,6 +4,7 @@ import { GoogleIcon, GitHubIcon } from "@/components/oauth-icons";
 import { Button } from "@saas/ui/button";
 import { Separator } from "@saas/ui/separator";
 import { useI18n } from "@/contexts/i18n-context";
+import { useOAuthProviders } from "@/contexts/oauth-providers-context";
 import { oauthApi } from "@/lib/auth";
 
 const providers = [
@@ -16,9 +17,15 @@ interface OAuthButtonsProps {
   redirectPath?: string;
 }
 
-/** The sign-in providers, below the form of the login and register pages. */
-export function OAuthButtons({ redirectPath }: OAuthButtonsProps): React.ReactElement {
+/** The enabled sign-in providers, below the form of the login and register pages. */
+export function OAuthButtons({ redirectPath }: OAuthButtonsProps): React.ReactElement | null {
   const { t } = useI18n("skeleton");
+  const enabledProviders = useOAuthProviders();
+  const shownProviders = providers.filter(({ id }) => enabledProviders.includes(id));
+
+  if (shownProviders.length === 0) {
+    return null;
+  }
 
   return (
     <>
@@ -33,8 +40,8 @@ export function OAuthButtons({ redirectPath }: OAuthButtonsProps): React.ReactEl
         </div>
       </div>
 
-      <div className="grid grid-cols-2 gap-3">
-        {providers.map(({ id, name, Icon }) => (
+      <div className={`grid gap-3 ${shownProviders.length > 1 ? "grid-cols-2" : "grid-cols-1"}`}>
+        {shownProviders.map(({ id, name, Icon }) => (
           <Button
             key={id}
             type="button"
