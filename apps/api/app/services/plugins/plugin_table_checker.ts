@@ -8,7 +8,7 @@
 
 import app from '@adonisjs/core/services/app'
 import type { Database } from '@adonisjs/lucid/database'
-import type { PluginManifest } from '@saas/plugins-core'
+import { isGlobalPluginTable, type PluginManifest } from '@saas/plugins-core'
 
 /**
  * Why a table is not tenant-scoped, or null when it is.
@@ -35,7 +35,7 @@ async function findTableProblem(db: Database, tableName: string): Promise<string
 
 /**
  * List the declared tables of these plugins that are missing or not tenant-scoped.
- * Tables listed in globalTables are exempt.
+ * The main-app's global tables are exempt: other tiers cannot declare any.
  */
 export async function findUnscopedPluginTables(manifests: PluginManifest[]): Promise<string[]> {
   // Not the db service: it is only set once the app has booted, and this runs while it boots
@@ -44,7 +44,7 @@ export async function findUnscopedPluginTables(manifests: PluginManifest[]): Pro
 
   for (const manifest of manifests) {
     for (const { name } of manifest.tables ?? []) {
-      if (manifest.globalTables?.includes(name)) {
+      if (isGlobalPluginTable(manifest, name)) {
         continue
       }
       const problem = await findTableProblem(db, name)

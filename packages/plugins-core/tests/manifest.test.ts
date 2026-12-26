@@ -1,5 +1,9 @@
 import { describe, it, expect } from 'vitest'
-import { validatePluginManifest, type PluginManifest } from '../src/types/manifest.js'
+import {
+  isGlobalPluginTable,
+  validatePluginManifest,
+  type PluginManifest,
+} from '../src/types/manifest.js'
 import { PluginRegistry } from '../src/registry/plugin_registry.js'
 
 describe('validatePluginManifest', () => {
@@ -543,6 +547,20 @@ describe('validatePluginManifest', () => {
       expect(result.errors.some(e => e.includes('hasTenantId: true'))).toBe(true)
     })
 
+    it('ignores globalTables: a table listed there still needs hasTenantId', () => {
+      const manifest = createBaseManifest({
+        tier: 'B',
+        pluginId: 'test',
+        tables: [{ name: 'plugin_test_data', hasTenantId: false as true }],
+        globalTables: ['plugin_test_data'],
+      })
+
+      const result = validatePluginManifest(manifest)
+
+      expect(result.valid).toBe(false)
+      expect(result.errors.some(e => e.includes('hasTenantId: true'))).toBe(true)
+    })
+
     it('requires app:authz capability for authzNamespace', () => {
       const manifest = createBaseManifest({
         tier: 'B',
@@ -840,5 +858,26 @@ describe('validatePluginManifest', () => {
         `${label} plugins cannot declare requiredEnterpriseFeatures`,
       ])
     })
+  })
+})
+
+describe('isGlobalPluginTable', () => {
+  const table = 'plugin_test_items'
+
+  it('honours globalTables for the main-app', () => {
+    expect(
+      isGlobalPluginTable({ tier: 'main-app', globalTables: [table] } as PluginManifest, table)
+    ).toBe(true)
+  })
+
+  it.each(['A', 'B', 'C'] as const)('ignores globalTables for Tier %s', (tier) => {
+    expect(isGlobalPluginTable({ tier, globalTables: [table] } as PluginManifest, table)).toBe(false)
+  })
+
+  it('is false for a table not listed, or a non-array globalTables', () => {
+    expect(isGlobalPluginTable({ tier: 'main-app', globalTables: [] } as PluginManifest, table)).toBe(false)
+    expect(
+      isGlobalPluginTable({ tier: 'main-app', globalTables: table } as unknown as PluginManifest, table)
+    ).toBe(false)
   })
 })
