@@ -104,33 +104,78 @@ these allowlists for `kind` and `scopes`.
 }
 ```
 
-**Consuming tokens in your plugin (server-side):**
+- A scope with `"required": true` is always granted: it is ticked and cannot be unticked in the
+  form, and `POST /api/v1/auth-tokens` rejects a token of that kind without it.
+- A kind managed by a page of your own sets `"page"` to that page's app path (it must start
+  with `/`), e.g. `"page": "/dashboard/integrations"`. **Profile → Integrations** lists the kinds
+  without `page` and links to the page of the others. Your page manages its tokens through the
+  same `/api/v1/auth-tokens` endpoints.
 
-```typescript
-import type { ServerPluginContext } from '@saas/plugins-core'
+Issued token values have the form `<tenantId>.<secret>`. Only a hash of the secret is stored.
 
-export function register({ routes, authTokens }: ServerPluginContext): void {
-  routes.post('/mcp/search', async (ctx) => {
-    const token = ctx.request.header('authorization')?.replace('Bearer ', '')
-    if (!token) {
-      return ctx.response.status(401).send({ error: 'Unauthorized', message: 'Missing token' })
-    }
+The `authTokens` service of the server context lists, creates, revokes and validates the plugin's
+tokens on behalf of the signed-in member.
 
-    const result = await authTokens.validateToken({
-      tokenValue: token,
-      kind: 'integration',
-      requiredScopes: ['my-plugin:read'],
-    })
+`authTokens.validateToken(ctx, input)` takes the route context first, like every `authTokens` method. It only works in an ordinary (non-public) plugin route, where the request is signed in and bound to a tenant: on a `public: true` route it throws `PluginActorRequiredError`. A token is only valid in the tenant of the request.
 
-    if (!result.valid) {
-      return ctx.response.status(401).send({ error: 'Unauthorized', message: result.error })
-    }
+#### API access with tokens
 
-    // result.tenantId / result.userId are available here
-    // ...
-  })
+A kind that declares `routes` lets its tokens call those API routes without a session. Use it for
+machine callers such as an AI assistant or a desktop app that syncs data:
+
+```json
+{
+  "id": "sync",
+  "title": "Sync tokens",
+  "scopes": [
+    { "id": "my-plugin:read", "label": "Read" },
+    { "id": "my-plugin:write", "label": "Write" }
+  ],
+  "basicAuth": true,
+  "routes": [
+    { "method": "GET", "pattern": "/api/v1/notifications", "scope": null },
+    { "method": "GET", "pattern": "/api/v1/apps/my-plugin/items", "scope": "my-plugin:read" },
+    { "method": "PUT", "pattern": "/api/v1/apps/my-plugin/files/*", "scope": "my-plugin:write" },
+    { "method": "GET", "pattern": "/api/v1/tenants/:id", "scope": null, "tenantParam": "id" }
+  ]
 }
 ```
+
+| Field | Meaning |
+|-------|---------|
+| `method` | `GET`, `POST`, `PUT`, `PATCH` or `DELETE` |
+| `pattern` | The route pattern exactly as the API declares it (`ctx.route.pattern`), wildcards included. A core route, or one of your own plugin routes. Routes of another plugin and admin routes (`/api/v1/admin/...`) are refused |
+| `scope` | One of the kind's scopes, which the token must hold. `null`: any token of the kind |
+| `tenantParam` | Optional. A parameter of `pattern` that must name the token's tenant |
+| `basicAuth` | On the kind, optional. Also accept HTTP Basic credentials, for clients that cannot send another header |
+
+The client sends `Authorization: Bearer <tokenValue>`, or with `basicAuth`
+`Authorization: Basic base64(<any username>:<tokenValue>)`. On every route behind the
+session authentication, such a request is authenticated by the token only, never by the session:
+
+- The token must exist, not be expired, belong to a kind with `routes` of an active plugin, and
+  its owner must still be a member of its tenant. Otherwise: `401` `Unauthorized`.
+- The token's tenant must have its plugin enabled. Otherwise, on every route, core routes
+  included: `403` `PluginDisabled`.
+- The request acts as the token's owner, in the token's tenant. `X-Tenant-ID` and the tenant
+  cookie are ignored.
+- A route that the kind does not list: `403` `TokenRouteDenied`. A token without the route's
+  scope: `403` `TokenScopeMissing`. A `tenantParam` that names another tenant: `403`
+  `TokenTenantMismatch`.
+- CSRF protection does not apply to these requests.
+- Your plugin routes keep their checks: `requiredFeatures` and `roles` apply.
+
+In your handler, `ctx.authToken` is the verified token (`id`, `pluginId`, `kind`, `tenantId`,
+`userId`, `scopes`). It is absent on requests authenticated by a session:
+
+```typescript
+routes.get('/items', async (ctx) => {
+  const viaToken = ctx.authToken !== undefined
+  // ...
+})
+```
+
+Tokens issued before the `<tenantId>.` prefix existed cannot authenticate API requests: issue new ones.
 
 ## Plugin Capabilities
 
@@ -184,7 +229,7 @@ notes_items               ❌ Wrong - missing prefix
 
 ### Tenant Isolation (Required)
 
-Every plugin table **MUST**:
+Every plugin table **MUST**, except the [platform tables](#platform-tables-tier-c) of a Tier C plugin:
 
 1. Have a `tenant_id` column of type INTEGER
 2. Have `tenant_id` as NOT NULL
@@ -219,6 +264,110 @@ async up(): Promise<void> {
   )
 }
 ```
+
+List every table in the manifest `tables`. When the API boots, after the schema version
+check, it runs `app.assert_tenant_scoped_table()` on each of them, except those the main-app
+also lists in `globalTables` (other tiers cannot declare global tables: theirs are checked).
+A table that is missing or not tenant-scoped (no `tenant_id NOT NULL`, RLS not enabled or
+not forced, no policy) stops the API in production. In development and
+test the boot goes on and logs an `ERROR` naming the plugin, the table and what is wrong.
+Ace commands such as `node ace migration:run` do not boot plugins, so they still work on a
+fresh database.
+
+### Platform Tables (Tier C)
+
+Some data belongs to whoever runs the app, not to a workspace: the OAuth clients registered
+with an MCP server, the leads captured on a public page. A Tier C plugin declares such a table
+with `"scope": "platform"`, and requests `core:db:platform` to reach it:
+
+```json
+{
+  "tier": "C",
+  "requestedCapabilities": [
+    { "capability": "core:db:platform", "reason": "Store the registered OAuth clients" }
+  ],
+  "tables": [
+    { "name": "plugin_my-plugin_items", "hasTenantId": true },
+    { "name": "plugin_my-plugin_clients", "scope": "platform" }
+  ]
+}
+```
+
+Manifest validation refuses `"scope": "platform"` in a Tier A, Tier B or main-app plugin, a
+platform table that declares `hasTenantId`, and platform tables without `core:db:platform`.
+Every other table keeps the tenant rules above.
+
+A platform table has no `tenant_id` requirement. Its migration calls
+`app.apply_platform_rls()` with the table and the plugin ID, then checks the result:
+
+```typescript
+async up(): Promise<void> {
+  this.schema.createTable('plugin_my-plugin_clients', (table) => {
+    table.increments('id').primary()
+    table.string('client_id').notNullable().unique()
+    // ... other columns
+  })
+
+  await this.db.rawQuery(
+    `SELECT app.apply_platform_rls('"plugin_my-plugin_clients"'::regclass, 'my-plugin');`
+  )
+  await this.db.rawQuery(
+    `SELECT app.assert_platform_table('"plugin_my-plugin_clients"'::regclass, 'my-plugin');`
+  )
+}
+```
+
+`app.apply_platform_rls()` enables and forces RLS, and creates a single policy that lets rows
+through only when the transaction is the platform context of that plugin. The API opens that
+context in the transactions of `platformDb`, and nowhere else. A tenant request (`ctx.tenantDb`),
+a job's `tenantDb`, the system identity of the core (`app.user_id = 0`) and the platform client
+of another plugin read nothing from the table and cannot write to it.
+
+At boot, the check described above runs `app.assert_platform_table()` on each platform table
+instead of the tenant check. It fails when the table is missing, RLS is not enabled or not
+forced, no policy admits the platform context of the plugin, or a permissive policy admits
+anything else, such as a policy that lets the runtime role read without that context.
+Restrictive policies are accepted: they can only take rows away. Like the tenant check, a
+failure stops the API in production and is logged elsewhere.
+
+`register()` receives `platformDb`. It is `null` unless the plugin is Tier C and was granted
+`core:db:platform`, like the facades of `core`:
+
+```typescript
+import type { ServerPluginContext } from '@saas/plugins-core'
+import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
+
+export function register({ routes, platformDb }: ServerPluginContext): void {
+  routes.post(
+    '/public/oauth/register',
+    async (ctx) => {
+      const client = await platformDb!.transaction(async (trx) => {
+        const db = trx as TransactionClientContract
+        const { rows } = await db.rawQuery(
+          'INSERT INTO "plugin_my-plugin_clients" (client_id) VALUES (?) RETURNING id, client_id',
+          [crypto.randomUUID()]
+        )
+        return rows[0]
+      })
+      ctx.response.created(client)
+    },
+    { public: true, tenantless: true }
+  )
+}
+```
+
+`platformDb` is not bound to a request. It works on `tenantless` routes, in
+[tenantless listeners](#tenantless-listeners) and in [jobs](#background-jobs-appjobs), and on
+any other route. Each `transaction()` is committed when the callback returns and rolled back
+when it throws. Its transaction sees no tenant and no user, so it reaches no tenant row: keep
+using `ctx.tenantDb` or `job.tenantDb` for those. Both commit separately.
+
+It takes a connection from a pool of four shared by every plugin, apart from the connections
+of requests and jobs. Keep the callback short: do not nest calls, and do not await an outbound
+request or anything else than its queries in it.
+
+As everywhere, plugins are trusted code and this is a guard rail, not a sandbox: do not set
+`app.platform_plugin` yourself, as you do not set `app.user_id`.
 
 ### Schema Versioning
 
@@ -276,6 +425,7 @@ The third argument of `routes.get()` and the other methods accepts:
 | Option | Effect |
 |--------|--------|
 | `requiredFeatures: string[]` | The route answers `403` when one of these plugin features is disabled for the tenant |
+| `roles: ('owner' \| 'admin' \| 'member' \| 'viewer')[]` | Private routes only. The caller's role in the tenant must be one of these, or the route answers `403` `RoleRequired`. Registering it on a `public` route fails |
 | `public: true` | Reachable without signing in. The request must name a valid tenant, or it gets `400` `TenantRequired`. If that tenant has not enabled the plugin, it gets `403` `PluginDisabled`. The checked tenant is `ctx.plugin.tenantId`. See [Public Tenant Routes](#public-tenant-routes) |
 | `public: true, tenantless: true` | Public route that serves no tenant. The handler gets neither a tenant nor a `tenantDb`, and must check by itself any tenant it looks up, with [`pluginState.isEnabledForTenant()`](#tenantless-listeners) |
 
@@ -610,6 +760,31 @@ function MyComponent() {
 
 The main-app plugin's `AppProviders` renders inside the auth bridge, so it can call `usePluginAuth()` too.
 
+## Main-App Home Path
+
+The host sends signed-in users to `/dashboard` by default. A `main-app` plugin whose product lives elsewhere, for example its pages under `/app`, sets `homePath` in its design (`src/design.ts`):
+
+```typescript
+export const design: AppDesign = {
+  designId: 'main-app',
+  // ...
+  homePath: '/app',
+}
+```
+
+The host uses it wherever it means "the signed-in home":
+
+- after a password login, an OAuth sign-in, or when an already signed-in user opens `/login` or `/register` without a valid `callbackUrl`/`returnTo`
+- when a non-admin opens an admin page (both the proxy and the admin layout)
+- after creating a team, and when the team page or an admin page is refused
+- the "go to dashboard" buttons that end a flow: email verification, team invitation, cancelled checkout, plugin placeholder pages, the host home page
+
+Navigation entries that name the dashboard page itself (header, user menu, nav models) still link to `/dashboard`.
+
+`homePath` must be a same-site path (`/app`, `/app/library`, `/app?tab=recent`). Other origins, protocol-relative URLs, auth pages (`/login`, `/register`, `/auth/*`, which would loop after login) and admin pages are ignored with an error in the server log, and the host uses `/dashboard`. Safe mode always uses `/dashboard`.
+
+In host code, read it with `useHomePath()` (`@/contexts/home-path-context`) in client components, or `await getHomePath()` (`@/lib/server/home-path`) on the server.
+
 ## Client Entrypoint
 
 Create `src/client.ts` for UI hooks:
@@ -645,6 +820,47 @@ export function register(context: { config?: unknown }): void {
 
 `labelKey` lets the web app translate the label to the language of the user. `label` is the fallback. The filter needs the `ui:filter:nav` capability.
 
+## Main-App Public Pages (Site Root)
+
+The `main-app` plugin can serve pages at the site root without login, such as a landing page at `/` and legal pages. The host renders them on the server with their own metadata.
+
+1. List the exact paths in the design (`src/design.ts`):
+
+```typescript
+export const design: AppDesign = {
+  designId: 'main-app',
+  // ...
+  publicPages: ['/', '/pricing', '/legal', '/privacy'],
+}
+```
+
+2. Export `matchPublicPage` from the client entrypoint (`src/client/index.ts`). It returns the page for a path, or `null`:
+
+```tsx
+const publicPages = {
+  '/': { component: LandingPage, generateMetadata: () => ({ title: 'Acme', description: 'Acme does X' }) },
+  '/legal': {
+    component: LegalPage,
+    generateMetadata: async () => ({ title: 'Legal notice', openGraph: { title: 'Legal notice' } }),
+  },
+}
+
+export function matchPublicPage(pathname: string) {
+  return publicPages[pathname] ?? null
+}
+```
+
+`generateMetadata` is optional and returns a Next.js `Metadata` object (title, description, Open Graph, ...). The host renders no title of its own on these pages, so give each one a title. The component receives no props: it may be an async server component.
+
+Rules:
+
+- A path is exact: lowercase letters, digits and dashes in `/`-separated segments (`/legal/terms`), no trailing slash, no parameters.
+- A path whose first segment belongs to the host is ignored with an error in the server log: `admin`, `api`, `app`, `apps`, `auth`, `billing`, `dashboard`, `forgot-password`, `login`, `p`, `profile`, `register`, `reset-password`, `team`, `tenant`, `verify-email`, and the redirected `book`, `f`, `plugins`, `support`.
+- Only listed paths are public: the proxy lets visitors through to exactly these paths, and every other path still requires a session.
+- Without `'/'` in the list, the host keeps its own home page.
+- In safe mode, no main-app public page is served and `/` shows the host home page.
+- The pages render inside the main-app `AppShell` (area `app`), like the host home page. Use its `pathname` prop to lay them out differently.
+
 ## Internationalization (Required)
 
 All plugins must be i18n-ready by default.
@@ -673,6 +889,24 @@ function MyComponent() {
 `setActiveLocale(locale)` from `@saas/plugins-core` also works and is saved the same way. Avoid reading `getActiveLocale()` during render: the host sets it in an effect, so on the server and on the first client render it is still the default locale.
 
 Optional language packs can be delivered as separate Tier A plugins that add or override locales for one or many plugins (for example, `@plugins/lang-fr`).
+
+### Changing the wording of the skeleton pages (main-app design)
+
+The skeleton's own pages (login, profile, team, billing, admin, ...) use the `skeleton` namespace (`apps/web/lib/i18n/skeleton-translations.ts`). Do not edit that file to change their wording. The main-app design can override any of its keys with `skeletonTranslations`, per locale:
+
+```typescript
+export const design: AppDesign = {
+  // ...
+  skeletonTranslations: {
+    en: { 'user.team': 'Workspace' },
+    fr: { 'user.team': 'Espace de travail' },
+  },
+}
+```
+
+- Overrides are merged over the core catalogs key by key. A key you do not override keeps the core text, and a locale you do not list is unchanged.
+- The server reads them from the design loaded by `loadMainAppDesign()`, uses them in `getServerI18n('skeleton')`, and passes them from the root layout to the client `I18nProvider`, which registers the same catalog before its first render. Server and client render the same text.
+- Safe mode (`SAFE_MODE=1`) ignores them, and so does a design that fails to load: the core text is shown.
 
 ## Server Action Hooks
 
@@ -982,9 +1216,13 @@ Before releasing a plugin, verify:
 - [ ] `plugin.meta.json` has valid pluginId, packageName, version, tier
 - [ ] All capabilities are declared in requestedCapabilities
 - [ ] Tables are prefixed with `plugin_{pluginId}_`
-- [ ] Tables have tenant_id NOT NULL
-- [ ] Migrations call `app.apply_tenant_rls()`
-- [ ] Migrations call `app.assert_tenant_scoped_table()`
+- [ ] Every table is listed in the manifest `tables`
+- [ ] Tenant tables have tenant_id NOT NULL
+- [ ] Migrations call `app.apply_tenant_rls()` on tenant tables
+- [ ] Migrations call `app.assert_tenant_scoped_table()` on tenant tables
+- [ ] Platform tables (Tier C only) declare `"scope": "platform"`, and the plugin requests `core:db:platform`
+- [ ] Migrations call `app.apply_platform_rls()` and `app.assert_platform_table()` on platform tables, with the plugin ID
+- [ ] Platform tables are only queried through `platformDb`
 - [ ] Final migration bumps schema version
 - [ ] Server entrypoint exports `register` function
 - [ ] If using authz, exports `authzResolver` function

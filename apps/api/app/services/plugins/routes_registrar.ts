@@ -14,6 +14,7 @@ import type { MiddlewareFn } from '@adonisjs/core/types/http'
 import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
 import type { PluginManifest } from '@saas/plugins-core'
 import { followNestedTransactions, settleDispatches } from '#utils/rls_transaction'
+import { TENANT_ROLES, type TenantRole } from '#constants/roles'
 import { pluginCapabilityService } from './plugin_capability_service.js'
 
 // Middleware collection type
@@ -170,9 +171,13 @@ async function getMiddlewareCollection(): Promise<MiddlewareCollection> {
  */
 export type RouteHandler = (ctx: HttpContext) => Promise<void> | void
 
+const TENANT_ROLE_VALUES: ReadonlySet<string> = new Set(Object.values(TENANT_ROLES))
+
 export type RouteOptions = {
   middleware?: RouteMiddleware[]
   requiredFeatures?: string[]
+  /** Private routes only: tenant roles allowed to call the route */
+  roles?: TenantRole[]
   public?: boolean
   /**
    * Public routes only: serve the route without resolving a tenant. The handler
@@ -360,6 +365,11 @@ export class RoutesRegistrar {
           `and cannot require features`
       )
     }
+    if (normalizedOptions.public && normalizedOptions.roles?.length) {
+      throw new Error(
+        `Plugin "${this.pluginId}" public route "${normalizedPath}" cannot require roles`
+      )
+    }
 
     return {
       method,
@@ -407,6 +417,7 @@ export class RoutesRegistrar {
           middleware.pluginEnforcement({
             guards: [pluginId],
             requiredFeatures: options.requiredFeatures,
+            roles: options.roles,
           }),
         ]
     route.use([...defaultMiddleware, ...(options.middleware || [])])
@@ -444,9 +455,16 @@ export class RoutesRegistrar {
       }
     }
 
+    const roles = options?.roles ?? []
+    const invalidRole = roles.find((role) => !TENANT_ROLE_VALUES.has(role))
+    if (invalidRole !== undefined) {
+      throw new Error(`Plugin "${this.pluginId}" route requires unknown role "${invalidRole}"`)
+    }
+
     return {
       middleware: options?.middleware ?? [],
       requiredFeatures,
+      roles,
       public: options?.public ?? false,
       tenantless: options?.tenantless ?? false,
     }

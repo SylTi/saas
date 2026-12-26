@@ -9,8 +9,10 @@ import { Providers } from '@/components/providers'
 import { Toaster } from '@/components/ui/sonner'
 import { verifyUserCookie } from '@/lib/cookie-signing'
 import { type Theme, THEME_COOKIE_NAME, DEFAULT_THEME } from '@/lib/theme-config'
-import { getServerLocale } from '@/lib/i18n/server'
+import { getServerLocale, getSkeletonTranslationOverrides } from '@/lib/i18n/server'
 import { isSafeMode } from '@/lib/server/safe-mode'
+import { getMainAppPublicPaths } from '@/lib/server/main-app-public-paths'
+import { getHomePath } from '@/lib/server/home-path'
 import { loadMainAppDesign } from '@saas/config/main-app'
 
 type AppBranding = {
@@ -60,6 +62,8 @@ export default async function RootLayout({
   children: React.ReactNode
 }>): Promise<React.ReactElement> {
   const { title } = await getAppBranding()
+  const mainAppPublicPaths = await getMainAppPublicPaths()
+  const homePath = await getHomePath()
   const cookieStore = await cookies()
   const userInfoCookie = cookieStore.get('user-info')
   const themeCookie = cookieStore.get(THEME_COOKIE_NAME)
@@ -73,6 +77,7 @@ export default async function RootLayout({
     ? themeCookie.value
     : DEFAULT_THEME
   const initialLocale = await getServerLocale()
+  const skeletonTranslations = await getSkeletonTranslationOverrides()
 
   if (userInfoCookie?.value) {
     const userInfo = await verifyUserCookie(userInfoCookie.value)
@@ -87,9 +92,12 @@ export default async function RootLayout({
       <body className="antialiased">
         <Providers
           siteTitle={title}
+          mainAppPublicPaths={mainAppPublicPaths}
+          homePath={homePath}
           initialHasUserInfoCookie={hasVerifiedUserCookie}
           initialUserRole={initialUserRole}
           initialLocale={initialLocale}
+          skeletonTranslations={skeletonTranslations}
           serverSafeMode={serverSafeMode}
           initialTheme={initialTheme}
         >

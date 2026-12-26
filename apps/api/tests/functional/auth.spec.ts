@@ -177,6 +177,31 @@ test.group('Auth API', (group) => {
     assert.equal(await update({ avatarUrl: null }), 'Ada')
     assert.isNull(await update({ fullName: '' }))
   })
+
+  test('a page showing another account cannot act as the signed-in one', async ({ assert }) => {
+    // A tab still shows the first account after the second signed in from another tab
+    const { user: shown } = await createUserAndLogin(`${uniqueId()}@example.com`, 'password123')
+    const { user: signedIn, cookies } = await createUserAndLogin(
+      `${uniqueId()}@example.com`,
+      'password123'
+    )
+
+    const refused = await request(BASE_URL)
+      .put(`/api/v1/auth/profile?expectedUserId=${shown.id}`)
+      .set('Cookie', cookies)
+      .send({ fullName: 'Typed for the first account' })
+      .expect(403)
+
+    assert.equal(refused.body.error, 'AccountChanged')
+    await signedIn.refresh()
+    assert.equal(signedIn.fullName, 'Test User')
+
+    await request(BASE_URL)
+      .put(`/api/v1/auth/profile?expectedUserId=${signedIn.id}`)
+      .set('Cookie', cookies)
+      .send({ fullName: 'Ada' })
+      .expect(200)
+  })
 })
 
 test.group('Session revocation', (group) => {
@@ -331,6 +356,18 @@ test.group('Session revocation', (group) => {
     const userInfo = cookies.find((cookie) => cookie.startsWith('user-info='))
 
     assert.match(userInfo ?? '', /HttpOnly/i)
+  })
+
+  test('the session and user-info cookies are host-only', async ({ assert }) => {
+    // A Domain attribute naming another host (e.g. localhost) makes the browser refuse the cookie
+    // when the app is opened on 127.0.0.1; host-only cookies are shared across ports anyway.
+    const { cookies } = await createUserAndLogin(`${uniqueId()}@example.com`, 'password123')
+
+    for (const name of ['adonis-session=', 'user-info=']) {
+      const cookie = cookies.find((value) => value.startsWith(name))
+      assert.exists(cookie, name)
+      assert.notMatch(cookie!, /;\s*domain=/i)
+    }
   })
 })
 

@@ -28,3 +28,13 @@ it.each(['en', 'fr'])('renders the %s sign-in title before hydration', (locale) 
     ?? SKELETON_TRANSLATIONS.en['auth.login.pageTitle']
   expect(new DOMParser().parseFromString(html, 'text/html').title).toBe(expected)
 })
+
+it('leaves the title to the metadata of a main-app public page', () => {
+  pathname.mockReturnValue('/legal')
+  const html = renderToStaticMarkup(
+    <I18nProvider>
+      <DocumentTitle siteTitle="Workshop" pagesWithOwnTitle={['/legal']} />
+    </I18nProvider>
+  )
+  expect(html).toBe('')
+})
