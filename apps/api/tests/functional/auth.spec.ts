@@ -332,6 +332,18 @@ test.group('Session revocation', (group) => {
 
     assert.match(userInfo ?? '', /HttpOnly/i)
   })
+
+  test('the session and user-info cookies are host-only', async ({ assert }) => {
+    // A Domain attribute naming another host (e.g. localhost) makes the browser refuse the cookie
+    // when the app is opened on 127.0.0.1; host-only cookies are shared across ports anyway.
+    const { cookies } = await createUserAndLogin(`${uniqueId()}@example.com`, 'password123')
+
+    for (const name of ['adonis-session=', 'user-info=']) {
+      const cookie = cookies.find((value) => value.startsWith(name))
+      assert.exists(cookie, name)
+      assert.notMatch(cookie!, /;\s*domain=/i)
+    }
+  })
 })
 
 test.group('Registration', (group) => {
