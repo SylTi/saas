@@ -13,6 +13,7 @@ import { getServerLocale, getSkeletonTranslationOverrides } from '@/lib/i18n/ser
 import { isSafeMode } from '@/lib/server/safe-mode'
 import { getMainAppPublicPaths } from '@/lib/server/main-app-public-paths'
 import { getHomePath } from '@/lib/server/home-path'
+import { loadPageChromePaths } from '@/lib/server/page-chrome'
 import { loadMainAppDesign } from '@saas/config/main-app'
 
 type AppBranding = {
@@ -78,6 +79,7 @@ export default async function RootLayout({
     : DEFAULT_THEME
   const initialLocale = await getServerLocale()
   const skeletonTranslations = await getSkeletonTranslationOverrides()
+  const { fullPagePaths, headerlessPaths } = await loadPageChromePaths()
 
   if (userInfoCookie?.value) {
     const userInfo = await verifyUserCookie(userInfoCookie.value)
@@ -100,6 +102,8 @@ export default async function RootLayout({
           skeletonTranslations={skeletonTranslations}
           serverSafeMode={serverSafeMode}
           initialTheme={initialTheme}
+          fullPagePaths={fullPagePaths}
+          headerlessPaths={headerlessPaths}
         >
           {/* Header is rendered inside Providers (needs context) but outside ShellWrapper */}
           {/* Only page content goes through ShellWrapper for area-specific layouts */}

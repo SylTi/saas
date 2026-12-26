@@ -861,6 +861,23 @@ Rules:
 - In safe mode, no main-app public page is served and `/` shows the host home page.
 - The pages render inside the main-app `AppShell` (area `app`), like the host home page. Use its `pathname` prop to lay them out differently.
 
+## Page Chrome (Main-App Design)
+
+The skeleton renders its header and the area shell (`AppShell`, `authOverride.shell`, ...) around every page. A main-app design can turn them off for some pages:
+
+```typescript
+export const design: AppDesign = {
+  // ...
+  fullPagePaths: ['/', '/workspace/*'], // the page draws the whole screen: no header, no shell
+  headerlessPaths: ['/login'],          // no skeleton header; the area shell still applies
+}
+```
+
+- A pattern is an exact path (`/pricing`) or a subtree (`/workspace/*` matches `/workspace` and everything below it).
+- The web app reads both lists on the server, so the first render has the right chrome.
+- Full-page paths keep the app-level providers (`AppProviders`, auth, design) but render outside `NavigationProvider`.
+- Invalid patterns are ignored with a logged error. Safe mode ignores both lists.
+
 ## Internationalization (Required)
 
 All plugins must be i18n-ready by default.

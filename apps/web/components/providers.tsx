@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useState, type ReactNode, type ComponentType } from 'react'
+import { usePathname } from 'next/navigation'
 import type { UserDTO } from '@saas/shared'
 import type { AppDesign, PluginTranslations } from '@saas/plugins-core'
 import { AuthProvider } from '@/contexts/auth-context'
@@ -15,6 +16,7 @@ import { DocumentTitle } from '@/components/document-title'
 import { SessionErrorNotice } from '@/components/session-error-notice'
 import { loadMainAppClientDesign } from '@saas/config/main-app/client'
 import { type Theme } from '@/lib/theme-config'
+import { matchesPathPattern } from '@/lib/routing/path-pattern'
 
 /**
  * Type for plugin's AppProviders component.
@@ -55,6 +57,10 @@ interface ProvidersProps {
    * Skeleton wording overrides of the main-app design, resolved on the server.
    */
   skeletonTranslations?: PluginTranslations
+  /** Design `fullPagePaths`, read on the server: no header, no shell. */
+  fullPagePaths?: string[]
+  /** Design `headerlessPaths`, read on the server: shell but no header. */
+  headerlessPaths?: string[]
 }
 
 /**
@@ -73,6 +79,8 @@ interface ProvidersProps {
  * Layout structure:
  * - Header: Outside ShellWrapper but inside NavigationProvider (needs nav context)
  * - ShellWrapper: Only wraps page content, applies area-specific layouts
+ * - fullPagePaths: page rendered without Header, NavigationProvider and ShellWrapper
+ * - headerlessPaths: page rendered without Header
  *
  * Safe mode:
  * - serverSafeMode comes from server's SAFE_MODE env var check
@@ -87,7 +95,11 @@ export function Providers(props: ProvidersProps): React.ReactElement {
     initialLocale,
     serverSafeMode,
     skeletonTranslations,
+    fullPagePaths = [],
+    headerlessPaths = [],
   } = props
+
+  const pathname = usePathname()
 
   const [clientDesign, setClientDesign] = useState<AppDesign | null>(null)
 
@@ -124,14 +136,16 @@ export function Providers(props: ProvidersProps): React.ReactElement {
   // Providers below the plugin's AppProviders
   const appContent = (
     <DesignProvider design={clientDesign} serverSafeMode={serverSafeMode}>
-      <NavigationProvider>
-        {/* Header needs NavigationContext but must be OUTSIDE ShellWrapper */}
-        <Header />
-        {/* Only page content goes through ShellWrapper for area-specific layouts */}
-        <ShellWrapper>
-          {children}
-        </ShellWrapper>
-      </NavigationProvider>
+      {matchesPathPattern(pathname, fullPagePaths) ? children : (
+        <NavigationProvider>
+          {/* Header needs NavigationContext but must be OUTSIDE ShellWrapper */}
+          {!matchesPathPattern(pathname, headerlessPaths) && <Header />}
+          {/* Only page content goes through ShellWrapper for area-specific layouts */}
+          <ShellWrapper>
+            {children}
+          </ShellWrapper>
+        </NavigationProvider>
+      )}
     </DesignProvider>
   )
 
