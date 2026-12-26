@@ -45,6 +45,8 @@ export interface PluginAuthTokenScope {
   description?: string
   /** Whether this scope is checked by default */
   defaultChecked?: boolean
+  /** Always granted: required at issuance and cannot be unticked in the UI */
+  required?: boolean
 }
 
 /**
@@ -65,6 +67,11 @@ export interface PluginAuthTokenKind {
   emptyMessage?: string
   /** Optional revoke confirmation message */
   revokeMessage?: string
+  /**
+   * App path of the page where this kind's tokens are managed (e.g. "/dashboard/assistants").
+   * Profile → Integrations links to that page instead of listing the kind.
+   */
+  page?: string
   /** Allowed scopes for this token kind */
   scopes: PluginAuthTokenScope[]
 }
@@ -548,6 +555,13 @@ function validateAuthTokens(
         }
       }
 
+      if (
+        kind.page !== undefined &&
+        (typeof kind.page !== 'string' || !kind.page.startsWith('/') || kind.page.startsWith('//'))
+      ) {
+        errors.push('authTokens.kinds[].page must be an app path starting with "/" if provided')
+      }
+
       if (!Array.isArray(kind.scopes) || kind.scopes.length === 0) {
         errors.push(`authTokens.kinds["${kind.id ?? 'unknown'}"].scopes must be a non-empty array`)
         continue
@@ -580,6 +594,10 @@ function validateAuthTokens(
 
         if (scope.defaultChecked !== undefined && typeof scope.defaultChecked !== 'boolean') {
           errors.push('authTokens.kinds[].scopes[].defaultChecked must be a boolean if provided')
+        }
+
+        if (scope.required !== undefined && typeof scope.required !== 'boolean') {
+          errors.push('authTokens.kinds[].scopes[].required must be a boolean if provided')
         }
       }
     }

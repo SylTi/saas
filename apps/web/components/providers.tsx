@@ -28,6 +28,8 @@ type PluginAppProvidersComponent = ComponentType<{ children: ReactNode }>
  */
 interface ProvidersProps {
   siteTitle: string
+  /** Main-app public pages, whose metadata gives the document title */
+  mainAppPublicPaths?: string[]
   /** Signed-in home resolved on the server */
   homePath: string
   /** Page content to be wrapped by ShellWrapper */
@@ -137,7 +139,7 @@ export function Providers(props: ProvidersProps): React.ReactElement {
 
   return (
     <I18nProvider initialLocale={initialLocale}>
-      <DocumentTitle siteTitle={props.siteTitle} />
+      <DocumentTitle siteTitle={props.siteTitle} pagesWithOwnTitle={props.mainAppPublicPaths} />
       <HomePathProvider value={props.homePath}>
         <FrameworkProvider>
           {PluginAppProviders ? (

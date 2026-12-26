@@ -15,7 +15,7 @@ import { useI18n } from '@/contexts/i18n-context'
 import { useHomePath } from '@/contexts/home-path-context'
 import type { InvitationDetailsDTO } from '@saas/shared'
 
-type InviteState = 'loading' | 'loaded' | 'accepting' | 'accepted' | 'declined' | 'error' | 'no-token' | 'login-required'
+type InviteState = 'loading' | 'loaded' | 'accepting' | 'declining' | 'accepted' | 'declined' | 'error' | 'no-token' | 'login-required'
 
 /** Renders nothing when the account of the inviter was deleted */
 function InviterDetails({
@@ -107,6 +107,7 @@ function InviteContent(): React.ReactElement {
   const handleDecline = async (): Promise<void> => {
     if (!token) return
 
+    setState('declining')
     try {
       await invitationsApi.decline(token)
       setState('declined')
@@ -249,7 +250,7 @@ function InviteContent(): React.ReactElement {
     )
   }
 
-  // state === 'loaded' || state === 'accepting'
+  // state === 'loaded' || state === 'accepting' || state === 'declining'
   return (
     <div className="flex min-h-screen items-center justify-center p-4">
       <Card className="w-full max-w-md">
@@ -272,14 +273,14 @@ function InviteContent(): React.ReactElement {
               variant="outline"
               className="flex-1"
               onClick={handleDecline}
-              disabled={state === 'accepting'}
+              disabled={state === 'accepting' || state === 'declining'}
             >
               {t('tenantInvite.decline')}
             </Button>
             <Button
               className="flex-1"
               onClick={handleAccept}
-              disabled={state === 'accepting'}
+              disabled={state === 'accepting' || state === 'declining'}
             >
               {state === 'accepting' ? (
                 <>

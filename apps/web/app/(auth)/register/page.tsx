@@ -123,7 +123,7 @@ function RegisterForm(): React.ReactElement {
             />
             {errors.fullName && (
               <p className="mt-1 text-sm text-destructive">
-                {errors.fullName.message}
+                {t(errors.fullName.message ?? "")}
               </p>
             )}
           </div>
@@ -139,7 +139,7 @@ function RegisterForm(): React.ReactElement {
             />
             {errors.email && (
               <p className="mt-1 text-sm text-destructive">
-                {errors.email.message}
+                {t(errors.email.message ?? "")}
               </p>
             )}
           </div>
@@ -155,7 +155,7 @@ function RegisterForm(): React.ReactElement {
             />
             {errors.password && (
               <p className="mt-1 text-sm text-destructive">
-                {errors.password.message}
+                {t(errors.password.message ?? "")}
               </p>
             )}
           </div>
@@ -171,7 +171,7 @@ function RegisterForm(): React.ReactElement {
             />
             {errors.passwordConfirmation && (
               <p className="mt-1 text-sm text-destructive">
-                {errors.passwordConfirmation.message}
+                {t(errors.passwordConfirmation.message ?? "")}
               </p>
             )}
           </div>

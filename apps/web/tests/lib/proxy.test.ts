@@ -192,4 +192,25 @@ describe('proxy auth verification', () => {
 
     expect(response.headers.get('location')).toContain('/login?returnTo=%2Fprofile')
   })
+
+  it('serves the public pages of the main-app design to visitors without a session', async () => {
+    loadMainAppDesign.mockResolvedValue({ publicPages: ['/legal'] })
+
+    const response = await proxy(createRequest('/legal'))
+
+    expect(response.status).toBe(200)
+    expect(global.fetch).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['a path below a public page', '/legal/archive', ['/legal']],
+    ['a host route declared public', '/dashboard', ['/dashboard']],
+  ])('requires a session for %s', async (_name, path, publicPages) => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    loadMainAppDesign.mockResolvedValue({ publicPages })
+
+    const response = await proxy(createRequest(path))
+
+    expect(response.headers.get('location')).toContain(`/login?returnTo=${encodeURIComponent(path)}`)
+  })
 })
