@@ -1,7 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import AdminLayout from '@/app/admin/layout'
 
-const { verifySession } = vi.hoisted(() => ({ verifySession: vi.fn() }))
+const { verifySession, loadMainAppDesign } = vi.hoisted(() => ({
+  verifySession: vi.fn(),
+  loadMainAppDesign: vi.fn(),
+}))
+vi.mock('@saas/config/main-app', () => ({ loadMainAppDesign }))
 vi.mock('@/lib/server/auth', () => ({ verifySession }))
 vi.mock('next/navigation', () => ({
   redirect: (url: string): never => {
@@ -10,7 +14,10 @@ vi.mock('next/navigation', () => ({
 }))
 
 describe('admin layout', () => {
-  beforeEach(() => verifySession.mockReset())
+  beforeEach(() => {
+    verifySession.mockReset()
+    loadMainAppDesign.mockReset().mockResolvedValue({})
+  })
 
   it('shows the page to an administrator', async () => {
     verifySession.mockResolvedValue({ status: 'authenticated', user: { role: 'admin' } })
@@ -28,5 +35,11 @@ describe('admin layout', () => {
   ])('refuses %j', async (session, outcome) => {
     verifySession.mockResolvedValue(session)
     await expect(AdminLayout({ children: 'admin page' })).rejects.toThrow(outcome)
+  })
+
+  it('sends a non-administrator to the home path of the design', async () => {
+    loadMainAppDesign.mockResolvedValue({ homePath: '/app' })
+    verifySession.mockResolvedValue({ status: 'authenticated', user: { role: 'user' } })
+    await expect(AdminLayout({ children: 'admin page' })).rejects.toThrow('redirect:/app')
   })
 })

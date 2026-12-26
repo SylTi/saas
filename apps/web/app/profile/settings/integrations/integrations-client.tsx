@@ -1,6 +1,7 @@
 "use client"
 
 import { useCallback, useEffect, useMemo, useState } from "react"
+import Link from "next/link"
 import { AlertTriangle, Check, Copy, Loader2, Trash2 } from "lucide-react"
 import { toast } from "sonner"
 import type { PluginAuthTokenKind } from "@saas/plugins-core"
@@ -37,6 +38,8 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@saas/ui/tabs"
 interface IntegrationsClientProps {
   pluginId: string;
   tokenKinds: PluginAuthTokenKind[];
+  /** Kinds managed on their own page, which this screen links to. */
+  linkedKinds?: (PluginAuthTokenKind & { page: string })[];
   appName: string;
 }
 
@@ -67,6 +70,7 @@ function buildInitialRecord<T>(
 export default function IntegrationsClient({
   pluginId,
   tokenKinds,
+  linkedKinds = [],
   appName,
 }: IntegrationsClientProps): React.ReactElement {
   const { locale, t } = useI18n("skeleton")
@@ -149,7 +153,7 @@ export default function IntegrationsClient({
     setCopied(false)
     setSelectedScopes(
       kindConfig?.scopes
-        .filter((scope) => scope.defaultChecked)
+        .filter((scope) => scope.required || scope.defaultChecked)
         .map((scope) => scope.id) ?? [],
     )
   }, [tokenKindsById])
@@ -290,12 +294,32 @@ export default function IntegrationsClient({
         {t("integrations.subtitle", { appName })}
       </p>
 
-      {tokenKinds.length === 0 ? (
-        <Card className="mt-6">
-          <CardContent className="py-10 text-center text-sm text-muted-foreground">
-            {t("integrations.noneConfigured")}
-          </CardContent>
+      {linkedKinds.map((kind) => (
+        <Card key={kind.id} className="mt-6">
+          <CardHeader>
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <CardTitle>{kind.title}</CardTitle>
+                {kind.description && (
+                  <CardDescription>{kind.description}</CardDescription>
+                )}
+              </div>
+              <Button asChild variant="outline">
+                <Link href={kind.page}>{t("integrations.open")}</Link>
+              </Button>
+            </div>
+          </CardHeader>
         </Card>
+      ))}
+
+      {tokenKinds.length === 0 ? (
+        linkedKinds.length === 0 && (
+          <Card className="mt-6">
+            <CardContent className="py-10 text-center text-sm text-muted-foreground">
+              {t("integrations.noneConfigured")}
+            </CardContent>
+          </Card>
+        )
       ) : (
         <Tabs value={activeKind} onValueChange={setActiveKind} className="mt-6">
           <TabsList>
@@ -474,6 +498,7 @@ export default function IntegrationsClient({
                             <input
                               type="checkbox"
                               checked={checked}
+                              disabled={scope.required}
                               onChange={() => handleToggleScope(scope.id)}
                               className="mt-1 h-4 w-4"
                             />

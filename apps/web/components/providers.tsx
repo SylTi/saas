@@ -8,6 +8,7 @@ import { DesignProvider } from '@/contexts/design-context'
 import { NavigationProvider } from '@/contexts/navigation-context'
 import { FrameworkProvider, FrameworkAuthSync } from '@/contexts/framework-context'
 import { I18nProvider } from '@/contexts/i18n-context'
+import { HomePathProvider } from '@/contexts/home-path-context'
 import { ShellWrapper } from '@/components/shells/shell-wrapper'
 import { Header } from '@/components/header'
 import { DocumentTitle } from '@/components/document-title'
@@ -27,6 +28,10 @@ type PluginAppProvidersComponent = ComponentType<{ children: ReactNode }>
  */
 interface ProvidersProps {
   siteTitle: string
+  /** Main-app public pages, whose metadata gives the document title */
+  mainAppPublicPaths?: string[]
+  /** Signed-in home resolved on the server */
+  homePath: string
   /** Page content to be wrapped by ShellWrapper */
   children: ReactNode
   initialHasUserInfoCookie?: boolean
@@ -139,16 +144,18 @@ export function Providers(props: ProvidersProps): React.ReactElement {
 
   return (
     <I18nProvider initialLocale={initialLocale} skeletonTranslations={skeletonTranslations}>
-      <DocumentTitle siteTitle={props.siteTitle} />
-      <FrameworkProvider>
-        {PluginAppProviders ? (
-          <PluginAppProviders>
-            {coreProviders}
-          </PluginAppProviders>
-        ) : (
-          coreProviders
-        )}
-      </FrameworkProvider>
+      <DocumentTitle siteTitle={props.siteTitle} pagesWithOwnTitle={props.mainAppPublicPaths} />
+      <HomePathProvider value={props.homePath}>
+        <FrameworkProvider>
+          {PluginAppProviders ? (
+            <PluginAppProviders>
+              {coreProviders}
+            </PluginAppProviders>
+          ) : (
+            coreProviders
+          )}
+        </FrameworkProvider>
+      </HomePathProvider>
     </I18nProvider>
   )
 }

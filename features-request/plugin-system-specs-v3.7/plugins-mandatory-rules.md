@@ -193,6 +193,13 @@ A plugin may create a global table **only if** all conditions are met:
 
 If any are missing: **security defect**.
 
+### 6.3 Platform tables (Tier C)
+A Tier C plugin may own tables that belong to the whole app instead of a tenant, without
+`globalTables`: it declares them with `"scope": "platform"` and requests `core:db:platform`.
+They have no `tenant_id`, but RLS stays enabled and forced, with a single policy from
+`app.apply_platform_rls(T, pluginId)` that only admits the plugin's platform client
+(`platformDb`). See section 6.6 of the Tier C spec.
+
 ---
 
 ## 7) Mandatory invariants for any tenant-scoped plugin table
@@ -242,13 +249,20 @@ If your app requires membership checks, policies should also include:
 - Migrations must call:
   - `app.apply_tenant_rls(T)`
   - `app.assert_tenant_scoped_table(T)`
+  - for a platform table: `app.apply_platform_rls(T, pluginId)` and `app.assert_platform_table(T, pluginId)`
 - If a plugin forgets `tenant_id` or policies: migration fails.
 
 2) **Database defaults + RLS policies** (secondary)
 - Default tenant_id reduces footguns.
 - RLS policies enforce tenant correctness even if app code tries to set a different tenant_id.
 
-3) **CI schema audit** (backstop)
+3) **Boot-time check** (backstop)
+- At API boot, every table in a plugin manifest's `tables` (minus `globalTables`) must exist
+  and pass `app.assert_tenant_scoped_table(T)`, or `app.assert_platform_table(T, pluginId)`
+  for a platform table.
+- Production refuses to start otherwise; development and test log an error.
+
+4) **CI schema audit** (backstop)
 - CI runs a query against `pg_catalog` to ensure no tenant-scoped tables violate invariants.
 
 ---
