@@ -234,6 +234,41 @@ describe('validatePluginManifest', () => {
       expect(result.valid).toBe(true)
     })
 
+    it('accepts a boolean required flag on a scope and rejects any other value', () => {
+      const scope: Record<string, unknown> = { id: 'mcp:read', label: 'Read', required: true }
+      const manifest = createBaseManifest({
+        authTokens: {
+          kinds: [{ id: 'integration', title: 'Integration tokens', scopes: [scope as never] }],
+        },
+      })
+
+      expect(validatePluginManifest(manifest).valid).toBe(true)
+
+      scope.required = 'yes'
+      const result = validatePluginManifest(manifest)
+      expect(result.valid).toBe(false)
+      expect(result.errors.some(e => e.includes('required must be a boolean'))).toBe(true)
+    })
+
+    it('accepts a kind page that is an app path and rejects any other value', () => {
+      const kind: Record<string, unknown> = {
+        id: 'integration',
+        title: 'Integration tokens',
+        page: '/dashboard/integrations',
+        scopes: [{ id: 'mcp:read', label: 'Read' }],
+      }
+      const manifest = createBaseManifest({ authTokens: { kinds: [kind as never] } })
+
+      expect(validatePluginManifest(manifest).valid).toBe(true)
+
+      for (const page of ['dashboard/integrations', 'https://example.com/x', '//example.com', '', 42]) {
+        kind.page = page
+        const result = validatePluginManifest(manifest)
+        expect(result.valid).toBe(false)
+        expect(result.errors.some(e => e.includes('page must be an app path'))).toBe(true)
+      }
+    })
+
     it('rejects authTokens when kinds array is empty', () => {
       const manifest = createBaseManifest({
         authTokens: {
