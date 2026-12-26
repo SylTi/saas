@@ -294,6 +294,29 @@ export interface AppDesign {
   headerOverride?: HeaderOverride
 
   /**
+   * Paths of pages the main-app plugin serves at the site root without login,
+   * such as `['/', '/pricing', '/legal']`.
+   *
+   * Each path is exact: lowercase letters, digits and dashes in `/`-separated
+   * segments. A path whose first segment belongs to the host (login, dashboard,
+   * admin, api, ...) is ignored with an error, as is any malformed path. The page
+   * itself comes from `matchPublicPage(path)` in the plugin's client module.
+   * Without `'/'`, the host keeps its own home page.
+   */
+  publicPages?: string[]
+
+  /**
+   * Where the host sends a signed-in user: after login, registration or OAuth
+   * sign-in, and away from pages they cannot use (admin pages for non-admins).
+   * Default: `'/dashboard'`.
+   *
+   * Must be a same-site path such as `'/app'`, outside the auth and admin pages;
+   * any other value is ignored with an error. Links that name the dashboard page
+   * itself (navigation entries) still point to `/dashboard`.
+   */
+  homePath?: string
+
+  /**
    * Shell overrides for different areas (alternative to specific overrides).
    * If not provided, default shells are used.
    * @deprecated Use AppShell, adminOverride, authOverride instead.

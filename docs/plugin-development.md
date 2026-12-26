@@ -104,10 +104,19 @@ these allowlists for `kind` and `scopes`.
 }
 ```
 
+- A scope with `"required": true` is always granted: it is ticked and cannot be unticked in the
+  form, and `POST /api/v1/auth-tokens` rejects a token of that kind without it.
+- A kind managed by a page of your own sets `"page"` to that page's app path (it must start
+  with `/`), e.g. `"page": "/dashboard/integrations"`. **Profile → Integrations** lists the kinds
+  without `page` and links to the page of the others. Your page manages its tokens through the
+  same `/api/v1/auth-tokens` endpoints.
+
 Issued token values have the form `<tenantId>.<secret>`. Only a hash of the secret is stored.
 
 The `authTokens` service of the server context lists, creates, revokes and validates the plugin's
 tokens on behalf of the signed-in member.
+
+`authTokens.validateToken(ctx, input)` takes the route context first, like every `authTokens` method. It only works in an ordinary (non-public) plugin route, where the request is signed in and bound to a tenant: on a `public: true` route it throws `PluginActorRequiredError`. A token is only valid in the tenant of the request.
 
 #### API access with tokens
 
@@ -628,6 +637,31 @@ function MyComponent() {
 }
 ```
 
+## Main-App Home Path
+
+The host sends signed-in users to `/dashboard` by default. A `main-app` plugin whose product lives elsewhere, for example its pages under `/app`, sets `homePath` in its design (`src/design.ts`):
+
+```typescript
+export const design: AppDesign = {
+  designId: 'main-app',
+  // ...
+  homePath: '/app',
+}
+```
+
+The host uses it wherever it means "the signed-in home":
+
+- after a password login, an OAuth sign-in, or when an already signed-in user opens `/login` or `/register` without a valid `callbackUrl`/`returnTo`
+- when a non-admin opens an admin page (both the proxy and the admin layout)
+- after creating a team, and when the team page or an admin page is refused
+- the "go to dashboard" buttons that end a flow: email verification, team invitation, cancelled checkout, plugin placeholder pages, the host home page
+
+Navigation entries that name the dashboard page itself (header, user menu, nav models) still link to `/dashboard`.
+
+`homePath` must be a same-site path (`/app`, `/app/library`, `/app?tab=recent`). Other origins, protocol-relative URLs, auth pages (`/login`, `/register`, `/auth/*`, which would loop after login) and admin pages are ignored with an error in the server log, and the host uses `/dashboard`. Safe mode always uses `/dashboard`.
+
+In host code, read it with `useHomePath()` (`@/contexts/home-path-context`) in client components, or `await getHomePath()` (`@/lib/server/home-path`) on the server.
+
 ## Client Entrypoint
 
 Create `src/client.ts` for UI hooks:
@@ -662,6 +696,47 @@ export function register(context: { config?: unknown }): void {
 ```
 
 `labelKey` lets the web app translate the label to the language of the user. `label` is the fallback. The filter needs the `ui:filter:nav` capability.
+
+## Main-App Public Pages (Site Root)
+
+The `main-app` plugin can serve pages at the site root without login, such as a landing page at `/` and legal pages. The host renders them on the server with their own metadata.
+
+1. List the exact paths in the design (`src/design.ts`):
+
+```typescript
+export const design: AppDesign = {
+  designId: 'main-app',
+  // ...
+  publicPages: ['/', '/pricing', '/legal', '/privacy'],
+}
+```
+
+2. Export `matchPublicPage` from the client entrypoint (`src/client/index.ts`). It returns the page for a path, or `null`:
+
+```tsx
+const publicPages = {
+  '/': { component: LandingPage, generateMetadata: () => ({ title: 'Acme', description: 'Acme does X' }) },
+  '/legal': {
+    component: LegalPage,
+    generateMetadata: async () => ({ title: 'Legal notice', openGraph: { title: 'Legal notice' } }),
+  },
+}
+
+export function matchPublicPage(pathname: string) {
+  return publicPages[pathname] ?? null
+}
+```
+
+`generateMetadata` is optional and returns a Next.js `Metadata` object (title, description, Open Graph, ...). The host renders no title of its own on these pages, so give each one a title. The component receives no props: it may be an async server component.
+
+Rules:
+
+- A path is exact: lowercase letters, digits and dashes in `/`-separated segments (`/legal/terms`), no trailing slash, no parameters.
+- A path whose first segment belongs to the host is ignored with an error in the server log: `admin`, `api`, `app`, `apps`, `auth`, `billing`, `dashboard`, `forgot-password`, `login`, `p`, `profile`, `register`, `reset-password`, `team`, `tenant`, `verify-email`, and the redirected `book`, `f`, `plugins`, `support`.
+- Only listed paths are public: the proxy lets visitors through to exactly these paths, and every other path still requires a session.
+- Without `'/'` in the list, the host keeps its own home page.
+- In safe mode, no main-app public page is served and `/` shows the host home page.
+- The pages render inside the main-app `AppShell` (area `app`), like the host home page. Use its `pathname` prop to lay them out differently.
 
 ## Internationalization (Required)
 

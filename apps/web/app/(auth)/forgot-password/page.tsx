@@ -83,7 +83,7 @@ export default function ForgotPasswordPage(): React.ReactElement {
             className="mt-1"
           />
           {errors.email && (
-            <p className="mt-1 text-sm text-destructive">{errors.email.message}</p>
+            <p className="mt-1 text-sm text-destructive">{t(errors.email.message ?? '')}</p>
           )}
         </div>
 
