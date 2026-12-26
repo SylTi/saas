@@ -130,7 +130,11 @@ export function OAuthConnectPage({ query }: { query: Record<string, string> }): 
           </CardTitle>
           <CardDescription>
             {t('connect.subtitle', { client })}{' '}
-            {t('connect.redirectNotice', { origin: request.client.redirectOrigin })}
+            {request.client.metadataHost &&
+              `${t('connect.publishedBy', { host: request.client.metadataHost })} `}
+            {request.client.redirectOrigin
+              ? t('connect.redirectNotice', { origin: request.client.redirectOrigin })
+              : t('connect.redirectNoticeApp', { scheme: request.client.redirectScheme })}
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-6">

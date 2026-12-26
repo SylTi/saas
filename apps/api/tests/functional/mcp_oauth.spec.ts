@@ -45,6 +45,15 @@ const documents: Record<string, Record<string, unknown>> = {
     client_name: 'Metadata client',
     redirect_uris: [REDIRECT_URI],
   },
+  'phishing': {
+    client_id: documentUrl('phishing'),
+    client_name: 'Trusted assistant',
+    redirect_uris: ['https://evil.example/phish'],
+  },
+  'app': {
+    client_id: documentUrl('app'),
+    redirect_uris: ['cursor://anysphere.cursor-mcp/oauth/callback'],
+  },
   'other-id': { client_id: 'https://elsewhere.example/client.json', redirect_uris: [REDIRECT_URI] },
   'confidential': {
     client_id: documentUrl('confidential'),
@@ -188,15 +197,19 @@ test.group('MCP OAuth server', (group) => {
       assert.equal(response.body.error, error ?? 'invalid_redirect_uri')
     })
 
-  test('dynamic registration is limited per address', async ({ assert }) => {
-    for (let registered = 0; registered < 10; registered++) {
-      const response = await registerClient()
-      assert.equal(response.status, 201)
-    }
+  test('dynamic registration is limited per network, even for concurrent requests', async ({
+    assert,
+  }) => {
+    // Different addresses of one IPv6 /64, at once; the test client is a trusted proxy
+    const from = (ip: string): request.Test => registerClient().set('X-Forwarded-For', ip)
+    const responses = await Promise.all(
+      Array.from({ length: 15 }, (_, i) => from(`2001:db8:1:2::${(i + 1).toString(16)}`))
+    )
+    const statuses = responses.map(({ status }) => status)
 
-    const refused = await registerClient()
-
-    assert.equal(refused.status, 429)
+    assert.equal(statuses.filter((status) => status === 201).length, 10)
+    assert.equal(statuses.filter((status) => status === 429).length, 5)
+    await from('2001:db8:1:3::1').expect(201)
   })
 
   test('a client metadata document is fetched and checked', async ({ assert }) => {
@@ -204,6 +217,15 @@ test.group('MCP OAuth server', (group) => {
     const accepted = await check(authorizeParams(documentUrl('client'), challenge)).expect(200)
     assert.equal(accepted.body.data.client.clientName, 'Metadata client')
     assert.equal(accepted.body.data.client.redirectOrigin, 'http://127.0.0.1:43210')
+    assert.equal(accepted.body.data.client.metadataHost, new URL(BASE_URL).host)
+
+    // A native app: no origin to show, its scheme instead
+    const app = await check({
+      ...authorizeParams(documentUrl('app'), challenge),
+      redirect_uri: 'cursor://anysphere.cursor-mcp/oauth/callback',
+    }).expect(200)
+    assert.isNull(app.body.data.client.redirectOrigin)
+    assert.equal(app.body.data.client.redirectScheme, 'cursor')
 
     for (const name of ['other-id', 'confidential', 'missing']) {
       const refused = await check(authorizeParams(documentUrl(name), challenge))
@@ -227,7 +249,7 @@ test.group('MCP OAuth server', (group) => {
       assert.notProperty(response.body, 'redirectTo')
     })
 
-  test('authorize sends the browser to the connect page, or errors back to the client', async ({
+  test('authorize sends the browser to the connect page, which shows any error', async ({
     assert,
   }) => {
     const { body } = await registerClient()
@@ -246,11 +268,19 @@ test.group('MCP OAuth server', (group) => {
     assert.equal(connect.searchParams.get('state'), 'state-1')
     assert.isNull(connect.searchParams.get('prompt'))
 
+    // An invalid request reaches the connect page too: the user follows the way back
+    const plainParams = authorizeParams(body.client_id, challenge, {
+      code_challenge_method: 'plain',
+    })
     const plain = await request(BASE_URL)
       .get(`${MCP}/public/oauth/authorize`)
-      .query(authorizeParams(body.client_id, challenge, { code_challenge_method: 'plain' }))
+      .query(plainParams)
       .expect(302)
-    const back = location(plain)
+    assert.equal(location(plain).pathname, '/oauth/authorize')
+    assert.equal(location(plain).searchParams.get('code_challenge_method'), 'plain')
+    const refused = await check(plainParams).expect(400)
+    assert.equal(refused.body.error, 'invalid_request')
+    const back = new URL(refused.body.redirectTo)
     assert.equal(`${back.origin}${back.pathname}`, REDIRECT_URI)
     assert.equal(back.searchParams.get('error'), 'invalid_request')
     assert.equal(back.searchParams.get('state'), 'state-1')
@@ -268,11 +298,29 @@ test.group('MCP OAuth server', (group) => {
     assert.notProperty(unregistered.body, 'redirectTo')
 
     // Loopback redirect URIs match on any port (RFC 8252)
-    await check(
+    const loopback = await check(
       authorizeParams(body.client_id, challenge, {
         redirect_uri: 'http://127.0.0.1:50000/callback',
       })
     ).expect(200)
+    assert.isNull(loopback.body.data.client.metadataHost)
+    assert.equal(loopback.body.data.client.redirectOrigin, 'http://127.0.0.1:50000')
+  })
+
+  test('authorize never redirects to a redirect URI that a metadata document lists', async ({
+    assert,
+  }) => {
+    const response = await request(BASE_URL)
+      .get(`${MCP}/public/oauth/authorize`)
+      .query({ client_id: documentUrl('phishing'), redirect_uri: 'https://evil.example/phish' })
+      .expect(302)
+
+    const target = location(response)
+    assert.equal(
+      `${target.origin}${target.pathname}`,
+      `${process.env.FRONTEND_URL}/oauth/authorize`
+    )
+    assert.equal(target.searchParams.get('redirect_uri'), 'https://evil.example/phish')
   })
 
   test('the connect page is offered the scopes asked for, or all of them', async ({ assert }) => {

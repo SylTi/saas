@@ -7,6 +7,7 @@ import {
   readClientMetadata,
   readMetadataDocument,
   redirectUriProblem,
+  registrationNetwork,
   type ClientRegistry,
 } from '../src/server/oauth/clients.js'
 import { connectPageUrl, designConnectPath, oauthUrls } from '../src/server/oauth/config.js'
@@ -23,6 +24,19 @@ const kind: PluginAuthTokenKind = {
   ],
   routes: [],
 }
+
+describe('registrationNetwork', () => {
+  it.each([
+    ['203.0.113.7', '203.0.113.7'],
+    ['::ffff:203.0.113.7', '203.0.113.7'],
+    ['2001:db8:1:2::1', '2001:db8:1:2::/64'],
+    ['2001:DB8:1:2:ffff:ffff:ffff:ffff', '2001:db8:1:2::/64'],
+    ['2001:db8::1%eth0', '2001:db8:0:0::/64'],
+    ['not an address', 'unknown'],
+  ])('counts %s as %s', (ip, network) => {
+    expect(registrationNetwork(ip)).toBe(network)
+  })
+})
 
 describe('PKCE and secrets', () => {
   it('verifies the S256 example of RFC 7636', () => {

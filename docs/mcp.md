@@ -12,8 +12,9 @@ enables it. Apps that do not use it see no change.
 1. The assistant reads `/.well-known/oauth-protected-resource` and
    `/.well-known/oauth-authorization-server`, registers itself or presents its client metadata
    document, and sends the user to the authorization endpoint.
-2. The API checks the request and sends the browser to the **connect page** of the web app. A
-   signed-out user signs in first (email and password, or a configured OAuth provider).
+2. The API sends the browser to the **connect page** of the web app, which checks the request.
+   A signed-out user signs in first (email and password, or a configured OAuth provider). An
+   invalid request is shown there, never redirected to the client by the API.
 3. The user picks a workspace and the permissions, and allows. The assistant gets a code and
    exchanges it for an access token and a refresh token.
 4. The assistant calls `POST /api/v1/apps/mcp/mcp` with the access token. Each tool calls one
@@ -22,6 +23,11 @@ enables it. Apps that do not use it see no change.
 
 The access token is an auth token of an `issuer: "oauth"` kind. The core checks it on each
 route like any token with `routes`: route allowlist, scopes, tenant, plugin enabled.
+
+The MCP endpoint only accepts tokens issued for it (the `resource` of RFC 8707). The same
+token is also accepted on the REST routes its kind lists, since that is how the tools call
+them, always within the scopes the user granted. Keep the kind's `routes` to what the tools
+need.
 
 ## Declaring the tools
 
@@ -152,12 +158,15 @@ A call to another tool is a tool error `403` `TokenScopeMissing`, and its route 
    unused for 90 days and deletes expired codes and refresh tokens.
 6. **Migrations**: the plugin creates `plugin_mcp_clients` (platform table) and
    `plugin_mcp_grants`, `plugin_mcp_codes`, `plugin_mcp_refresh_tokens` (tenant tables).
+7. **`TRUST_PROXY`**: behind a proxy that is not on the loopback, set it to the proxy's
+   address, or every registration counts against the proxy's address and the limit of 10 per
+   hour applies to all clients together.
 
 ## OAuth details
 
 | | |
 |-|-|
-| Clients | Public only (`token_endpoint_auth_method: "none"`). Dynamic registration (RFC 7591), at most 10 per IP address and hour; or a client metadata document: the `client_id` is an `https` URL whose JSON names the same `client_id` |
+| Clients | Public only (`token_endpoint_auth_method: "none"`). Dynamic registration (RFC 7591), at most 10 per hour per IPv4 address or IPv6 /64; or a client metadata document: the `client_id` is an `https` URL whose JSON names the same `client_id` |
 | Redirect URIs | `https`, `http` on `localhost`, `127.0.0.1` or `[::1]` (any port, RFC 8252), or the private-use scheme of a native app. Exact match otherwise |
 | Authorization | Code with PKCE `S256` only. `resource`, when sent, must be the MCP endpoint (RFC 8707). The answer carries `iss` (RFC 9207) |
 | Scopes | Those asked for, or all of the kind when none is known. The user may untick them |

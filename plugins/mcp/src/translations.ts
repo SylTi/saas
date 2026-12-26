@@ -5,6 +5,8 @@ const MCP_EN_CATALOG = {
   'connect.title': 'Connect {client}',
   'connect.subtitle': '{client} asks to use your account.',
   'connect.redirectNotice': 'You will then go back to {origin}.',
+  'connect.redirectNoticeApp': 'You will then go back to the app that opens {scheme}: links.',
+  'connect.publishedBy': 'Its details are published by {host}.',
   'connect.workspace': 'Workspace',
   'connect.permissions': 'What {client} may do',
   'connect.required': 'Required',
@@ -49,6 +51,9 @@ export const translations: PluginTranslations = {
     'connect.title': 'Connecter {client}',
     'connect.subtitle': '{client} demande à utiliser votre compte.',
     'connect.redirectNotice': 'Vous reviendrez ensuite sur {origin}.',
+    'connect.redirectNoticeApp':
+      "Vous reviendrez ensuite dans l'application qui ouvre les liens {scheme}:.",
+    'connect.publishedBy': 'Ses informations sont publiées par {host}.',
     'connect.workspace': 'Espace de travail',
     'connect.permissions': 'Ce que {client} pourra faire',
     'connect.required': 'Obligatoire',

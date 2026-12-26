@@ -3543,7 +3543,7 @@ A client can also skip registration and use the HTTPS URL of its client metadata
 
 **Errors:**
 - `400` `invalid_redirect_uri` or `invalid_client_metadata`
-- `429` `invalid_request` - 10 registrations per IP address per hour
+- `429` `invalid_request` - 10 registrations per hour per IPv4 address, or per IPv6 /64
 
 ### Authorize
 
@@ -3553,7 +3553,7 @@ GET /api/v1/apps/mcp/public/oauth/authorize?response_type=code&client_id=...&red
 
 **Authentication:** None. The browser of the user opens it.
 
-Redirects to the connect page of the web app with the same parameters. When the client and redirect URI are known but the request is invalid (for example no S256 PKCE challenge, or another `resource`), it redirects to the client instead, with `error`, `state` and `iss`. `scope` is optional: unknown scopes are ignored, and without a known one the connect page offers every scope of the kind. `resource`, when present, must be the MCP endpoint URL.
+Always redirects to the connect page of the web app with the same parameters, invalid requests included: it never redirects to the client, since a client metadata document can list any redirect URI. The connect page shows the error, and for a known client and redirect URI a link back to the client with `error`, `state` and `iss`. `scope` is optional: unknown scopes are ignored, and without a known one the connect page offers every scope of the kind. `resource`, when present, must be the MCP endpoint URL.
 
 ### Check an Authorization Request
 
@@ -3571,7 +3571,9 @@ GET /api/v1/apps/mcp/public/oauth/authorize/check?<the parameters of Authorize>
       "clientId": "...",
       "clientName": "My Assistant",
       "clientUri": "https://assistant.example.com",
-      "redirectOrigin": "https://assistant.example.com"
+      "metadataHost": null,
+      "redirectOrigin": "https://assistant.example.com",
+      "redirectScheme": "https"
     },
     "kind": { "title": "AI assistant", "description": "..." },
     "scopes": [
@@ -3580,6 +3582,8 @@ GET /api/v1/apps/mcp/public/oauth/authorize/check?<the parameters of Authorize>
   }
 }
 ```
+
+`clientName` is chosen by the client. `metadataHost` is the host of the `client_id` of a client metadata document, and `null` for a registered client. `redirectOrigin` is `null` when the redirect URI uses the private-use scheme of a native app (`cursor://...`): show `redirectScheme` instead.
 
 **Errors:** `400` with the OAuth error; `redirectTo` is added when the error can be sent back to the client.
 

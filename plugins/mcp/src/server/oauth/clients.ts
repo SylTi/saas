@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { isIP } from 'node:net'
 import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
 import type { PluginHttpService, PluginPlatformDb } from '@saas/plugins-core'
 import { CLIENT_IDLE_DAYS, REGISTRATIONS_PER_IP_HOUR } from './config.js'
@@ -222,6 +223,33 @@ export interface ClientRegistry {
   register(client: Omit<OAuthClient, 'clientId'>, ip: string): Promise<OAuthClient>
 }
 
+/**
+ * The network a registration counts against: an IPv4 address, or the /64 of an IPv6 address,
+ * which one client usually controls. An IPv4-mapped address counts as its IPv4 address. The
+ * core groups the addresses of its rate limits the same way.
+ */
+export function registrationNetwork(ip: string): string {
+  const address = ip.split('%')[0]
+  const version = isIP(address)
+  if (version === 0) return 'unknown'
+  if (version === 4) return address
+  // The URL parser gives the canonical compressed form, embedded IPv4 included
+  const canonical = new URL(`http://[${address}]`).hostname.slice(1, -1)
+  const [head, tail] = canonical.split('::').map((part) => (part === '' ? [] : part.split(':')))
+  const groups =
+    tail === undefined
+      ? head
+      : [...head, ...Array.from({ length: 8 - head.length - tail.length }, () => '0'), ...tail]
+  if (groups.slice(0, 6).join(':') === '0:0:0:0:0:ffff') {
+    return groups
+      .slice(6)
+      .map((group) => Number.parseInt(group, 16))
+      .flatMap((value) => [value >> 8, value & 0xff])
+      .join('.')
+  }
+  return `${groups.slice(0, 4).join(':')}::/64`
+}
+
 export function createClientRegistry(deps: {
   platformDb: PluginPlatformDb
   http: PluginHttpService
@@ -280,11 +308,16 @@ export function createClientRegistry(deps: {
     },
 
     async register(client, ip) {
+      const network = registrationNetwork(ip)
       return transaction(async (db) => {
+        // One registration at a time per network, so concurrent requests cannot all pass
+        await db.rawQuery('SELECT pg_advisory_xact_lock(hashtext(?))', [
+          `plugin_mcp_register:${network}`,
+        ])
         const { rows: counted } = await db.rawQuery<{ rows: Array<{ total: string }> }>(
           `SELECT COUNT(*) AS total FROM plugin_mcp_clients
            WHERE registration_ip = ? AND created_at > NOW() - INTERVAL '1 hour'`,
-          [ip]
+          [network]
         )
         if (Number(counted[0].total) >= REGISTRATIONS_PER_IP_HOUR) {
           throw new RegistrationLimitError()
@@ -304,7 +337,7 @@ export function createClientRegistry(deps: {
             client.clientName,
             client.clientUri ?? '',
             JSON.stringify(client.redirectUris),
-            ip,
+            network,
           ]
         )
         return fromRow(rows[0])

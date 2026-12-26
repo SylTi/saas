@@ -258,18 +258,17 @@ export async function registerOAuthServer(deps: OAuthServerDeps): Promise<{
     publicRoute
   )
 
-  // The browser lands here, then on the connect page of the web app, which shows any error
+  // The browser lands here, then on the connect page of the web app, which shows any error.
+  // Errors are never redirected from here: a client metadata document can list any redirect
+  // URI, so that would be an open redirect (RFC 9700, section 4.11.2). The connect page
+  // offers the way back to the client as a link the user must follow.
   await routes.get(
     '/public/oauth/authorize',
     async (raw) => {
       const ctx = http(raw)
-      const oauth = await server()
       const connectPage = connectPageUrl()
-      if (!oauth || !connectPage) return unavailable(ctx)
+      if (!(await server()) || !connectPage) return unavailable(ctx)
       const params = ctx.request.qs()
-      const result = await check(oauth, params)
-      if (!result.ok && result.redirectTo) return ctx.response.redirect(result.redirectTo)
-
       const query = new URLSearchParams()
       for (const name of AUTHORIZE_PARAMS) {
         const value = text(params[name])
@@ -290,14 +289,20 @@ export async function registerOAuthServer(deps: OAuthServerDeps): Promise<{
       const result = await check(oauth, ctx.request.qs())
       if (!result.ok) return sendCheckFailure(ctx, result)
       const { client, redirectUri, scopes } = result.request
+      const redirect = new URL(redirectUri)
       ctx.response.header('Cache-Control', 'no-store')
       ctx.response.status(200).send({
         data: {
           client: {
             clientId: client.clientId,
+            // Chosen by the client: the page also shows who publishes it and where it goes back
             clientName: client.clientName,
             clientUri: client.clientUri,
-            redirectOrigin: new URL(redirectUri).origin,
+            // The host of a metadata document client_id; registered clients have a UUID
+            metadataHost: URL.canParse(client.clientId) ? new URL(client.clientId).host : null,
+            // Null for the private-use scheme of a native app, such as cursor://
+            redirectOrigin: redirect.origin === 'null' ? null : redirect.origin,
+            redirectScheme: redirect.protocol.slice(0, -1),
           },
           kind: {
             title: oauth.catalogue.kind.title,

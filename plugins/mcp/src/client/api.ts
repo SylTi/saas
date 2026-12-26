@@ -16,7 +16,16 @@ export interface ConnectScope {
 
 /** What the connect page shows for a valid authorization request */
 export interface ConnectRequest {
-  client: { clientId: string; clientName: string; clientUri: string | null; redirectOrigin: string }
+  client: {
+    clientId: string
+    clientName: string
+    clientUri: string | null
+    /** The host that publishes the client metadata document, or null for a registered client */
+    metadataHost: string | null
+    /** Null when the redirect URI is the private-use scheme of a native app */
+    redirectOrigin: string | null
+    redirectScheme: string
+  }
   kind: { title: string; description?: string }
   scopes: ConnectScope[]
 }
