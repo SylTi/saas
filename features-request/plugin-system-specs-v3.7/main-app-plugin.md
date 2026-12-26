@@ -954,7 +954,7 @@ The main-app plugin's `appTokens()` controls application branding:
 | `appName` | Page title, header branding |
 | `appDescription` | Meta description |
 | `logoUrl` | Header logo |
-| `faviconUrl` | Browser tab icon (falls back to logoUrl) |
+| `faviconUrl` | Browser tab icon (falls back to logoUrl, then to the starter's `apps/web/public/favicon.ico`) |
 
 Example:
 ```typescript

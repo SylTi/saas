@@ -22,6 +22,8 @@ type AppBranding = {
 const DEFAULT_METADATA: AppBranding = {
   title: 'SaaS App',
   description: 'A modern SaaS application',
+  // Served from public/, not app/: an app/favicon.ico would add its own icon link next to the design's
+  icons: { icon: '/favicon.ico' },
 }
 
 /**
@@ -36,11 +38,7 @@ const getAppBranding = cache(async (): Promise<AppBranding> => {
     return {
       title: tokens.appName ?? DEFAULT_METADATA.title,
       description: tokens.appDescription ?? DEFAULT_METADATA.description,
-      ...(iconUrl && {
-        icons: {
-          icon: iconUrl,
-        },
-      }),
+      icons: iconUrl ? { icon: iconUrl } : DEFAULT_METADATA.icons,
     }
   } catch {
     // If design fails, use safe defaults
