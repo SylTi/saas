@@ -7,7 +7,7 @@
  * CRITICAL: Plugin failures are isolated - one plugin failing does not crash the app.
  * An error that escapes boot() stops the API, so only failures of the plugin system
  * itself may escape (schema behind, main-app missing or broken in production, a declared
- * plugin table not tenant-scoped in production).
+ * plugin table not scoped as declared in production).
  *
  * boot() writes to the console: the logger service only exists once the app has booted.
  */
@@ -177,8 +177,8 @@ export default class PluginBootService {
       await pluginSchemaChecker.checkCompatibility(pluginsWithMigrations)
     }
 
-    // 3.5 Check that declared plugin tables are tenant-scoped (FATAL in production)
-    console.log('[PluginBootService] Checking plugin tables are tenant-scoped...')
+    // 3.5 Check that declared plugin tables are tenant- or platform-scoped (FATAL in production)
+    console.log('[PluginBootService] Checking plugin tables are scoped...')
     await this.checkPluginTables(registeredManifests, result)
 
     // 4. Tier C enterprise dependency check
@@ -358,8 +358,8 @@ export default class PluginBootService {
   }
 
   /**
-   * Refuse to start in production when a declared plugin table is missing or not
-   * tenant-scoped: its rows would be visible to every tenant. Elsewhere it is only logged.
+   * Refuse to start in production when a declared plugin table is missing or not scoped as
+   * declared: its rows would be visible to every tenant. Elsewhere it is only logged.
    *
    * @throws Error in production if any declared table fails the check
    */
@@ -373,9 +373,10 @@ export default class PluginBootService {
     }
 
     const message =
-      `Plugin tables are not tenant-scoped:\n  - ${problems.join('\n  - ')}\n` +
+      `Plugin tables are not scoped as declared:\n  - ${problems.join('\n  - ')}\n` +
       'Run the plugin migrations, and make each migration call app.apply_tenant_rls() ' +
-      'and app.assert_tenant_scoped_table() on the tables it creates.'
+      'and app.assert_tenant_scoped_table() on the tenant tables it creates, or ' +
+      'app.apply_platform_rls() and app.assert_platform_table() on its platform tables.'
     if (isProduction()) {
       console.error(`[PluginBootService] FATAL: ${message}`)
       throw new Error(message)

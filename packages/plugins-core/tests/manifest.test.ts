@@ -757,6 +757,100 @@ describe('validatePluginManifest', () => {
     })
   })
 
+  describe('platform tables', () => {
+    const PLATFORM_TABLE = { name: 'plugin_test-plugin_clients', scope: 'platform' as const }
+    const PLATFORM_CAPABILITY = { capability: 'core:db:platform' as const, reason: 'OAuth clients' }
+
+    it('accepts a platform table in a Tier C plugin with core:db:platform', () => {
+      const result = validatePluginManifest(
+        createBaseManifest({
+          tier: 'C',
+          tables: [{ name: 'plugin_test-plugin_items', hasTenantId: true }, PLATFORM_TABLE],
+          requestedCapabilities: [PLATFORM_CAPABILITY],
+        })
+      )
+
+      expect(result.errors).toEqual([])
+    })
+
+    it('requires core:db:platform in a Tier C plugin', () => {
+      const result = validatePluginManifest(
+        createBaseManifest({ tier: 'C', tables: [PLATFORM_TABLE] })
+      )
+
+      expect(result.errors).toEqual([
+        'Platform tables require the "core:db:platform" capability in requestedCapabilities.',
+      ])
+    })
+
+    it.each([
+      ['B', []],
+      ['main-app', [{ capability: 'ui:design:global' as const, reason: 'Theme' }]],
+    ] as const)('rejects a platform table in a %s plugin', (tier, requestedCapabilities) => {
+      const result = validatePluginManifest(
+        createBaseManifest({ tier, tables: [PLATFORM_TABLE], requestedCapabilities })
+      )
+
+      expect(result.errors).toEqual([
+        'Table "plugin_test-plugin_clients": only Tier C plugins can declare scope "platform"',
+      ])
+    })
+
+    it('rejects a platform table in a Tier A plugin', () => {
+      const result = validatePluginManifest(createBaseManifest({ tables: [PLATFORM_TABLE] }))
+
+      expect(result.errors).toEqual(['Tier A plugins cannot have database tables'])
+    })
+
+    it('rejects core:db:platform outside Tier C', () => {
+      const result = validatePluginManifest(
+        createBaseManifest({ tier: 'B', requestedCapabilities: [PLATFORM_CAPABILITY] })
+      )
+
+      expect(result.errors).toEqual([
+        'Only Tier C plugins can request core:* capabilities. Found: core:db:platform',
+      ])
+    })
+
+    it('rejects hasTenantId on a platform table', () => {
+      const result = validatePluginManifest(
+        createBaseManifest({
+          tier: 'C',
+          tables: [{ ...PLATFORM_TABLE, hasTenantId: true } as unknown as typeof PLATFORM_TABLE],
+          requestedCapabilities: [PLATFORM_CAPABILITY],
+        })
+      )
+
+      expect(result.errors).toEqual([
+        'Table "plugin_test-plugin_clients" has scope "platform" and cannot declare hasTenantId',
+      ])
+    })
+
+    it('rejects an unknown scope', () => {
+      const result = validatePluginManifest(
+        createBaseManifest({
+          tier: 'C',
+          tables: [{ name: 'plugin_test-plugin_items', scope: 'global' } as never],
+        })
+      )
+
+      expect(result.errors).toEqual([
+        'Table "plugin_test-plugin_items": scope must be "tenant" or "platform"',
+      ])
+    })
+
+    it('accepts scope "tenant" on a tenant table', () => {
+      const result = validatePluginManifest(
+        createBaseManifest({
+          tier: 'B',
+          tables: [{ name: 'plugin_test-plugin_items', scope: 'tenant', hasTenantId: true }],
+        })
+      )
+
+      expect(result.errors).toEqual([])
+    })
+  })
+
   describe('accessControl validation', () => {
     it('accepts valid accessControl with admin role', () => {
       const manifest = createBaseManifest({
