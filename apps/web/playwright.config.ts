@@ -1,5 +1,8 @@
 import { defineConfig, devices } from '@playwright/test'
 
+// Playwright's default testMatch file pattern
+const SPEC_FILES = '*.@(spec|test).?(c|m)[jt]s?(x)'
+
 /**
  * Playwright E2E Test Configuration
  * See https://playwright.dev/docs/test-configuration
@@ -8,8 +11,9 @@ export default defineConfig({
   // Global setup
   globalSetup: './e2e/setup/global-setup.ts',
 
-  // Directory containing test files
-  testDir: './e2e',
+  // Test files: the app's own (e2e/) and each plugin's (plugins/<id>/e2e/), from the monorepo root
+  testDir: '../..',
+  testMatch: [`apps/web/e2e/**/${SPEC_FILES}`, `plugins/*/e2e/**/${SPEC_FILES}`],
 
   // Run tests in files in parallel
   fullyParallel: true,
