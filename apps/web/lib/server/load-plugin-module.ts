@@ -1,9 +1,17 @@
+import type { Metadata } from 'next'
 import { clientPluginLoaders } from '@saas/config/plugins/client'
 import { registerPluginTranslations, type PluginTranslations } from '@saas/plugins-core'
 
 interface PageMatch {
   component: React.ComponentType<{ params: Record<string, string> }>
   params: Record<string, string>
+}
+
+/** A main-app page served at the site root without login */
+export interface PublicPageMatch {
+  component: React.ComponentType
+  /** Title, description, Open Graph... of the page */
+  generateMetadata?: () => Metadata | Promise<Metadata>
 }
 
 /** The exports of a plugin client entrypoint that host pages render. All are optional. */
@@ -14,6 +22,8 @@ export interface PluginClientModule {
   publicPage?: React.ComponentType<{ path: string }>
   /** Page registry of main-app plugins */
   matchPage?: (pathname: string) => PageMatch | null
+  /** Root public pages of main-app plugins, for the paths listed in `design.publicPages` */
+  matchPublicPage?: (pathname: string) => PublicPageMatch | null
 }
 
 export type PluginModuleLoad =
