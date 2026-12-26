@@ -4,6 +4,7 @@
     "build": {
       "dependsOn": ["^build"],
       "env": ["API_URL", "NEXT_PUBLIC_API_URL", "TRUST_UNLISTED_API_ORIGINS"],
+      "inputs": ["$TURBO_DEFAULT$", ".env", ".env.local", ".env.production", ".env.production.local"],
       "outputs": ["dist/**", ".next/**", "build/**", "*.js", "*.d.ts", "!*.config.js"],
       "cache": true
     },
