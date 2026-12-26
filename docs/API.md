@@ -2210,7 +2210,7 @@ The `provider` field on Products and Prices records identifies which provider ow
 
 Sign-up verifications, password resets, workspace invitations and subscription notices are sent through one mail provider, configured via the `MAIL_PROVIDER` environment variable. Every mail comes from `MAIL_FROM_NAME <MAIL_FROM_ADDRESS>`; the address must be verified with the provider.
 
-**Supported providers:** `resend` (default), `brevo`, `mailgun`, `postmark`, `sendgrid`, `ses`, `smtp`
+**Supported providers:** `resend` (default), `brevo`, `mailgun`, `postmark`, `sendgrid`, `ses`, `smtp`, `log`
 
 | Provider | Sent with | Required variables | Optional variables |
 |----------|-----------|--------------------|--------------------|
@@ -2221,8 +2221,9 @@ Sign-up verifications, password resets, workspace invitations and subscription n
 | `sendgrid` | `POST https://api.sendgrid.com/v3/mail/send` | `SENDGRID_API_KEY` | |
 | `ses` | SES API v2 `SendEmail`, signed with SigV4 | `SES_REGION`, `SES_ACCESS_KEY_ID`, `SES_SECRET_ACCESS_KEY` | |
 | `smtp` | Any SMTP server, through Nodemailer | `SMTP_HOST` | `SMTP_PORT` (default `587`), `SMTP_SECURE` (`true` for TLS from the start, port 465; otherwise STARTTLS when offered), `SMTP_USERNAME`, `SMTP_PASSWORD` |
+| `log` | Nothing is sent: each mail is written to the server log, body redacted | | |
 
-In production the API refuses to start when the selected provider is missing a required variable, and names the missing variables. In development and test it starts anyway and writes each mail to the console instead of sending it, with the body redacted.
+In production the API refuses to start when the selected provider is missing a required variable or `MAIL_FROM_ADDRESS` is not set, and names the missing variables. To run production without sending mail, set `MAIL_PROVIDER=log` explicitly: the API then starts with a warning. In development and test a provider without its variables also starts, and writes each mail to the console instead of sending it, with the body redacted. `MAIL_FROM_ADDRESS` must be an email address whenever it is set.
 
 The SES access key needs the `ses:SendEmail` permission. Temporary credentials and IAM roles are not supported: use SMTP with SES SMTP credentials if you need them.
 

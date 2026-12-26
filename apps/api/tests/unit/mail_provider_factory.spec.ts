@@ -26,6 +26,7 @@ const SETTINGS: Record<string, unknown> = {
   SES_ACCESS_KEY_ID: 'AKID',
   SES_SECRET_ACCESS_KEY: 'secret',
   SMTP_HOST: 'smtp.example.com',
+  MAIL_FROM_ADDRESS: 'noreply@example.com',
 }
 
 test.group('Mail provider selection', (group) => {
@@ -67,6 +68,14 @@ test.group('Mail provider selection', (group) => {
     })
   }
 
+  test('MAIL_PROVIDER=log logs mails without the not-configured warning', ({ assert }) => {
+    useEnv({ MAIL_PROVIDER: 'log' })
+    const warn = sandbox.stub(console, 'warn')
+
+    assert.isNull(createMailProvider())
+    assert.isTrue(warn.notCalled)
+  })
+
   test('optional settings get their defaults', ({ assert }) => {
     useEnv(SETTINGS)
 
@@ -95,6 +104,7 @@ test.group('Mail provider selection', (group) => {
 })
 
 test.group('Mail settings check at startup', () => {
+  const FROM = 'noreply@example.com'
   const read = (values: Record<string, unknown>) => (key: string) => values[key]
 
   test('lists the missing required variables of a provider', ({ assert }) => {
@@ -110,21 +120,52 @@ test.group('Mail settings check at startup', () => {
   }) => {
     assert.throws(
       () => assertMailSettings('production', 'resend', read({})),
-      'MAIL_PROVIDER is "resend" but RESEND_API_KEY is not set.'
+      /MAIL_PROVIDER is "resend" but RESEND_API_KEY, MAIL_FROM_ADDRESS are not set\. .*MAIL_PROVIDER=log/
     )
     assert.throws(
-      () => assertMailSettings('production', 'mailgun', read({ MAILGUN_API_KEY: 'mg-secret' })),
+      () =>
+        assertMailSettings(
+          'production',
+          'mailgun',
+          read({ MAILGUN_API_KEY: 'mg-secret', MAIL_FROM_ADDRESS: FROM })
+        ),
       /MAIL_PROVIDER is "mailgun" but MAILGUN_DOMAIN is not set/
     )
     try {
-      assertMailSettings('production', 'mailgun', read({ MAILGUN_API_KEY: 'mg-secret' }))
+      assertMailSettings(
+        'production',
+        'mailgun',
+        read({ MAILGUN_API_KEY: 'mg-secret', MAIL_FROM_ADDRESS: FROM })
+      )
     } catch (error) {
       assert.notInclude((error as Error).message, 'mg-secret')
     }
     assert.throws(
-      () => assertMailSettings('production', 'ses', read({ SES_REGION: 'eu-west-1' })),
+      () =>
+        assertMailSettings(
+          'production',
+          'ses',
+          read({ SES_REGION: 'eu-west-1', MAIL_FROM_ADDRESS: FROM })
+        ),
       /SES_ACCESS_KEY_ID, SES_SECRET_ACCESS_KEY are not set/
     )
+  })
+
+  test('production refuses a provider without a sender address', ({ assert }) => {
+    assert.throws(
+      () =>
+        assertMailSettings('production', 'resend', read({ ...SETTINGS, MAIL_FROM_ADDRESS: '' })),
+      /MAIL_PROVIDER is "resend" but MAIL_FROM_ADDRESS is not set/
+    )
+  })
+
+  test('production with MAIL_PROVIDER=log starts and warns that mails are not sent', ({
+    assert,
+  }) => {
+    const warn = sinon.spy()
+    assert.doesNotThrow(() => assertMailSettings('production', 'log', read({}), warn))
+    assert.isTrue(warn.calledOnce)
+    assert.include(String(warn.firstCall.args[0]), 'never sent')
   })
 
   test('production starts when the provider has its credentials', ({ assert }) => {

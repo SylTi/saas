@@ -106,7 +106,7 @@ const env = await Env.create(new URL('../', import.meta.url), {
   | Default: resend. Its required variables are checked below.
   */
   MAIL_PROVIDER: Env.schema.enum.optional(MAIL_PROVIDERS),
-  MAIL_FROM_ADDRESS: Env.schema.string.optional(),
+  MAIL_FROM_ADDRESS: Env.schema.string.optional({ format: 'email' }),
   MAIL_FROM_NAME: Env.schema.string.optional(),
 
   /*
@@ -218,7 +218,7 @@ const env = await Env.create(new URL('../', import.meta.url), {
   ENCRYPTION_MASTER_KEY: encryptionMasterKey,
 })
 
-// A production server whose mail provider has no credentials would drop every mail
+// A production server without mail credentials or a sender address would drop every mail
 assertMailSettings(env.get('NODE_ENV'), env.get('MAIL_PROVIDER', DEFAULT_MAIL_PROVIDER), (key) =>
   env.get(key)
 )

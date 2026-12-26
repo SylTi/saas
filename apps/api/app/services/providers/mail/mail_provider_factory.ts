@@ -20,8 +20,8 @@ export function configuredMailProvider(): MailProviderName {
 /**
  * Create the mail provider selected by the MAIL_PROVIDER env var.
  *
- * @returns null when the provider's required variables are not set: mails are then logged to the
- * console. Only development and test get here, start/env.ts refuses this in production.
+ * @returns null for MAIL_PROVIDER=log, or when the provider's required variables are not set: mails
+ * are then logged to the console. start/env.ts refuses missing variables in production.
  */
 export function createMailProvider(name = configuredMailProvider()): MailProvider | null {
   const missing = missingMailSettings(name, (key) => env.get(key))
@@ -37,6 +37,8 @@ export function createMailProvider(name = configuredMailProvider()): MailProvide
   const required = (key: string): string => env.get(key) as string
 
   switch (name) {
+    case 'log':
+      return null
     case 'resend':
       return new ResendProvider(required('RESEND_API_KEY'))
     case 'brevo':
