@@ -521,6 +521,8 @@ A `multipart/form-data` request is read before your handler runs, and before the
 
 A `public: true` route runs like a private one, in a transaction bound to the tenant that is rolled back when the handler throws. The visitor is unknown, even when signed in: `ctx.tenant` is absent and there is no acting user.
 
+Public routes, tenantless ones included, need no CSRF token: other servers, OAuth clients and embedded forms call them, and no session user reaches them, so a token would protect nothing. Never read the session or `ctx.auth` in a public handler; use a private route for anything that acts as the signed-in user.
+
 Without a user, `tenantDb` only reaches rows that belong to the tenant. In the core tables this also hides the rows that depend on who is asking: `tenants`, the tenant's own row included, and `login_history`. Use `app_get_tenant_public(id)` to read the name and slug of a tenant. The same applies to the `tenantDb` of [background jobs](#background-jobs-appjobs). Do not set `app.user_id` to `0` yourself: that is the identity of the system, and it opens these tables for every tenant.
 
 Keep the handler short. It holds a database connection until it ends, and one API process runs at most five public tenant routes at a time: the others wait. Do not await `http.request()`, `http.assertUrlAllowed()` or any other slow call in it. Store the work, and do it in a [background job](#background-jobs-appjobs).

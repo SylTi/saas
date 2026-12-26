@@ -49,13 +49,27 @@ test.group('csrf_exempt_routes', () => {
     assert.isFalse(isCsrfExemptRoute(REGISTERED_PATTERN))
   })
 
+  test('exempts a pattern registered for one method only for that method', ({
+    assert,
+    cleanup,
+  }) => {
+    cleanup(registerCsrfExemptRoute(REGISTERED_PATTERN, 'post'))
+
+    assert.isTrue(isCsrfExemptRoute(REGISTERED_PATTERN, 'POST'))
+    assert.isFalse(isCsrfExemptRoute(REGISTERED_PATTERN, 'DELETE'))
+    assert.isFalse(isCsrfExemptRoute(REGISTERED_PATTERN))
+  })
+
   test('shield config skips CSRF only for exempt routes', ({ assert }) => {
     const exceptRoutes = shieldConfig.csrf.exceptRoutes
     if (typeof exceptRoutes !== 'function') {
       return assert.fail('Expected exceptRoutes to be a function')
     }
     const contextFor = (pattern: string): HttpContext =>
-      ({ route: { pattern }, request: { header: () => undefined } }) as unknown as HttpContext
+      ({
+        route: { pattern },
+        request: { header: () => undefined, method: () => 'POST' },
+      }) as unknown as HttpContext
 
     assert.isTrue(exceptRoutes(contextFor('/api/v1/webhooks/stripe')))
     assert.isFalse(exceptRoutes(contextFor('/api/v1/auth/login')))

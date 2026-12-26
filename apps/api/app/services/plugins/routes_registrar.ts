@@ -15,6 +15,7 @@ import type { MiddlewareFn } from '@adonisjs/core/types/http'
 import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
 import type { PluginManifest } from '@saas/plugins-core'
 import { followNestedTransactions, settleDispatches } from '#utils/rls_transaction'
+import { registerCsrfExemptRoute } from '#utils/csrf_exempt_routes'
 import { TENANT_ROLES, type TenantRole } from '#constants/roles'
 import { pluginCapabilityService } from './plugin_capability_service.js'
 
@@ -503,6 +504,11 @@ export class RoutesRegistrar {
         ]
     const challenge = options.challenge ? [challengeUnauthorized(options.challenge)] : []
     route.use([...challenge, ...defaultMiddleware, ...(options.middleware || [])])
+    if (options.public) {
+      // No session user reaches a public route, so a CSRF token protects nothing there, and
+      // the callers (other servers, OAuth clients, embedded forms) cannot send one
+      registerCsrfExemptRoute(fullPath, method)
+    }
     if (fullPath.startsWith('/.well-known/')) {
       wellKnownOwners.set(fullPath.split('/')[2], pluginId)
     }
