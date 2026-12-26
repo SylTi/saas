@@ -631,6 +631,37 @@ export interface PluginPlatformDb {
    * short, do not nest calls, and await nothing but its queries.
    */
   transaction<T>(callback: (trx: PlatformDbClient) => Promise<T>): Promise<T>
+  /**
+   * Run the callback in a transaction bound to one tenant, with no acting user, like the
+   * `tenantDb` of a job: for tenantless code that finds its tenant in the request, such as the
+   * token endpoint of an OAuth server. Needs "app:db:read" or "app:db:write" too.
+   *
+   * Rejects with PluginTenantDisabledError, without calling it, when the plugin is not enabled
+   * for the tenant. The core services the callback calls use the same transaction. `ctx`
+   * works with `audit.record()`. Same pool and rules as `transaction()`: do not nest calls,
+   * and use `ctx.tenantDb` instead on a route that already has one.
+   */
+  tenantTransaction<T>(
+    tenantId: number,
+    callback: (tenantDb: TenantScopedDbClient, ctx: PluginHttpContext) => Promise<T>
+  ): Promise<T>
+}
+
+/**
+ * Refusal of `platformDb.tenantTransaction()`: the plugin is not enabled for the tenant, or
+ * the tenant does not exist.
+ */
+export class PluginTenantDisabledError extends Error {
+  readonly code = 'E_PLUGIN_TENANT_DISABLED' as const
+  readonly pluginId: string
+  readonly tenantId: number
+
+  constructor(pluginId: string, tenantId: number) {
+    super(`Plugin "${pluginId}" is not enabled for tenant ${tenantId}`)
+    this.name = 'PluginTenantDisabledError'
+    this.pluginId = pluginId
+    this.tenantId = tenantId
+  }
 }
 
 /**
