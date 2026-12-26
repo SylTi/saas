@@ -117,7 +117,7 @@ The skeleton will use:
 - `appTokens()` always
 - `AppShell` always (for product area)
 - `navBaseline()` always
-- `AppProviders` if provided (wraps entire app)
+- `AppProviders` if provided (wraps the app inside the auth providers)
 - `adminOverride` and `authOverride` only if provided and valid
 - `headerOverride` only if provided and valid
 - `homePath` if provided and a safe same-site path: where signed-in users land (default `/dashboard`, see `docs/plugin-development.md`)
@@ -402,11 +402,12 @@ When NOT to use `AppProviders`:
 
 Provider hierarchy:
 1. `FrameworkProvider` (skeleton) - Next.js primitives
-2. `AppProviders` (your plugin) - Your app-level providers
-3. `AuthProvider` (skeleton) - Authentication
-4. `DesignProvider` (skeleton) - Theme tokens
-5. `NavigationProvider` (skeleton) - Nav model
-6. `AppShell` (your plugin) - Content area shell
+2. `AuthProvider` (skeleton) - Authentication
+3. `FrameworkAuthSync` (skeleton) - Auth bridge for `usePluginAuth()`
+4. `AppProviders` (your plugin) - Your app-level providers, can use `usePluginAuth()`
+5. `DesignProvider` (skeleton) - Theme tokens
+6. `NavigationProvider` (skeleton) - Nav model
+7. `AppShell` (your plugin) - Content area shell
 
 **Safe mode behavior:**
 - When `SAFE_MODE=1`, `AppProviders` is **skipped entirely**
