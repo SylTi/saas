@@ -101,6 +101,22 @@ describe('proxy auth verification', () => {
     expect(response.headers.get('location')).toContain('/dashboard')
   })
 
+  it('redirects non-admin users to the home path of the design', async () => {
+    loadMainAppDesign.mockResolvedValue({ homePath: '/app' })
+    vi.mocked(global.fetch).mockResolvedValue(
+      new Response(JSON.stringify({ data: { role: 'user' } }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    )
+
+    const response = await proxy(
+      createRequest('/admin/users', { cookies: [{ name: 'adonis-session', value: 'session-id' }] })
+    )
+
+    expect(new URL(response.headers.get('location')!).pathname).toBe('/app')
+  })
+
   it('allows admin routes for admin users', async () => {
     vi.mocked(global.fetch).mockResolvedValue(
       new Response(JSON.stringify({ data: { role: 'admin' } }), {

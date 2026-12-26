@@ -13,6 +13,7 @@ import { Label } from "@saas/ui/label";
 import { Alert, AlertDescription } from "@saas/ui/alert";
 import { useAuth } from "@/contexts/auth-context";
 import { useI18n } from "@/contexts/i18n-context";
+import { useHomePath } from "@/contexts/home-path-context";
 import { mfaApi } from "@/lib/auth";
 import { getSafeRedirectPath } from "@/lib/safe-redirect";
 import {
@@ -22,12 +23,11 @@ import {
   type LoginFormData,
 } from "@/lib/validations";
 
-const DEFAULT_REDIRECT_PATH = "/dashboard";
-
 export default function LoginPage(): React.ReactElement {
   const { t } = useI18n("skeleton");
   const router = useRouter();
   const searchParams = useSearchParams();
+  const homePath = useHomePath();
   const { login, refreshUser, isAuthenticated, isLoading: authLoading } = useAuth();
   // The API returns here when a sign-in with a provider fails. The query string can be
   // written by anyone, so its content is never displayed.
@@ -40,8 +40,8 @@ export default function LoginPage(): React.ReactElement {
   const redirectUrl = useMemo(() => {
     const callbackUrl = searchParams.get("callbackUrl");
     const returnTo = searchParams.get("returnTo");
-    return getSafeRedirectPath(callbackUrl ?? returnTo, DEFAULT_REDIRECT_PATH);
-  }, [searchParams]);
+    return getSafeRedirectPath(callbackUrl ?? returnTo, homePath);
+  }, [searchParams, homePath]);
 
   const {
     register,
@@ -59,7 +59,7 @@ export default function LoginPage(): React.ReactElement {
     mode: "onBlur",
   });
 
-  // Redirect authenticated users to callback URL or dashboard
+  // Redirect authenticated users to callback URL or the signed-in home
   useEffect(() => {
     if (!authLoading && isAuthenticated) {
       router.push(redirectUrl);
@@ -153,7 +153,7 @@ export default function LoginPage(): React.ReactElement {
         </Button>
         <p className="text-center text-sm">
           <Link
-            href={redirectUrl === DEFAULT_REDIRECT_PATH
+            href={redirectUrl === homePath
               ? "/login"
               : `/login?${new URLSearchParams({ returnTo: redirectUrl })}`}
             className="font-medium text-primary hover:text-primary/80"
