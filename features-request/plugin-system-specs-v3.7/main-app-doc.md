@@ -148,6 +148,7 @@ Rules:
 - do not fetch from API
 - do not read env in a way that can throw
 - do not create side effects
+- shells (`AppShell`, `adminOverride.shell`, `authOverride.shell`) stay mounted while the navigation model loads; `nav` is empty until the first load completes
 
 Example:
 ~~~tsx
