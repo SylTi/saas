@@ -6,6 +6,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react'
@@ -17,7 +18,7 @@ import {
   type PluginTranslations,
 } from '@saas/plugins-core'
 import { clientPluginLoaders } from '@saas/config/plugins/client'
-import { SKELETON_TRANSLATIONS } from '@/lib/i18n/skeleton-translations'
+import { registerSkeletonTranslations } from '@/lib/i18n/skeleton-catalog'
 import { DEFAULT_LOCALE, LOCALE_COOKIE_NAME } from '@/lib/i18n/constants'
 const registeredNamespaces = new Set<string>()
 
@@ -59,9 +60,6 @@ function ensureRegisteredNamespace(namespace: string, translations: PluginTransl
   registeredNamespaces.add(namespace)
 }
 
-// Built-in strings are needed during server rendering and the first client render.
-ensureRegisteredNamespace('skeleton', SKELETON_TRANSLATIONS)
-
 interface I18nContextValue {
   locale: string
   setLocale: (locale: string) => void
@@ -74,9 +72,17 @@ const I18nContext = createContext<I18nContextValue | undefined>(undefined)
 interface I18nProviderProps {
   children: ReactNode
   initialLocale?: string
+  /** Main-app design overrides of the skeleton catalog, resolved on the server. */
+  skeletonTranslations?: PluginTranslations
 }
 
-export function I18nProvider({ children, initialLocale }: I18nProviderProps): React.ReactElement {
+export function I18nProvider({
+  children,
+  initialLocale,
+  skeletonTranslations,
+}: I18nProviderProps): React.ReactElement {
+  // Built-in strings are needed during server rendering and the first client render.
+  useState(() => registerSkeletonTranslations(skeletonTranslations))
   const [locale, setLocaleState] = useState<string>(() => normalizeLocale(initialLocale ?? DEFAULT_LOCALE))
   const [catalogRevision, setCatalogRevision] = useState(0)
 
@@ -114,9 +120,16 @@ export function I18nProvider({ children, initialLocale }: I18nProviderProps): Re
     }
   }, [])
 
+  // True while the saved (or browser) locale is adopted, which is not a choice to save
+  const adoptingLocale = useRef(false)
+
+  // Every locale change, the host's setLocale or a plugin's setActiveLocale, is saved here
   useEffect(() => {
     const unsubscribe = subscribeToLocale((nextLocale) => {
       setLocaleState(nextLocale)
+      if (!adoptingLocale.current) {
+        writeLocaleCookie(nextLocale)
+      }
       if (typeof document !== 'undefined') {
         document.documentElement.lang = nextLocale
       }
@@ -128,19 +141,16 @@ export function I18nProvider({ children, initialLocale }: I18nProviderProps): Re
     const persisted = readLocaleCookie()
     const detected = persisted ?? detectNavigatorLocale()
     const resolved = normalizeLocale(detected)
+    adoptingLocale.current = true
     setActiveLocale(resolved)
+    adoptingLocale.current = false
     if (typeof document !== 'undefined') {
       document.documentElement.lang = resolved
     }
   }, [])
 
   const setLocale = useCallback((nextLocale: string) => {
-    const normalized = normalizeLocale(nextLocale)
-    setActiveLocale(normalized)
-    writeLocaleCookie(normalized)
-    if (typeof document !== 'undefined') {
-      document.documentElement.lang = normalized
-    }
+    setActiveLocale(normalizeLocale(nextLocale))
   }, [])
 
   const value = useMemo<I18nContextValue>(

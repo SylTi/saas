@@ -446,6 +446,39 @@ test.group('PluginBootService isolation', (group) => {
     assert.lengthOf(pluginRouteMounter.getAllRoutes(), 0)
   })
 
+  test('a declared table that is not tenant-scoped stops the boot in production', async ({
+    assert,
+  }) => {
+    sandbox.stub(process.env, 'NODE_ENV').value('production')
+    install([
+      mainApp(),
+      plugin('ghost', { tables: [{ name: 'plugin_ghost_items', hasTenantId: true }] }),
+    ])
+
+    await assert.rejects(
+      () => new PluginBootService().boot(),
+      /\[ghost\] Table "plugin_ghost_items" does not exist/
+    )
+  })
+
+  test('a declared table that is not tenant-scoped is only reported outside production', async ({
+    assert,
+  }) => {
+    install([
+      mainApp(),
+      plugin('ghost', { tables: [{ name: 'plugin_ghost_items', hasTenantId: true }] }),
+    ])
+
+    const result = await new PluginBootService().boot()
+
+    assert.isTrue(
+      result.warnings.some((warning) =>
+        warning.includes('Table "plugin_ghost_items" does not exist')
+      )
+    )
+    assert.include(result.active, 'ghost')
+  })
+
   test('keeps the jobs of a plugin and drops those of a quarantined one', async ({ assert }) => {
     install([
       mainApp(),
@@ -469,5 +502,40 @@ test.group('PluginBootService isolation', (group) => {
     ])
     assert.equal(pluginRegistry.get('duplicate')?.status, 'quarantined')
     assert.equal(pluginRegistry.get('undeclared')?.status, 'quarantined')
+  })
+
+  test('gives platformDb only to the Tier C plugins granted core:db:platform', async ({
+    assert,
+  }) => {
+    const received: Record<string, unknown> = {}
+    const platformPlugin = (pluginId: string, capabilities: PluginCapability[]): TestPlugin =>
+      plugin(
+        pluginId,
+        {
+          tier: 'C',
+          requestedCapabilities: capabilities.map((capability) => ({ capability, reason: 'Test' })),
+        },
+        {
+          register: (context: unknown) => {
+            const { platformDb, core } = context as ServerPluginContext
+            received[pluginId] = platformDb
+            received[`${pluginId} core`] = core
+          },
+        }
+      )
+    install([
+      mainApp(),
+      platformPlugin('granted', ['app:routes', 'core:db:platform']),
+      platformPlugin('ungranted', ['app:routes']),
+    ])
+    const service = new PluginBootService()
+    await service.boot()
+
+    await service.mountRoutes()
+
+    assert.isFunction((received.granted as { transaction?: unknown } | null)?.transaction)
+    assert.isNull(received.ungranted)
+    // Not a facade: without one, core stays null
+    assert.isNull(received['granted core'])
   })
 })
