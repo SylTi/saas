@@ -7,6 +7,7 @@ import { isSafeMode } from '@/lib/server/safe-mode'
  * or the proxy would serve a host route without login.
  */
 export const HOST_ROOT_SEGMENTS: readonly string[] = [
+  '.well-known',
   'admin',
   'api',
   'app',

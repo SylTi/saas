@@ -61,6 +61,11 @@ export type RouteFeatureOptions = {
   public?: boolean
   /** Public route that serves no tenant: the handler gets neither a tenant nor a tenantDb */
   tenantless?: boolean
+  /**
+   * Private routes only: the `WWW-Authenticate` header of the route's `401` answers, such as
+   * `Bearer resource_metadata="https://app.example.com/.well-known/oauth-protected-resource/..."`
+   */
+  challenge?: string
 }
 
 /**
@@ -92,6 +97,12 @@ export interface RoutesRegistrar {
     handler: (ctx: PluginHttpContext) => Promise<void> | void,
     options?: RouteFeatureOptions
   ): Promise<void>
+  /**
+   * Tier C: answer `GET /.well-known/{name}` and every path below it at the site root, for a
+   * name the manifest declares in `wellKnown`. The route is public and tenantless. The path
+   * below the name is in `ctx.params['*']`, as segments.
+   */
+  wellKnown(name: string, handler: (ctx: PluginHttpContext) => Promise<void> | void): Promise<void>
 }
 
 export interface PluginLogMethod {

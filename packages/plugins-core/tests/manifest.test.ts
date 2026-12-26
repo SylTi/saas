@@ -405,6 +405,22 @@ describe('validatePluginManifest', () => {
       ])
     })
 
+    it('accepts wellKnown names on Tier C only, valid and unique', () => {
+      const tierC = (wellKnown: unknown) =>
+        validatePluginManifest(
+          createBaseManifest({ tier: 'C', wellKnown } as Partial<PluginManifest>)
+        ).errors
+
+      expect(tierC(['oauth-protected-resource', 'security.txt'])).toEqual([])
+      expect(tierC(['../etc', 'a', 'a'])).toEqual([
+        'wellKnown name "../etc" is invalid. Expected lowercase letters/numbers with . or - separators',
+        'wellKnown contains duplicate name "a"',
+      ])
+      expect(
+        validatePluginManifest(createBaseManifest({ tier: 'B', wellKnown: ['doc'] })).errors
+      ).toContain('Tier B plugins cannot declare wellKnown (Tier C only)')
+    })
+
     it('lets an OAuth kind list the routes of another plugin, still not admin routes', () => {
       const result = withRoutes({
         issuer: 'oauth',

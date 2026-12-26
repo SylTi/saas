@@ -211,6 +211,12 @@ export interface PluginManifest {
   /** Tier C: filter hooks this plugin is allowed to dispatch */
   definedFilters?: string[]
 
+  /**
+   * Tier C: documents served at the site root, `/.well-known/{name}` and below, such as
+   * `oauth-protected-resource`. Registered with `routes.wellKnown(name, handler)`.
+   */
+  wellKnown?: string[]
+
   /** Optional route/runtime feature gates managed by core policy */
   features?: PluginFeaturesMap
 
@@ -763,7 +769,31 @@ function validateAccessControl(
   }
 }
 
+const WELL_KNOWN_NAME_PATTERN = /^[a-z0-9]+(?:[.-][a-z0-9]+)*$/
+
+function validateWellKnown(wellKnown: string[] | undefined, errors: string[]): void {
+  if (wellKnown === undefined) return
+  if (!Array.isArray(wellKnown)) {
+    errors.push('wellKnown must be an array of document names')
+    return
+  }
+  const seen = new Set<string>()
+  for (const name of wellKnown) {
+    if (typeof name !== 'string' || !WELL_KNOWN_NAME_PATTERN.test(name)) {
+      errors.push(
+        `wellKnown name ${JSON.stringify(name)} is invalid. Expected lowercase letters/numbers with . or - separators`
+      )
+    } else if (seen.has(name)) {
+      errors.push(`wellKnown contains duplicate name "${name}"`)
+    }
+    seen.add(String(name))
+  }
+}
+
 function rejectTierCFields(label: string, manifest: PluginManifest, errors: string[]): void {
+  if (manifest.wellKnown !== undefined) {
+    errors.push(`${label} plugins cannot declare wellKnown (Tier C only)`)
+  }
   if (manifest.definedHooks && manifest.definedHooks.length > 0) {
     errors.push(`${label} plugins cannot declare definedHooks (Tier C only)`)
   }
@@ -833,6 +863,7 @@ function validateTierC(
 
   validateDefinedHookNames(manifest.pluginId, manifest.definedHooks, 'definedHooks', errors)
   validateDefinedHookNames(manifest.pluginId, manifest.definedFilters, 'definedFilters', errors)
+  validateWellKnown(manifest.wellKnown, errors)
 
   const hasDefinedHooks = (manifest.definedHooks?.length ?? 0) > 0
   const hasDefinedFilters = (manifest.definedFilters?.length ?? 0) > 0
