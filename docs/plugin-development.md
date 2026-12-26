@@ -636,6 +636,8 @@ All plugins must be i18n-ready by default.
 - `src/client.ts` must export a `translations` object so the plugin loader can register catalogs.
 - Use plugin-scoped keys with `translatePlugin('<plugin-id>')` to avoid key collisions.
 
+The main-app design chooses the app's default language with `AppDesign.defaultLocale` (one of `SUPPORTED_LOCALES`, default `en`). Code that needs the default language reads `getDefaultLocale()` from `@saas/plugins-core` instead of hard-coding `'en'`.
+
 Optional language packs can be delivered as separate Tier A plugins that add or override locales for one or many plugins (for example, `@plugins/lang-fr`).
 
 ## Server Action Hooks
