@@ -1,4 +1,6 @@
 import { test, expect, type Page, request as playwrightRequest, type APIRequestContext } from '@playwright/test'
+import { getHomePath } from '../setup/design'
+import { apiOrigin } from '../setup/targets'
 
 /**
  * Notes Plugin E2E Tests
@@ -15,10 +17,10 @@ const TEST_USER = {
   password: 'password123',
 } as const
 
-const API_BASE = process.env.API_URL || 'http://localhost:3333'
 const NOTES_API = `/api/v1/apps/notes/notes`
 
 async function login(page: Page, email: string, password: string): Promise<void> {
+  const home = await getHomePath()
   await page.context().clearCookies()
   await page.goto('/login')
   await page.getByLabel(/email address/i).fill(email)
@@ -29,10 +31,10 @@ async function login(page: Page, email: string, password: string): Promise<void>
 
   // If still on login page after 5s, React hydration may not have been ready — retry click
   try {
-    await page.waitForURL('**/dashboard', { timeout: 5000 })
+    await page.waitForURL(`**${home}`, { timeout: 5000 })
   } catch {
     await submitButton.click()
-    await page.waitForURL('**/dashboard', { timeout: 45000 })
+    await page.waitForURL(`**${home}`, { timeout: 45000 })
   }
 }
 
@@ -45,7 +47,7 @@ test.describe('Notes Plugin API', () => {
   test.beforeAll(async () => {
     // Create a temporary context to login and discover the tenant ID
     const tempContext = await playwrightRequest.newContext({
-      baseURL: API_BASE,
+      baseURL: apiOrigin,
     })
 
     const loginResponse = await tempContext.post('/api/v1/auth/login', {
@@ -70,7 +72,7 @@ test.describe('Notes Plugin API', () => {
 
     // Create the real API context with tenant ID header and session cookies
     apiContext = await playwrightRequest.newContext({
-      baseURL: API_BASE,
+      baseURL: apiOrigin,
       extraHTTPHeaders: {
         'X-Tenant-ID': String(tenantId),
       },
@@ -209,14 +211,14 @@ test.describe('Notes Plugin API', () => {
 
   test.describe('Authentication', () => {
     test('rejects unauthenticated requests', async ({ request }) => {
-      const response = await request.get(`${API_BASE}${NOTES_API}`)
+      const response = await request.get(`${apiOrigin}${NOTES_API}`)
 
       // Should get 401 Unauthorized or 403 Forbidden
       expect([401, 403]).toContain(response.status())
     })
 
     test('rejects invalid session', async ({ request }) => {
-      const response = await request.get(`${API_BASE}${NOTES_API}`, {
+      const response = await request.get(`${apiOrigin}${NOTES_API}`, {
         headers: {
           Cookie: 'adonis-session=invalid-session-token',
         },
@@ -406,7 +408,8 @@ test.describe('Notes Plugin - UI', () => {
   })
 
   test('navigates to notes via header link', async ({ page }) => {
-    await page.goto('/dashboard')
+    const home = await getHomePath()
+    await page.goto(home)
 
     // Click Notes link in header (only visible when tenant is selected)
     const notesLink = page.getByRole('link', { name: 'Notes' })
