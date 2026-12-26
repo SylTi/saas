@@ -1606,6 +1606,9 @@ export const SKELETON_TRANSLATIONS: PluginTranslations = {
     'adminStripe.tableInterval': 'Période',
     'adminStripe.tableAmount': 'Montant',
     'adminStripe.tableTax': 'Taxe',
+    'adminStripe.tableTrial': 'Essai',
+    'adminStripe.trialDaysValue': '{count} jours',
+    'adminStripe.noTrial': 'Aucun',
     'adminStripe.tableStatus': 'Statut',
     'adminStripe.linkProductFirst': "Associez d'abord un produit avant d'ajouter des prix.",
     'adminStripe.noPrices': 'Aucun prix configuré.',
@@ -1638,6 +1641,12 @@ export const SKELETON_TRANSLATIONS: PluginTranslations = {
     'adminStripe.fieldTaxBehavior': 'Traitement de la taxe',
     'adminStripe.taxExclusive': 'Hors taxe',
     'adminStripe.taxInclusive': 'Taxe incluse',
+    'adminStripe.fieldTrialDays': 'Essai gratuit (jours)',
+    'adminStripe.trialDaysPlaceholder': "Pas d'essai",
+    'adminStripe.trialDaysHelp':
+      "Facultatif, de 1 à {max} jours. La carte est enregistrée au paiement et débitée à la fin de l'essai. Un espace de travail n'a droit qu'à un seul essai.",
+    'adminStripe.trialNotSupported':
+      "Le paiement {provider} ne peut pas démarrer d'essai : configurez-le sur le prix dans {provider}.",
     'billing.loadError': 'Impossible de charger la facturation',
     'billing.invalidDiscountCode': 'Code de réduction non valide',
     'billing.checkoutError': "Impossible d'ouvrir le paiement",
