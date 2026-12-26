@@ -33,6 +33,10 @@
       "types": "./dist/i18n/index.d.ts",
       "default": "./dist/i18n/index.js"
     },
+    "./network": {
+      "types": "./dist/network/index.d.ts",
+      "default": "./dist/network/index.js"
+    },
     "./framework": {
       "types": "./dist/framework/framework-context.d.ts",
       "default": "./dist/framework/framework-context.js"
@@ -45,6 +49,7 @@
     "test:watch": "vitest"
   },
   "devDependencies": {
+    "@types/node": "^22.20.7",
     "@types/react": "^19.3.3",
     "typescript": "^5.9.3",
     "vitest": "^4.1.12",

@@ -42,3 +42,16 @@ export function clientNetwork(ip: string | null | undefined): string | null {
   }
   return `${groups.slice(0, 4).join(':')}::`
 }
+
+/**
+ * The key of a client address in a per-client limit: its network with the prefix length
+ * ("2001:db8:0:0::/64"), or "unknown" when the value is not an IP address. An IPv6 client
+ * usually controls a whole /64, so every address of it shares one key.
+ */
+export function clientIpKey(ip: string | null | undefined): string {
+  const network = clientNetwork(ip)
+  if (network === null) {
+    return 'unknown'
+  }
+  return network.includes(':') ? `${network}/64` : network
+}

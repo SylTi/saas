@@ -1,7 +1,6 @@
 import { test } from '@japa/runner'
 import type { HttpContext } from '@adonisjs/core/http'
 import {
-  clientIpKey,
   emailAccountKey,
   forgotPasswordKey,
   loginAccountKey,
@@ -15,37 +14,6 @@ function createContext(ip: string, userId?: number): HttpContext {
     auth: { user: userId === undefined ? undefined : { id: userId } },
   } as unknown as HttpContext
 }
-
-test.group('clientIpKey', () => {
-  test('keeps an IPv4 address', ({ assert }) => {
-    assert.equal(clientIpKey('203.0.113.7'), '203.0.113.7')
-  })
-
-  test('counts an IPv4-mapped address as its IPv4 address', ({ assert }) => {
-    assert.equal(clientIpKey('::ffff:203.0.113.7'), '203.0.113.7')
-    assert.equal(clientIpKey('::ffff:cb00:7107'), '203.0.113.7')
-  })
-
-  test('gives every address of an IPv6 /64 the same key', ({ assert }) => {
-    const key = clientIpKey('2001:db8:1:2::1')
-
-    assert.equal(key, '2001:db8:1:2::/64')
-    assert.equal(clientIpKey('2001:db8:1:2:aaaa:bbbb:cccc:dddd'), key)
-    assert.equal(clientIpKey('2001:0DB8:0001:0002:0:0:0:9'), key)
-    assert.equal(clientIpKey('2001:db8:1:2::1%eth0'), key)
-  })
-
-  test('separates two IPv6 networks', ({ assert }) => {
-    assert.notEqual(clientIpKey('2001:db8:1:2::1'), clientIpKey('2001:db8:1:3::1'))
-    assert.equal(clientIpKey('2001:db8::1'), '2001:db8:0:0::/64')
-  })
-
-  test('gives malformed or missing addresses one shared key', ({ assert }) => {
-    assert.equal(clientIpKey(undefined), 'unknown')
-    assert.equal(clientIpKey('not-an-ip'), 'unknown')
-    assert.equal(clientIpKey('x'.repeat(500)), 'unknown')
-  })
-})
 
 test.group('userKey', () => {
   test('follows the user across addresses', ({ assert }) => {

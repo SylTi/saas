@@ -1,23 +1,9 @@
 import { createHash } from 'node:crypto'
 import type { HttpContext } from '@adonisjs/core/http'
-import { clientNetwork } from '#utils/client_network'
+import { clientIpKey } from '@saas/plugins-core/network'
 import { canonicalizeEmail } from '#utils/email'
 import { loginValidator } from '#validators/auth'
 import { getPendingMfa } from '#utils/pending_mfa'
-
-/**
- * Rate limit key for a client address.
- *
- * An IPv6 client usually controls a whole /64, so the key is the network, not the
- * address. An IPv4-mapped address counts as its IPv4 address.
- */
-export function clientIpKey(ip: string | undefined): string {
-  const network = clientNetwork(ip)
-  if (network === null) {
-    return 'unknown'
-  }
-  return network.includes(':') ? `${network}/64` : network
-}
 
 /**
  * Rate limit key for the signed-in user, or for the client address of a guest.
