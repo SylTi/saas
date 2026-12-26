@@ -2206,6 +2206,30 @@ The `provider` field on Products and Prices records identifies which provider ow
 
 ---
 
+## Mail Provider Configuration
+
+Sign-up verifications, password resets, workspace invitations and subscription notices are sent through one mail provider, configured via the `MAIL_PROVIDER` environment variable. Every mail comes from `MAIL_FROM_NAME <MAIL_FROM_ADDRESS>`; the address must be verified with the provider.
+
+**Supported providers:** `resend` (default), `brevo`, `mailgun`, `postmark`, `sendgrid`, `ses`, `smtp`
+
+| Provider | Sent with | Required variables | Optional variables |
+|----------|-----------|--------------------|--------------------|
+| `resend` | Resend SDK | `RESEND_API_KEY` | |
+| `brevo` | `POST https://api.brevo.com/v3/smtp/email` | `BREVO_API_KEY` | |
+| `mailgun` | `POST /v3/{domain}/messages` | `MAILGUN_API_KEY`, `MAILGUN_DOMAIN` | `MAILGUN_REGION`: `us` (default) or `eu`, the region the domain was created in |
+| `postmark` | `POST https://api.postmarkapp.com/email` | `POSTMARK_SERVER_TOKEN` | `POSTMARK_MESSAGE_STREAM` (default `outbound`) |
+| `sendgrid` | `POST https://api.sendgrid.com/v3/mail/send` | `SENDGRID_API_KEY` | |
+| `ses` | SES API v2 `SendEmail`, signed with SigV4 | `SES_REGION`, `SES_ACCESS_KEY_ID`, `SES_SECRET_ACCESS_KEY` | |
+| `smtp` | Any SMTP server, through Nodemailer | `SMTP_HOST` | `SMTP_PORT` (default `587`), `SMTP_SECURE` (`true` for TLS from the start, port 465; otherwise STARTTLS when offered), `SMTP_USERNAME`, `SMTP_PASSWORD` |
+
+In production the API refuses to start when the selected provider is missing a required variable, and names the missing variables. In development and test it starts anyway and writes each mail to the console instead of sending it, with the body redacted.
+
+The SES access key needs the `ses:SendEmail` permission. Temporary credentials and IAM roles are not supported: use SMTP with SES SMTP credentials if you need them.
+
+A send stops after 10 seconds. Mails to placeholder addresses (accounts created through OAuth without an email) are not sent.
+
+---
+
 ## Webhooks
 
 These endpoints need no session and no CSRF token. An event that was already handled returns `200` with `"processed": false` and `"message": "Event already processed"`.

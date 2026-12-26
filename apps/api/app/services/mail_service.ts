@@ -1,8 +1,9 @@
-import { Resend } from 'resend'
 import logger from '@adonisjs/core/services/logger'
 import env from '#start/env'
 import { buildInvitationUrl } from '#utils/invitation_url'
 import { isPlaceholderEmail } from '#utils/email'
+import type { MailProvider, MailSendResult } from '#services/types/mail_provider'
+import { createMailProvider } from '#services/providers/mail/mail_provider_factory'
 
 /**
  * Escape HTML special characters to prevent HTML injection in emails.
@@ -29,43 +30,33 @@ interface EmailOptions {
   replyTo?: string
 }
 
-interface SendResult {
-  success: boolean
-  id?: string
-  error?: string
-}
-
 export default class MailService {
-  private resend: Resend | null
+  /** null when no provider is configured: mails are logged instead (development and test) */
+  private provider: MailProvider | null
   private fromEmail: string
   private fromName: string
   private frontendUrl: string
 
   constructor() {
-    const apiKey = env.get('RESEND_API_KEY')
-    if (apiKey) {
-      this.resend = new Resend(apiKey)
-    } else {
-      this.resend = null
-      console.warn('RESEND_API_KEY is not set. Emails will be logged to console instead.')
-    }
+    this.provider = createMailProvider()
     this.fromEmail = env.get('MAIL_FROM_ADDRESS', 'noreply@example.com')
     this.fromName = env.get('MAIL_FROM_NAME', 'SaaS App')
     this.frontendUrl = env.get('FRONTEND_URL', 'http://localhost:3000')
   }
 
   /**
-   * Send an email using Resend. Placeholder addresses are left out: no mailbox is behind them.
+   * Send an email with the configured provider. Placeholder addresses are left out: no mailbox
+   * is behind them.
    */
-  async send(options: EmailOptions): Promise<SendResult> {
+  async send(options: EmailOptions): Promise<MailSendResult> {
     const to = [options.to].flat().filter((address) => !isPlaceholderEmail(address))
     if (to.length === 0) {
       return { success: false, error: 'The account has no email address' }
     }
 
-    // If no Resend client, log to console (for development/test)
-    if (!this.resend) {
-      console.log('=== EMAIL (dev mode - no RESEND_API_KEY) ===')
+    // If no provider, log to console (for development/test)
+    if (!this.provider) {
+      console.log('=== EMAIL (dev mode - no mail provider configured) ===')
       console.log(`To: ${to.join(', ')}`)
       console.log(`Subject: ${options.subject}`)
       console.log(`From: ${this.fromName} <${this.fromEmail}>`)
@@ -76,28 +67,26 @@ export default class MailService {
       return { success: true, id: 'dev-mode' }
     }
 
+    const provider = this.provider.name
     try {
-      const { data, error } = await this.resend.emails.send(
+      const result = await this.provider.send(
         {
-          from: `${this.fromName} <${this.fromEmail}>`,
+          from: { email: this.fromEmail, name: this.fromName },
           to,
           subject: options.subject,
           html: options.html,
           text: options.text,
           replyTo: options.replyTo,
         },
-        { signal: AbortSignal.timeout(SEND_TIMEOUT_MS) }
+        AbortSignal.timeout(SEND_TIMEOUT_MS)
       )
-
-      if (error) {
-        logger.error({ err: error }, 'Resend API error')
-        return { success: false, error: error.message }
+      if (!result.success) {
+        logger.error({ provider, error: result.error }, 'Mail provider error')
       }
-
-      return { success: true, id: data?.id }
+      return result
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Unknown error'
-      logger.error({ message }, 'Mail send error')
+      logger.error({ provider, message }, 'Mail send error')
       return { success: false, error: message }
     }
   }
@@ -109,7 +98,7 @@ export default class MailService {
     email: string,
     token: string,
     userName?: string
-  ): Promise<SendResult> {
+  ): Promise<MailSendResult> {
     const verifyUrl = `${this.frontendUrl}/verify-email?token=${token}`
     const resetUrl = `${this.frontendUrl}/forgot-password`
     const name = escapeHtml(userName || 'there')
@@ -171,7 +160,7 @@ To use this address yourself, reset the password: ${resetUrl}
     email: string,
     token: string,
     userName?: string
-  ): Promise<SendResult> {
+  ): Promise<MailSendResult> {
     const resetUrl = `${this.frontendUrl}/reset-password?token=${token}`
     const name = escapeHtml(userName || 'there')
 
@@ -232,7 +221,7 @@ If you didn't request a password reset, you can safely ignore this email - your 
     token: string,
     role: string,
     expiresAt: Date
-  ): Promise<SendResult> {
+  ): Promise<MailSendResult> {
     const inviteUrl = buildInvitationUrl(this.frontendUrl, token)
     const expiryDate = expiresAt.toLocaleDateString('en-US', {
       weekday: 'long',
@@ -301,7 +290,7 @@ If you don't want to join this workspace, you can safely ignore this email.
     userName: string,
     workspace: { id: number; name: string },
     expiredTier: string
-  ): Promise<SendResult> {
+  ): Promise<MailSendResult> {
     const renewUrl = `${this.frontendUrl}/billing`
 
     // Escape user-provided values to prevent HTML injection

@@ -83,7 +83,9 @@ test.group('Password reset request', (group) => {
   function enforceAccountLimit(): void {
     const get = env.get.bind(env)
     const stub: sinon.SinonStub = sinon.stub(env, 'get')
-    stub.callsFake((key: never) => (key === 'NODE_ENV' ? 'production' : get(key)))
+    stub.callsFake((key: never, defaultValue: never) =>
+      key === 'NODE_ENV' ? 'production' : get(key, defaultValue)
+    )
   }
 
   test('an account gets five mails per hour and the last link keeps working', async ({
