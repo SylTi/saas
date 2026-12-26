@@ -566,6 +566,7 @@ export const adminBillingApi = {
     unitAmount: number;
     taxBehavior?: TaxBehavior;
     isActive?: boolean;
+    trialDays?: number | null;
   }): Promise<StripePriceDTO> {
     return requireData(api.post<StripePriceDTO>("/api/v1/admin/prices", data), "Failed to create price")
   },

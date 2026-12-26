@@ -39,6 +39,10 @@ export default class Subscription extends BaseModel {
   @column()
   declare pauseAtPeriodEnd: boolean
 
+  /** End of the free trial the subscription started with; null when it started without one */
+  @column.dateTime()
+  declare trialEndsAt: DateTime | null
+
   @column()
   declare providerName: string | null
 
@@ -169,6 +173,20 @@ export default class Subscription extends BaseModel {
       .where((query) => {
         query.where('status', 'active').orWhere('pauseAtPeriodEnd', true)
       })
+  }
+
+  /**
+   * Whether the tenant has had a free trial, past subscriptions included. A tenant gets only one.
+   *
+   * @param trx - Optional transaction client with RLS context set
+   */
+  static async hasHadTrial(tenantId: number, trx?: TransactionClientContract): Promise<boolean> {
+    const row = await this.query(trx ? { client: trx } : {})
+      .where('tenantId', tenantId)
+      .whereNotNull('trialEndsAt')
+      .select('id')
+      .first()
+    return row !== null
   }
 
   /**

@@ -88,6 +88,31 @@ test.group('Billing API', (group) => {
     assert.equal(response.body.data.subscription.tier.slug, 'tier1')
   })
 
+  test('subscription endpoint tells whether the tenant can still have a trial', async ({
+    assert,
+  }) => {
+    const id = uniqueId()
+    const { tenant, cookies } = await createUserAndLogin(`trial-${id}@example.com`, 'password123')
+    const trialAvailable = async (): Promise<boolean> => {
+      const response = await request(BASE_URL)
+        .get(`/api/v1/billing/subscription?tenantId=${tenant.id}`)
+        .set('Cookie', cookies)
+        .set('X-Tenant-ID', String(tenant.id))
+        .expect(200)
+      return response.body.data.trialAvailable
+    }
+
+    assert.isTrue(await trialAvailable())
+
+    // A past subscription that started with a trial counts
+    const tier = await SubscriptionTier.findBySlugOrFail('tier1')
+    const subscription = await Subscription.createForTenant(tenant.id, tier.id)
+    await subscription
+      .merge({ status: 'cancelled', trialEndsAt: DateTime.now().minus({ days: 30 }) })
+      .save()
+    assert.isFalse(await trialAvailable())
+  })
+
   test('subscription endpoint tells whether the subscription renews', async ({ assert }) => {
     const id = uniqueId()
     const { tenant, cookies } = await createUserAndLogin(`renews-${id}@example.com`, 'password123')

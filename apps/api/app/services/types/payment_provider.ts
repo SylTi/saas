@@ -33,6 +33,11 @@ export interface CheckoutSessionParams {
   /** Echoed back by the webhook that reports the payment */
   metadata?: Record<string, string>
   discount?: CheckoutDiscount
+  /**
+   * Free trial to start the subscription with, in days. Only set for providers listed in
+   * CHECKOUT_TRIAL_PROVIDERS, and only for tenants that never had one.
+   */
+  trialDays?: number
 }
 
 /**

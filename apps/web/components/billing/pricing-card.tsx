@@ -16,6 +16,8 @@ interface PricingCardProps {
   onSubscribe: (priceId: string) => void
   isLoading?: boolean
   discountValidation?: ValidateDiscountCodeResponse
+  /** False once the workspace has had a free trial: the trial of the price is then not offered */
+  trialAvailable?: boolean
 }
 
 export function PricingCard({
@@ -26,6 +28,7 @@ export function PricingCard({
   onSubscribe,
   isLoading,
   discountValidation,
+  trialAvailable = true,
 }: PricingCardProps): React.ReactElement {
   const { locale, t } = useI18n('skeleton')
   const formatPrice = (amount: number, currency: string): string =>
@@ -107,6 +110,13 @@ export function PricingCard({
               {matchingPrice.taxBehavior === 'exclusive' && (
                 <span className="text-sm text-muted-foreground block">{t('billing.applicableTaxes')}</span>
               )}
+              {trialAvailable && matchingPrice.trialDays ? (
+                <div className="mt-2">
+                  <Badge variant="secondary">
+                    {t('billing.trialDays', { count: matchingPrice.trialDays })}
+                  </Badge>
+                </div>
+              ) : null}
             </div>
           ) : (
             <div className="text-muted-foreground">{t('billing.priceUnavailable')}</div>

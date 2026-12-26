@@ -1,4 +1,5 @@
 import vine from '@vinejs/vine'
+import { MAX_TRIAL_DAYS } from '@saas/shared'
 import { MAX_DATABASE_ID } from '#utils/route_id'
 
 const paymentProviders = ['stripe', 'paddle', 'lemonsqueezy', 'polar'] as const
@@ -8,6 +9,8 @@ const databaseId = vine.number().withoutDecimals().positive().max(MAX_DATABASE_I
 // Longest values that the columns hold
 const tierName = vine.string().trim().minLength(1).maxLength(50)
 const providerId = vine.string().minLength(1).maxLength(255)
+// Free trial in days; null for none
+const trialDays = vine.number().withoutDecimals().min(1).max(MAX_TRIAL_DAYS).nullable().optional()
 
 /**
  * Validator for pagination query params
@@ -124,6 +127,7 @@ export const createPriceValidator = vine.compile(
     unitAmount: vine.number().min(0),
     taxBehavior: vine.enum(['inclusive', 'exclusive']).optional(),
     isActive: vine.boolean().optional(),
+    trialDays,
   })
 )
 
@@ -171,5 +175,6 @@ export const updatePriceValidator = vine.compile(
     unitAmount: vine.number().min(0).optional(),
     taxBehavior: vine.enum(['inclusive', 'exclusive']).optional(),
     isActive: vine.boolean().optional(),
+    trialDays,
   })
 )

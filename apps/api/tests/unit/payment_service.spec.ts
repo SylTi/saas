@@ -122,10 +122,11 @@ test.group('PaymentService - createCheckoutSession', (group) => {
     sinon.stub(Subscription, 'getActiveForTenant').resolves(subscription)
   }
 
-  function stubPrice(tierIsActive = true): void {
+  function stubPrice(tierIsActive = true, trialDays: number | null = null): void {
     const price = {
       currency: 'USD',
       unitAmount: 2000,
+      trialDays,
       product: { tier: { isActive: tierIsActive } },
     }
     sinon.stub(Price, 'query').returns(queryStub(price))
@@ -219,6 +220,54 @@ test.group('PaymentService - createCheckoutSession', (group) => {
     await service.createCheckoutSession({ ...CHECKOUT, discountCode: 'SAVE' })
 
     assert.equal(createSession.firstCall.args[0].discount.value, 2000)
+  })
+
+  test('starts the trial of the price for a tenant that never had one', async ({ assert }) => {
+    stubCurrent('free')
+    stubPrice(true, 14)
+    const hasHadTrial = sinon.stub(Subscription, 'hasHadTrial').resolves(false)
+
+    await service.createCheckoutSession(CHECKOUT)
+
+    assert.isTrue(hasHadTrial.calledOnceWith(7))
+    assert.equal(createSession.firstCall.args[0].trialDays, 14)
+  })
+
+  test('gives no second trial to a tenant that already had one', async ({ assert }) => {
+    stubCurrent('free')
+    stubPrice(true, 14)
+    sinon.stub(Subscription, 'hasHadTrial').resolves(true)
+
+    await service.createCheckoutSession(CHECKOUT)
+
+    assert.notProperty(createSession.firstCall.args[0], 'trialDays')
+  })
+
+  test('asks for no trial when the price has none', async ({ assert }) => {
+    stubCurrent(null)
+    stubPrice()
+    const hasHadTrial = sinon.stub(Subscription, 'hasHadTrial')
+
+    await service.createCheckoutSession(CHECKOUT)
+
+    assert.isTrue(hasHadTrial.notCalled)
+    assert.notProperty(createSession.firstCall.args[0], 'trialDays')
+  })
+
+  test('refuses a trial the provider cannot start instead of charging at once', async ({
+    assert,
+  }) => {
+    service = new PaymentService({
+      name: 'paddle',
+      createCheckoutSession: createSession,
+    } as unknown as PaymentProvider)
+    stubCurrent(null)
+    stubPrice(true, 14)
+
+    const error = await service.createCheckoutSession(CHECKOUT).catch((reason: unknown) => reason)
+
+    assert.containSubset(error, { type: 'CheckoutError', status: 400 })
+    assert.isTrue(createSession.notCalled)
   })
 
   test('refuses an invalid discount code instead of ignoring it', async ({ assert }) => {

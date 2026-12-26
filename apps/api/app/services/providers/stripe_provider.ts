@@ -82,6 +82,48 @@ function eventSubscriptionId(event: Stripe.Event): string | null {
   }
 }
 
+/**
+ * Parameters of the Checkout Session of a subscription. With a trial, the card is still collected
+ * at checkout, so that the subscription is charged when the trial ends.
+ */
+export function subscriptionCheckoutParams(
+  input: CheckoutSessionParams & {
+    price: Price
+    clientReferenceId: string
+    customerId: string | undefined
+    couponId: string | undefined
+  }
+): Stripe.Checkout.SessionCreateParams {
+  const { tenant, price, customerId, metadata, trialDays } = input
+  return {
+    mode: 'subscription',
+    payment_method_types: ['card'],
+    line_items: [
+      {
+        price: price.providerPriceId,
+        quantity: 1,
+      },
+    ],
+    success_url: input.successUrl,
+    cancel_url: input.cancelUrl,
+    discounts: input.couponId ? [{ coupon: input.couponId }] : undefined,
+    client_reference_id: input.clientReferenceId,
+    customer: customerId,
+    customer_email: customerId ? undefined : tenant.email,
+    metadata: {
+      ...metadata,
+      tenant_id: String(tenant.tenantId),
+      tier_id: String(price.product.tierId),
+    },
+    ...(trialDays
+      ? {
+          subscription_data: { trial_period_days: trialDays },
+          payment_method_collection: 'always' as const,
+        }
+      : {}),
+  }
+}
+
 export default class StripeProvider implements PaymentProvider {
   readonly name = 'stripe'
   private stripe: Stripe
@@ -99,7 +141,7 @@ export default class StripeProvider implements PaymentProvider {
    * Tenant is the billing unit - no user-level subscriptions
    */
   async createCheckoutSession(params: CheckoutSessionParams): Promise<CheckoutSessionResult> {
-    const { tenant, priceId, successUrl, cancelUrl, metadata, discount } = params
+    const { tenant, priceId, successUrl, discount } = params
 
     // Get the price from our database
     const price = await Price.findForProviderOrFail(priceId, this.name)
@@ -119,27 +161,15 @@ export default class StripeProvider implements PaymentProvider {
     }
 
     // Create the checkout session
-    const session = await this.stripe.checkout.sessions.create({
-      mode: 'subscription',
-      payment_method_types: ['card'],
-      line_items: [
-        {
-          price: price.providerPriceId,
-          quantity: 1,
-        },
-      ],
-      success_url: successUrl,
-      cancel_url: cancelUrl,
-      discounts: discount ? [{ coupon: await this.createCoupon(discount) }] : undefined,
-      client_reference_id: clientReferenceId,
-      customer: customerId,
-      customer_email: customerId ? undefined : tenant.email,
-      metadata: {
-        ...metadata,
-        tenant_id: String(tenant.tenantId),
-        tier_id: String(price.product.tierId),
-      },
-    })
+    const session = await this.stripe.checkout.sessions.create(
+      subscriptionCheckoutParams({
+        ...params,
+        price,
+        clientReferenceId,
+        customerId,
+        couponId: discount ? await this.createCoupon(discount) : undefined,
+      })
+    )
 
     if (!session.url) {
       throw new Error('Failed to create checkout session URL')
@@ -386,6 +416,9 @@ export default class StripeProvider implements PaymentProvider {
         expiresAt: subscriptionPeriodEnd(stripeSubscription),
         cancelAtPeriodEnd: endsWithPeriod(stripeSubscription),
         discount: readDiscountRedemption(session.metadata, session.id),
+        trialEndsAt: stripeSubscription.trial_end
+          ? DateTime.fromSeconds(stripeSubscription.trial_end)
+          : null,
         cancelAtProvider: (id) => this.cancelSubscription(id),
       },
       trx

@@ -58,6 +58,7 @@ export default class PaymentController {
             unitAmount: price.unitAmount,
             taxBehavior: price.taxBehavior,
             isActive: price.isActive,
+            trialDays: price.trialDays,
           })) ?? [],
       }
     })
@@ -228,6 +229,7 @@ export default class PaymentController {
         subscription: subscriptionData,
         canManage,
         hasPaymentMethod: canManage,
+        trialAvailable: !(await Subscription.hasHadTrial(tenantId, tenantDb)),
       },
     })
   }
