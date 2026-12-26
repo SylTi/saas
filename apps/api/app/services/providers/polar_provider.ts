@@ -101,7 +101,7 @@ export default class PolarProvider implements PaymentProvider {
    * Tenant is the billing unit - no user-level subscriptions
    */
   async createCheckoutSession(params: CheckoutSessionParams): Promise<CheckoutSessionResult> {
-    const { tenant, priceId, successUrl, metadata, discount } = params
+    const { tenant, priceId, successUrl, metadata, discount, trialDays } = params
 
     // Get the price from our database
     const price = await Price.findForProviderOrFail(priceId, this.name)
@@ -119,6 +119,7 @@ export default class PolarProvider implements PaymentProvider {
         : undefined,
       successUrl,
       customerEmail: tenant.email,
+      ...(trialDays ? { trialInterval: 'day' as const, trialIntervalCount: trialDays } : {}),
       metadata: {
         ...metadata,
         tenant_id: String(tenant.tenantId),
@@ -454,6 +455,9 @@ export default class PolarProvider implements PaymentProvider {
         expiresAt: currentPeriodEnd ? DateTime.fromJSDate(currentPeriodEnd) : null,
         cancelAtPeriodEnd: polarSubscription.cancelAtPeriodEnd,
         discount: readDiscountRedemption(metadata, data.id as string),
+        trialEndsAt: polarSubscription.trialEnd
+          ? DateTime.fromJSDate(polarSubscription.trialEnd)
+          : null,
         cancelAtProvider: (id) => this.cancelSubscription(id),
       },
       trx

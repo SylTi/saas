@@ -37,6 +37,10 @@ export default class Price extends BaseModel {
   @column()
   declare isActive: boolean
 
+  /** Free trial a new subscription to this price starts with, in days; null for none */
+  @column()
+  declare trialDays: number | null
+
   @column.dateTime({ autoCreate: true })
   declare createdAt: DateTime
 

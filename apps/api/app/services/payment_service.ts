@@ -21,6 +21,7 @@ import Product from '#models/product'
 import PaymentCustomer from '#models/payment_customer'
 import Subscription from '#models/subscription'
 import { systemOps } from '#services/system_operation_service'
+import { supportsCheckoutTrial } from '@saas/shared'
 
 interface CheckoutInput {
   tenantId: number
@@ -89,13 +90,37 @@ export default class PaymentService {
       throw new BillingRequestError('CheckoutError', 'Price not found or inactive')
     }
 
+    const trialDays = await this.resolveTrialDays(tenantId, price)
     return this.provider.createCheckoutSession({
       tenant: tenantInfo,
       priceId,
       successUrl,
       cancelUrl,
       ...(await this.resolveDiscount(input, price)),
+      ...(trialDays ? { trialDays } : {}),
     })
+  }
+
+  /**
+   * Free trial of the checkout, or null for none. A tenant gets only one trial: a tenant that
+   * cancels and subscribes again pays from the first day.
+   *
+   * @throws {BillingRequestError} When the price offers a trial that this provider cannot start
+   */
+  private async resolveTrialDays(tenantId: number, price: Price): Promise<number | null> {
+    if (!price.trialDays) return null
+    // The admin routes refuse such prices; one written another way must not charge customers
+    // who were promised a trial
+    if (!supportsCheckoutTrial(this.provider.name)) {
+      throw new BillingRequestError(
+        'CheckoutError',
+        'This plan offers a free trial that the payment provider cannot start'
+      )
+    }
+    const hasHadTrial = await systemOps.withTenantContext(tenantId, (trx) =>
+      Subscription.hasHadTrial(tenantId, trx)
+    )
+    return hasHadTrial ? null : price.trialDays
   }
 
   /**
