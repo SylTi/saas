@@ -1167,13 +1167,16 @@ GET /api/v1/billing/tiers
           "currency": "usd",
           "unitAmount": 0,
           "taxBehavior": "inclusive",
-          "isActive": true
+          "isActive": true,
+          "trialDays": null
         }
       ]
     }
   ]
 }
 ```
+
+`trialDays` is the free trial a new subscription to the price starts with, in days, or `null` for none. A workspace that already had a trial gets none: see `trialAvailable` in [Get Current Subscription](#get-current-subscription).
 
 ### Create Checkout Session
 
@@ -1206,11 +1209,13 @@ POST /api/v1/billing/checkout
 
 The discount applies to the first payment only. Its use is counted when the payment is confirmed.
 
+When the price has a `trialDays` and the tenant never had a trial, the subscription starts with that free trial. With Stripe the card is still collected at checkout (`payment_method_collection: 'always'`) and charged when the trial ends; Polar collects it as well. A tenant gets only one trial: a subscription that started with one is recorded with its `trialEndsAt` when its checkout webhook arrives, past subscriptions included, and later checkouts start without a trial.
+
 **Errors:**
 - `409` `SubscriptionConflict` - The tenant already has a paid subscription at a payment provider; change it in the customer portal
 - `400` `InvalidDiscountCode` - The code cannot be used for this price or tenant
 - `400` `DiscountNotSupported` - The payment provider cannot apply this discount
-- `400` `CheckoutError` - The price does not exist or is inactive, the provider is not configured, or it refused the request (its own message is only logged)
+- `400` `CheckoutError` - The price does not exist or is inactive, offers a trial that the provider cannot start, the provider is not configured, or it refused the request (its own message is only logged)
 
 ### Create Customer Portal Session
 
@@ -1287,12 +1292,13 @@ GET /api/v1/billing/subscription
       "updatedAt": "2024-01-01T00:00:00.000Z"
     },
     "canManage": true,
-    "hasPaymentMethod": true
+    "hasPaymentMethod": true,
+    "trialAvailable": false
   }
 }
 ```
 
-`subscription` is `null` when there is none, and as soon as a trial has ended. `willRenew` tells what happens at `expiresAt`: `true` when the payment provider renews the subscription, `false` when access ends, because the subscription was cancelled, will pause or was granted for a limited time without a provider. `willPause` is `true` when the provider pauses it at `expiresAt` (Paddle only): the provider can bill again later, so it can still be cancelled. `canManage` and `hasPaymentMethod` are both `true` when the caller is the tenant owner and the tenant has a payment customer at the provider.
+`subscription` is `null` when there is none, and as soon as a trial has ended. `willRenew` tells what happens at `expiresAt`: `true` when the payment provider renews the subscription, `false` when access ends, because the subscription was cancelled, will pause or was granted for a limited time without a provider. `willPause` is `true` when the provider pauses it at `expiresAt` (Paddle only): the provider can bill again later, so it can still be cancelled. `canManage` and `hasPaymentMethod` are both `true` when the caller is the tenant owner and the tenant has a payment customer at the provider. `trialAvailable` is `false` once the tenant has had a free trial: its next checkout starts without one, so a page should not announce the `trialDays` of a price.
 
 ### Cancel Subscription
 
@@ -1910,6 +1916,7 @@ GET /api/v1/admin/products
           "unitAmount": 1999,
           "taxBehavior": "exclusive",
           "isActive": true,
+          "trialDays": null,
           "providerPriceId": "price_xxx"
         }
       ],
@@ -2011,6 +2018,7 @@ GET /api/v1/admin/prices
       "unitAmount": 1999,
       "taxBehavior": "exclusive",
       "isActive": true,
+      "trialDays": 14,
       "createdAt": "2024-01-01T00:00:00.000Z",
       "updatedAt": "2024-01-01T00:00:00.000Z"
     }
@@ -2038,17 +2046,22 @@ POST /api/v1/admin/prices
   "currency": "usd",
   "unitAmount": 1999,
   "taxBehavior": "exclusive",
-  "isActive": true
+  "isActive": true,
+  "trialDays": 14
 }
 ```
 
-`interval` is `month` or `year`. `taxBehavior` is `inclusive` or `exclusive` (default). `isActive` defaults to `true`. `provider` is the provider of the product. `providerPriceId` has at most 255 characters.
+`interval` is `month` or `year`. `taxBehavior` is `inclusive` or `exclusive` (default). `isActive` defaults to `true`. `provider` is the provider of the product. `providerPriceId` has at most 255 characters. `trialDays` is an optional free trial, a whole number of days from 1 to 365; `null` or absent means no trial.
+
+Only the checkouts of Stripe and Polar can start a trial (`CHECKOUT_TRIAL_PROVIDERS` in `@saas/shared`). Paddle and LemonSqueezy configure trials on their own price or variant, so a `trialDays` on their prices is refused: configure the trial there instead. Don't also configure a trial on a Stripe price or a Polar product: it would not be limited to one per tenant.
 
 **Response (201):** the price without its dates, and a `message`.
 
 **Errors:**
 - `404` `NotFoundError` - Unknown product
 - `400` `ProviderMismatch` - The product belongs to another provider
+- `400` `TrialNotSupported` - A `trialDays` for a provider whose checkout cannot start a trial
+- `422` - Invalid fields, such as a `trialDays` that is not a whole number from 1 to 365
 - `409` `ConflictError` - The provider price is already linked
 
 ### Update Price
@@ -2059,7 +2072,7 @@ PUT /api/v1/admin/prices/:id
 
 **Authentication:** Required (Admin)
 
-**Request Body** (all optional): `providerPriceId`, `unitAmount`, `taxBehavior`, `isActive`.
+**Request Body** (all optional): `providerPriceId`, `unitAmount`, `taxBehavior`, `isActive`, `trialDays` (`null` removes the trial). A new trial length applies to the checkouts that follow, not to running subscriptions.
 ```json
 {
   "isActive": false
@@ -2068,7 +2081,7 @@ PUT /api/v1/admin/prices/:id
 
 **Response:** same as creation.
 
-**Errors:** `409` `ConflictError` - The provider price is already linked
+**Errors:** `400` `TrialNotSupported`, `422` as for creation; `409` `ConflictError` - The provider price is already linked
 
 ### Delete Price
 
@@ -2203,6 +2216,21 @@ The application supports multiple payment providers. Only one provider is active
 Polar discounts need an access token with the `discounts:write` scope.
 
 The `provider` field on Products and Prices records identifies which provider owns that record. All four webhook endpoints remain active regardless of the selected provider to handle in-flight events during migration.
+
+### Free Trials
+
+Trials are optional and off by default: a price offers one only when an administrator sets its `trialDays` (admin page **Stripe**, or [Create Price](#create-price)). The setting is per price, because prices belong to one provider and only some providers can start a trial at checkout; a monthly price can then offer a trial that the yearly one does not.
+
+| Provider | Trial from `trialDays` | How |
+|----------|------------------------|-----|
+| Stripe | Yes | `subscription_data.trial_period_days`, with `payment_method_collection: 'always'`: the card is collected at checkout and charged when the trial ends. Without a trial the checkout request is unchanged. |
+| Polar | Yes | `trialInterval: 'day'` and `trialIntervalCount` on the checkout |
+| Paddle | No | Trials are configured on the Paddle price; `trialDays` is refused (`TrialNotSupported`) |
+| LemonSqueezy | No | Trials are configured on the LemonSqueezy variant; `trialDays` is refused (`TrialNotSupported`) |
+
+A tenant gets one trial. The checkout webhook records the end of the trial on the subscription (`trial_ends_at`, Stripe and Polar), and the checkouts of a tenant that has such a subscription, past ones included, start without a trial. `GET /billing/subscription` reports it as `trialAvailable`. A trial configured at the provider itself (a Polar product, a Paddle price, a LemonSqueezy variant) is outside this rule, so prefer `trialDays` where it is supported.
+
+The provider reports a subscription in trial as `trialing` (`on_trial` for LemonSqueezy). It gives access like an active one.
 
 ---
 

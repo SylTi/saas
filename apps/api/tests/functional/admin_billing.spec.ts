@@ -238,3 +238,117 @@ test.group('Admin lists - tier of a tenant', (group) => {
     }
   })
 })
+
+test.group('Admin prices - free trial', (group) => {
+  let cookies: string[]
+
+  group.each.setup(async () => {
+    await truncateAllTables()
+    await User.create({ ...CREDENTIALS, role: 'admin', emailVerified: true, mfaEnabled: false })
+    const response = await request(BASE_URL).post('/auth/login').send(CREDENTIALS).expect(200)
+    cookies = response.headers['set-cookie'] as unknown as string[]
+  })
+
+  async function trialDaysOf(id: number): Promise<number | null> {
+    const price = await Price.findOrFail(id)
+    return price.trialDays
+  }
+
+  async function createProduct(provider: string): Promise<Product> {
+    const tier = await SubscriptionTier.findBySlugOrFail('tier1')
+    return Product.create({ tierId: tier.id, provider, providerProductId: `prod_${uniqueId()}` })
+  }
+
+  function createPrice(product: Product, values: object): request.Test {
+    return request(BASE_URL)
+      .post('/admin/prices')
+      .set('Cookie', cookies)
+      .send({
+        productId: product.id,
+        provider: product.provider,
+        providerPriceId: `price_${uniqueId()}`,
+        interval: 'month',
+        currency: 'usd',
+        unitAmount: 999,
+        ...values,
+      })
+  }
+
+  function updatePrice(id: number, values: object): request.Test {
+    return request(BASE_URL).put(`/admin/prices/${id}`).set('Cookie', cookies).send(values)
+  }
+
+  test('a price has no trial unless one is set', async ({ assert }) => {
+    const product = await createProduct('stripe')
+
+    const response = await createPrice(product, {}).expect(201)
+
+    assert.isNull(response.body.data.trialDays)
+  })
+
+  test('the trial of a price is set, changed, removed and listed', async ({ assert }) => {
+    const product = await createProduct('stripe')
+
+    const created = await createPrice(product, { trialDays: 14 }).expect(201)
+    const { id } = created.body.data
+    assert.equal(created.body.data.trialDays, 14)
+
+    const changed = await updatePrice(id, { trialDays: 7 }).expect(200)
+    assert.equal(changed.body.data.trialDays, 7)
+    const list = await request(BASE_URL).get('/admin/prices').set('Cookie', cookies).expect(200)
+    assert.equal(list.body.data[0].trialDays, 7)
+
+    // Leaving it out keeps it
+    const kept = await updatePrice(id, { unitAmount: 1999 }).expect(200)
+    assert.equal(kept.body.data.trialDays, 7)
+
+    const removed = await updatePrice(id, { trialDays: null }).expect(200)
+    assert.isNull(removed.body.data.trialDays)
+  })
+
+  test('a trial of {0} days is refused')
+    .with([[0], [-3], [1.5], [366], ['two weeks']] as Array<[unknown]>)
+    .run(async ({ assert }, [trialDays]) => {
+      const product = await createProduct('stripe')
+      const price = await createPrice(product, {}).expect(201)
+
+      await createPrice(product, { trialDays }).expect(422)
+      await updatePrice(price.body.data.id, { trialDays }).expect(422)
+      assert.isNull(await trialDaysOf(price.body.data.id))
+    })
+
+  test('the longest trial is a year', async () => {
+    const product = await createProduct('polar')
+
+    await createPrice(product, { trialDays: 365 }).expect(201)
+  })
+
+  test('a {0} price cannot have a trial: the provider configures it')
+    .with(['paddle', 'lemonsqueezy'])
+    .run(async ({ assert }, provider) => {
+      const product = await createProduct(provider)
+      const refusal = {
+        error: 'TrialNotSupported',
+        message: `The ${provider} checkout cannot start a free trial. Configure the trial on the price in ${provider} instead, and leave the trial length empty here.`,
+      }
+
+      await createPrice(product, { trialDays: 14 }).expect(400, refusal)
+      assert.lengthOf(await Price.all(), 0)
+
+      const price = await createPrice(product, { trialDays: null }).expect(201)
+      await updatePrice(price.body.data.id, { trialDays: 14 }).expect(400, refusal)
+      assert.isNull(await trialDaysOf(price.body.data.id))
+    })
+
+  test('the billing tiers show the trial of each price', async ({ assert }) => {
+    const product = await createProduct('stripe')
+    await createPrice(product, { trialDays: 14 }).expect(201)
+
+    const response = await request(BASE_URL).get('/billing/tiers').expect(200)
+
+    const tier1 = response.body.data.find(
+      (row: { tier: { slug: string } }) => row.tier.slug === 'tier1'
+    )
+    assert.equal(tier1.prices[0].trialDays, 14)
+  })
+})

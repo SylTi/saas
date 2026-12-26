@@ -58,6 +58,8 @@ export interface SubscriptionEventInput {
   metadata?: Record<string, string>
   /** Defaults to a customer of this tenant only */
   customerId?: string
+  /** End of the free trial the subscription started with (Stripe and Polar) */
+  trialEnd?: DateTime
 }
 
 export interface ProviderDriver {
@@ -100,6 +102,7 @@ export function stripeSubscription(input: SubscriptionEventInput): Record<string
     status: input.status,
     cancel_at: null,
     cancel_at_period_end: false,
+    trial_end: input.trialEnd?.toUnixInteger() ?? null,
     items: {
       data: [
         {
@@ -415,6 +418,7 @@ function polarDriver(): ProviderDriver {
         recurringInterval: 'month',
         currentPeriodEnd: input.periodEnd.toJSDate(),
         cancelAtPeriodEnd: false,
+        trialEnd: input.trialEnd?.toJSDate() ?? null,
         prices: [{ id: input.priceId }],
       })
       return polarEvent('checkout.updated', input.at, polarCheckout(input, 'succeeded'))

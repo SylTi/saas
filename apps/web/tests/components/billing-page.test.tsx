@@ -15,7 +15,7 @@ vi.mock('@/contexts/i18n-context', () => ({ useI18n: () => ({ t }) }))
 vi.mock('@/lib/api', () => ({ billingApi, ApiError: Error }))
 vi.mock('sonner', () => ({ toast }))
 
-const customer = { subscription: null, canManage: true, hasPaymentMethod: true }
+const customer = { subscription: null, canManage: true, hasPaymentMethod: true, trialAvailable: true }
 
 describe('billing page', () => {
   beforeEach(() => {
@@ -108,9 +108,9 @@ describe('billing page', () => {
     expect(screen.queryByText('billing.openPortal')).not.toBeInTheDocument()
   })
 
-  function plan(currency: string, yearlyDiscountPercent: number | null = null): BillingTierDTO {
+  function plan(currency: string, yearlyDiscountPercent: number | null = null, trialDays: number | null = null): BillingTierDTO {
     const price = {
-      productId: 1, provider: 'stripe', currency, unitAmount: 1999, taxBehavior: 'inclusive', isActive: true,
+      productId: 1, provider: 'stripe', currency, unitAmount: 1999, taxBehavior: 'inclusive', isActive: true, trialDays,
     }
     return {
       tier: {
@@ -134,6 +134,36 @@ describe('billing page', () => {
     await waitFor(() => expect(billingApi.getSubscription).toHaveBeenCalledTimes(2))
     expect(screen.getByLabelText('billing.redeemCoupon')).toHaveValue('GIFT')
     expect(billingApi.getTiers).toHaveBeenCalledTimes(1)
+  })
+
+  it('announces the free trial of a plan', async () => {
+    billingApi.getTiers.mockResolvedValue([plan('usd', null, 14)])
+    render(<BillingPage />)
+    expect(await screen.findByText('billing.trialDays')).toBeInTheDocument()
+  })
+
+  it('announces the free trial to visitors without a workspace', async () => {
+    auth.user = null
+    billingApi.getTiers.mockResolvedValue([plan('usd', null, 14)])
+    render(<BillingPage />)
+    expect(await screen.findByText('billing.trialDays')).toBeInTheDocument()
+  })
+
+  it('announces no trial to a workspace that already had one, nor for a plan without one', async () => {
+    billingApi.getSubscription.mockResolvedValue({ ...customer, trialAvailable: false })
+    billingApi.getTiers.mockResolvedValue([plan('usd', null, 14)])
+    const { unmount } = render(<BillingPage />)
+    expect(await screen.findByText('billing.openPortal')).toBeInTheDocument()
+    expect(screen.getByRole('button', UPGRADE)).toBeInTheDocument()
+    expect(screen.queryByText('billing.trialDays')).not.toBeInTheDocument()
+    unmount()
+
+    billingApi.getSubscription.mockResolvedValue(customer)
+    billingApi.getTiers.mockResolvedValue([plan('usd')])
+    render(<BillingPage />)
+    expect(await screen.findByText('billing.openPortal')).toBeInTheDocument()
+    expect(screen.getByRole('button', UPGRADE)).toBeInTheDocument()
+    expect(screen.queryByText('billing.trialDays')).not.toBeInTheDocument()
   })
 
   it('sells plans priced only in another currency than USD', async () => {
