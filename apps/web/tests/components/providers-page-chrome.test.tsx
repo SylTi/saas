@@ -37,7 +37,7 @@ vi.mock("@/components/session-error-notice", () => ({ SessionErrorNotice: () => 
 function renderAt(pathname: string): void {
   mockPathname.mockReturnValue(pathname);
   render(
-    <Providers siteTitle="Example" initialLocale="en" fullPagePaths={["/app/*"]} headerlessPaths={["/login"]}>
+    <Providers siteTitle="Example" homePath="/dashboard" initialLocale="en" fullPagePaths={["/app/*"]} headerlessPaths={["/login"]}>
       <main data-testid="page" />
     </Providers>
   );
