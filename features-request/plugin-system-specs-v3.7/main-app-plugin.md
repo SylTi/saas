@@ -227,6 +227,27 @@ export interface AppDesign {
   }
 
   /**
+   * Optional wording overrides for the skeleton's own pages (namespace `skeleton`).
+   * Per locale, key → text, merged key by key over the core catalogs.
+   * Missing keys keep the core text. Read from the server design and passed to the
+   * client before its first render. Ignored in safe mode.
+   */
+  skeletonTranslations?: Record<string, Record<string, string>> // PluginTranslations
+
+  /**
+   * Pages that draw the whole screen: the skeleton renders neither its header nor the area shell.
+   * A pattern is an exact path (`/pricing`) or a subtree (`/app/*` matches `/app` and below).
+   * Read on the server. Invalid patterns are ignored. Ignored in safe mode.
+   */
+  fullPagePaths?: string[]
+
+  /**
+   * Pages without the skeleton header; the area shell (AppShell, authOverride.shell, ...) still applies.
+   * Same pattern format and rules as fullPagePaths.
+   */
+  headerlessPaths?: string[]
+
+  /**
    * Baseline navigation model (before plugin filters).
    * This is the product-defined "default nav".
    */
@@ -293,6 +314,10 @@ export interface FrameworkContextValue {
   Image: React.ComponentType<ImageProps>
   /** Theme bridge adapter */
   theme: ThemeBridge
+  /** Signed-in session (read it with usePluginAuth()) */
+  auth?: AuthBridge
+  /** Page language (read and change it with usePluginLocale()) */
+  locale?: LocaleBridge
 }
 ```
 
@@ -345,11 +370,14 @@ export const design: AppDesign = {
 
 Provider hierarchy (outermost to innermost):
 1. `FrameworkProvider` (skeleton) - Next.js primitives
-2. `AppProviders` (plugin, optional) - Plugin's app-level providers
-3. `AuthProvider` (skeleton) - Authentication state
-4. `DesignProvider` (skeleton) - Theme tokens
-5. `NavigationProvider` (skeleton) - Navigation model
-6. `AppShell` (plugin) - Content area shell
+2. `AuthProvider` (skeleton) - Authentication state
+3. `FrameworkAuthSync` (skeleton) - Adds the auth bridge to the framework context
+4. `AppProviders` (plugin, optional) - Plugin's app-level providers
+5. `DesignProvider` (skeleton) - Theme tokens
+6. `NavigationProvider` (skeleton) - Navigation model
+7. `AppShell` (plugin) - Content area shell
+
+`AppProviders` can read the signed-in session with `usePluginAuth()` (user, `refreshUser`, `logout`, authenticated `api`).
 
 Use `AppProviders` for:
 - Framework-agnostic routing adapters

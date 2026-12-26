@@ -45,6 +45,21 @@ export interface PluginAuthTokenScope {
   description?: string
   /** Whether this scope is checked by default */
   defaultChecked?: boolean
+  /** Always granted: required at issuance and cannot be unticked in the UI */
+  required?: boolean
+}
+
+/**
+ * An API route that tokens of a kind may call.
+ */
+export interface PluginAuthTokenRoute {
+  method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
+  /** Route pattern exactly as the API declares it, e.g. "/api/v1/notifications/:id" */
+  pattern: string
+  /** Scope of the kind the token must hold. `null`: any token of the kind */
+  scope: string | null
+  /** Route parameter that must equal the token's tenant */
+  tenantParam?: string
 }
 
 /**
@@ -65,8 +80,20 @@ export interface PluginAuthTokenKind {
   emptyMessage?: string
   /** Optional revoke confirmation message */
   revokeMessage?: string
+  /**
+   * App path of the page where this kind's tokens are managed (e.g. "/dashboard/assistants").
+   * Profile → Integrations links to that page instead of listing the kind.
+   */
+  page?: string
   /** Allowed scopes for this token kind */
   scopes: PluginAuthTokenScope[]
+  /**
+   * API routes the tokens may call with `Authorization: Bearer <token>`.
+   * Without it, the tokens cannot authenticate API requests.
+   */
+  routes?: PluginAuthTokenRoute[]
+  /** Also accept `Authorization: Basic base64(<any username>:<token>)`. Requires `routes` */
+  basicAuth?: boolean
 }
 
 /**
@@ -98,14 +125,27 @@ export interface PluginMigrationConfig {
 
 /**
  * Plugin table declaration.
- * All plugin tables must have tenant_id for RLS.
+ *
+ * A table belongs to a tenant by default: it has tenant_id and tenant RLS. A Tier C plugin
+ * may declare a table with `scope: "platform"` instead: it belongs to the whole app, and only
+ * the plugin's platform database client (`platformDb`, "core:db:platform") reaches its rows.
+ * Both are checked at boot time.
  */
-export interface PluginTableDeclaration {
-  /** Table name (must be prefixed with plugin_{pluginId}_) */
-  name: string
-  /** Must always be true - enforced at boot time */
-  hasTenantId: true
-}
+export type PluginTableDeclaration =
+  | {
+      /** Table name (must be prefixed with plugin_{pluginId}_) */
+      name: string
+      scope?: 'tenant'
+      /** Must always be true for a tenant table */
+      hasTenantId: true
+    }
+  | {
+      /** Table name (must be prefixed with plugin_{pluginId}_) */
+      name: string
+      /** Tier C only. Created with app.apply_platform_rls(table, pluginId) */
+      scope: 'platform'
+      hasTenantId?: never
+    }
 
 export interface PluginFeatureDefinition {
   /** Default tenant state when no per-tenant override exists */
@@ -194,7 +234,10 @@ export interface PluginManifest {
   /** Tables declared by this plugin (Tier B only) */
   tables?: PluginTableDeclaration[]
 
-  /** Global tables that are NOT tenant-scoped (requires explicit approval) */
+  /**
+   * Global tables that are NOT tenant-scoped (requires explicit approval).
+   * main-app only: ignored for every other tier (see isGlobalPluginTable).
+   */
   globalTables?: string[]
 
   /** Migration configuration (Tier B only, if plugin has DB) */
@@ -337,16 +380,20 @@ function validateRoutePrefix(pluginId: string, routePrefix: string, errors: stri
   }
 }
 
-function validatePluginTables(
-  pluginId: string,
-  tables: PluginTableDeclaration[] | undefined,
-  errors: string[],
-  globalTables?: string[]
-): void {
-  if (globalTables !== undefined && !Array.isArray(globalTables)) {
-    errors.push('globalTables must be an array of table names')
-    return
-  }
+/**
+ * Whether a declared table is exempt from tenant scoping. Only the main-app may declare
+ * global tables: globalTables is ignored for every other tier.
+ */
+export function isGlobalPluginTable(manifest: PluginManifest, tableName: string): boolean {
+  return (
+    manifest.tier === 'main-app' &&
+    Array.isArray(manifest.globalTables) &&
+    manifest.globalTables.includes(tableName)
+  )
+}
+
+function validatePluginTables(manifest: PluginManifest, errors: string[]): void {
+  const { pluginId, tier, tables } = manifest
   if (!tables) return
   if (!Array.isArray(tables)) {
     errors.push('tables must be an array')
@@ -358,13 +405,32 @@ function validatePluginTables(
       errors.push('tables entries must be objects with a "name" string')
       continue
     }
-    if (!table.name.startsWith(`plugin_${pluginId}_`)) {
-      errors.push(`Table "${table.name}" must be prefixed with "plugin_${pluginId}_"`)
+    // Read as the manifest file may have them, whatever the declared type allows
+    const { name, scope, hasTenantId } = table as { name: string; scope?: unknown; hasTenantId?: unknown }
+    if (!name.startsWith(`plugin_${pluginId}_`)) {
+      errors.push(`Table "${name}" must be prefixed with "plugin_${pluginId}_"`)
     }
-    if (table.hasTenantId !== true && !globalTables?.includes(table.name)) {
-      errors.push(`Table "${table.name}" must declare hasTenantId: true`)
+    if (scope === 'platform') {
+      if (tier !== 'C') {
+        errors.push(`Table "${name}": only Tier C plugins can declare scope "platform"`)
+      }
+      if (hasTenantId !== undefined) {
+        errors.push(`Table "${name}" has scope "platform" and cannot declare hasTenantId`)
+      }
+    } else if (scope !== undefined && scope !== 'tenant') {
+      errors.push(`Table "${name}": scope must be "tenant" or "platform"`)
+    } else if (hasTenantId !== true && !isGlobalPluginTable(manifest, name)) {
+      errors.push(`Table "${name}" must declare hasTenantId: true`)
     }
   }
+}
+
+/** Whether the manifest declares a table that belongs to the whole app. */
+function hasPlatformTables(manifest: PluginManifest): boolean {
+  return (
+    Array.isArray(manifest.tables) &&
+    manifest.tables.some((table) => isRecord(table) && table.scope === 'platform')
+  )
 }
 
 function validateMigrations(migrations: PluginMigrationConfig | undefined, errors: string[]): void {
@@ -505,7 +571,69 @@ function validatePurchasables(
   }
 }
 
+const AUTH_TOKEN_ROUTE_METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE'])
+
+function validateAuthTokenRoutes(
+  pluginId: string,
+  kind: PluginAuthTokenKind,
+  scopeIds: Set<string>,
+  errors: string[]
+): void {
+  const label = `authTokens.kinds["${kind.id}"]`
+  if (kind.basicAuth !== undefined && typeof kind.basicAuth !== 'boolean') {
+    errors.push(`${label}.basicAuth must be a boolean if provided`)
+  }
+  if (kind.routes === undefined) {
+    if (kind.basicAuth) {
+      errors.push(`${label}.basicAuth requires routes`)
+    }
+    return
+  }
+  if (!Array.isArray(kind.routes) || kind.routes.length === 0) {
+    errors.push(`${label}.routes must be a non-empty array if provided`)
+    return
+  }
+
+  for (const route of kind.routes) {
+    if (!route || typeof route !== 'object') {
+      errors.push(`${label}.routes entries must be objects`)
+      continue
+    }
+    if (!AUTH_TOKEN_ROUTE_METHODS.has(route.method)) {
+      errors.push(`${label}.routes[].method must be one of GET, POST, PUT, PATCH, DELETE`)
+    }
+    if (typeof route.pattern !== 'string' || !route.pattern.startsWith('/')) {
+      errors.push(`${label}.routes[].pattern must be a string starting with "/"`)
+      continue
+    }
+    if (
+      route.pattern.startsWith('/api/v1/apps/') &&
+      !route.pattern.startsWith(`/api/v1/apps/${pluginId}/`)
+    ) {
+      errors.push(`${label}.routes pattern "${route.pattern}" belongs to another plugin`)
+    }
+    if (route.pattern === '/api/v1/admin' || route.pattern.startsWith('/api/v1/admin/')) {
+      errors.push(`${label}.routes pattern "${route.pattern}" is an admin route`)
+    }
+    if (route.scope !== null && !scopeIds.has(route.scope)) {
+      errors.push(
+        `${label}.routes pattern "${route.pattern}" names undeclared scope "${route.scope}"`
+      )
+    }
+    if (
+      route.tenantParam !== undefined &&
+      (typeof route.tenantParam !== 'string' ||
+        !route.pattern.split('/').includes(`:${route.tenantParam}`))
+    ) {
+      errors.push(
+        `${label}.routes pattern "${route.pattern}" has no parameter ":${route.tenantParam}"`
+      )
+    }
+  }
+}
+
 function validateAuthTokens(
+  pluginId: string,
   authTokens: PluginAuthTokensConfig | undefined,
   errors: string[]
 ): void {
@@ -548,6 +676,13 @@ function validateAuthTokens(
         }
       }
 
+      if (
+        kind.page !== undefined &&
+        (typeof kind.page !== 'string' || !kind.page.startsWith('/') || kind.page.startsWith('//'))
+      ) {
+        errors.push('authTokens.kinds[].page must be an app path starting with "/" if provided')
+      }
+
       if (!Array.isArray(kind.scopes) || kind.scopes.length === 0) {
         errors.push(`authTokens.kinds["${kind.id ?? 'unknown'}"].scopes must be a non-empty array`)
         continue
@@ -581,7 +716,13 @@ function validateAuthTokens(
         if (scope.defaultChecked !== undefined && typeof scope.defaultChecked !== 'boolean') {
           errors.push('authTokens.kinds[].scopes[].defaultChecked must be a boolean if provided')
         }
+
+        if (scope.required !== undefined && typeof scope.required !== 'boolean') {
+          errors.push('authTokens.kinds[].scopes[].required must be a boolean if provided')
+        }
       }
+
+      validateAuthTokenRoutes(pluginId, kind, scopeIds, errors)
     }
   }
 }
@@ -629,7 +770,7 @@ function validateServerFeatures(manifest: PluginManifest, errors: string[]): voi
     validateRoutePrefix(manifest.pluginId, manifest.routePrefix, errors)
   }
 
-  validatePluginTables(manifest.pluginId, manifest.tables, errors)
+  validatePluginTables(manifest, errors)
   validateMigrations(manifest.migrations, errors)
 }
 
@@ -666,6 +807,14 @@ function validateTierC(
 
   if (manifest.authzNamespace !== undefined) {
     errors.push('Tier C plugins cannot set authzNamespace (it is derived as "{pluginId}.")')
+  }
+
+  if (
+    hasPlatformTables(manifest) &&
+    Array.isArray(manifest.requestedCapabilities) &&
+    !capabilityIds.includes('core:db:platform')
+  ) {
+    errors.push('Platform tables require the "core:db:platform" capability in requestedCapabilities.')
   }
 
   validateDefinedHookNames(manifest.pluginId, manifest.definedHooks, 'definedHooks', errors)
@@ -744,7 +893,10 @@ function validateMainApp(
   }
 
   // Main-app CAN have tables, migrations, and authzNamespace (like Tier B)
-  validatePluginTables(manifest.pluginId, manifest.tables, errors, manifest.globalTables)
+  if (manifest.globalTables !== undefined && !Array.isArray(manifest.globalTables)) {
+    errors.push('globalTables must be an array of table names')
+  }
+  validatePluginTables(manifest, errors)
   validateMigrations(manifest.migrations, errors)
 
   validateAuthzNamespace(manifest, errors)
@@ -805,7 +957,7 @@ export function validatePluginManifest(manifest: PluginManifest): {
   validateRequestedCapabilities(manifest, requestedCapabilityIds, errors)
   validateHooks(manifest, requestedCapabilityIds, errors, warnings)
 
-  validateAuthTokens(manifest.authTokens, errors)
+  validateAuthTokens(manifest.pluginId, manifest.authTokens, errors)
 
   for (const capabilityId of requestedCapabilityIds) {
     if (capabilityId.startsWith('core:') && capabilityId.includes('.')) {

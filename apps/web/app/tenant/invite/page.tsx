@@ -12,9 +12,10 @@ import { ApiError } from '@/lib/api'
 import { getErrorMessage } from '@/lib/api-error'
 import { useAuth } from '@/contexts/auth-context'
 import { useI18n } from '@/contexts/i18n-context'
+import { useHomePath } from '@/contexts/home-path-context'
 import type { InvitationDetailsDTO } from '@saas/shared'
 
-type InviteState = 'loading' | 'loaded' | 'accepting' | 'accepted' | 'declined' | 'error' | 'no-token' | 'login-required'
+type InviteState = 'loading' | 'loaded' | 'accepting' | 'declining' | 'accepted' | 'declined' | 'error' | 'no-token' | 'login-required'
 
 /** Renders nothing when the account of the inviter was deleted */
 function InviterDetails({
@@ -42,6 +43,7 @@ function InviteContent(): React.ReactElement {
   const searchParams = useSearchParams()
   const token = searchParams.get('token')
   const { isAuthenticated, isLoading: authLoading, refreshUser } = useAuth()
+  const homePath = useHomePath()
 
   const [state, setState] = useState<InviteState>(() => (token ? 'loading' : 'no-token'))
   const [invitation, setInvitation] = useState<InvitationDetailsDTO | null>(null)
@@ -105,6 +107,7 @@ function InviteContent(): React.ReactElement {
   const handleDecline = async (): Promise<void> => {
     if (!token) return
 
+    setState('declining')
     try {
       await invitationsApi.decline(token)
       setState('declined')
@@ -137,7 +140,7 @@ function InviteContent(): React.ReactElement {
             </CardDescription>
           </CardHeader>
           <CardContent className="text-center">
-            <Link href="/dashboard">
+            <Link href={homePath}>
               <Button>{t('common.goToDashboard')}</Button>
             </Link>
           </CardContent>
@@ -156,7 +159,7 @@ function InviteContent(): React.ReactElement {
             <CardDescription>{error}</CardDescription>
           </CardHeader>
           <CardContent className="text-center">
-            <Link href="/dashboard">
+            <Link href={homePath}>
               <Button>{t('common.goToDashboard')}</Button>
             </Link>
           </CardContent>
@@ -219,7 +222,7 @@ function InviteContent(): React.ReactElement {
             </CardDescription>
           </CardHeader>
           <CardContent className="text-center">
-            <Button onClick={() => router.push('/dashboard')}>{t('common.goToDashboard')}</Button>
+            <Button onClick={() => router.push(homePath)}>{t('common.goToDashboard')}</Button>
           </CardContent>
         </Card>
       </div>
@@ -238,7 +241,7 @@ function InviteContent(): React.ReactElement {
             </CardDescription>
           </CardHeader>
           <CardContent className="text-center">
-            <Link href="/dashboard">
+            <Link href={homePath}>
               <Button variant="outline">{t('common.goToDashboard')}</Button>
             </Link>
           </CardContent>
@@ -247,7 +250,7 @@ function InviteContent(): React.ReactElement {
     )
   }
 
-  // state === 'loaded' || state === 'accepting'
+  // state === 'loaded' || state === 'accepting' || state === 'declining'
   return (
     <div className="flex min-h-screen items-center justify-center p-4">
       <Card className="w-full max-w-md">
@@ -270,14 +273,14 @@ function InviteContent(): React.ReactElement {
               variant="outline"
               className="flex-1"
               onClick={handleDecline}
-              disabled={state === 'accepting'}
+              disabled={state === 'accepting' || state === 'declining'}
             >
               {t('tenantInvite.decline')}
             </Button>
             <Button
               className="flex-1"
               onClick={handleAccept}
-              disabled={state === 'accepting'}
+              disabled={state === 'accepting' || state === 'declining'}
             >
               {state === 'accepting' ? (
                 <>
