@@ -32,8 +32,8 @@ const sessionConfig = defineConfig({
     httpOnly: true,
     secure: app.inProduction,
     sameSite: 'lax',
-    // In dev, explicitly set domain to localhost for cross-port cookie sharing
-    ...(app.inProduction ? {} : { domain: 'localhost' }),
+    // No domain: host-only cookies ignore the port, so the web app and the API share them on
+    // one host (localhost or 127.0.0.1); a localhost domain is refused by a browser on 127.0.0.1.
   },
 
   /**

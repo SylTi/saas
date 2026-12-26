@@ -71,6 +71,11 @@ function getDefaultShellForArea(area: ShellArea): DefaultShellComponent {
  * - When in safe mode, uses area-appropriate default shell
  * - Design shells are not rendered to prevent crashes
  *
+ * Navigation loading:
+ * - The shell choice does not depend on the navigation loading state, so the
+ *   page under it is not unmounted when the nav model is (re)built
+ * - While loading, shells receive the current nav model (empty on first load)
+ *
  * Fallback behavior:
  * - If design shell throws, logs incident and uses area-appropriate default
  * - App remains accessible even if design is broken
@@ -81,14 +86,14 @@ export function ShellWrapper({
 }: ShellWrapperProps): React.ReactElement {
   const pathname = usePathname()
   const { design, isSafeMode } = useDesign()
-  const { nav, navContext, isLoading } = useNavigation()
+  const { nav, navContext } = useNavigation()
 
   // Determine area from explicit prop or pathname
   // Area tokens are now applied synchronously in DesignProvider
   // based on pathname, eliminating flicker on client-side navigation
   const area = explicitArea ?? detectShellArea(pathname)
 
-  // Render the default shell for safe mode/loading states
+  // Render the default shell for safe mode
   // Using explicit conditionals instead of dynamic component reference
   // to satisfy react-hooks/static-components rule
   const renderDefaultShell = (shellChildren: ReactNode): React.ReactElement => {
@@ -111,12 +116,6 @@ export function ShellWrapper({
       return renderDefaultShell(children)
     }
 
-    // During navigation bootstrap, keep plugin AppShell for app area so
-    // plugin context providers remain available.
-    if (isLoading && area !== 'app') {
-      return renderDefaultShell(children)
-    }
-
     // Get the correct default shell for this area (used by getShellForArea)
     const DefaultShell = getDefaultShellForArea(area)
 
@@ -133,7 +132,7 @@ export function ShellWrapper({
       pathname,
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps -- renderDefaultShell is stable within render
-  }, [area, design, nav, navContext, children, pathname, isSafeMode, isLoading])
+  }, [area, design, nav, navContext, children, pathname, isSafeMode])
 
   return <>{shell}</>
 }

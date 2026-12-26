@@ -34,6 +34,7 @@ import { createCoreFacadeFactory } from './core_facade_factory.js'
 import { createPluginFeaturePolicyService } from './plugin_feature_policy_service.js'
 import { createPluginBillingService } from './plugin_billing_service.js'
 import { createPluginHttpService } from './plugin_http_service.js'
+import { createPluginPlatformDb } from './plugin_platform_db.js'
 import { createPluginStateService } from './plugin_state_service.js'
 import { pluginJobRegistry, type PluginJobHandler } from './plugin_job_registry.js'
 import { authzService } from '#services/authz/authz_service'
@@ -410,6 +411,10 @@ export default class PluginRouteMounter {
                 deploymentGrantedCapabilities: deploymentGrantedCoreCapabilities,
               })
             : null
+        const platformDb =
+          manifest.tier === 'C' && pluginState?.grantedCapabilities.includes('core:db:platform')
+            ? createPluginPlatformDb(pluginId)
+            : null
         const featurePolicy = createPluginFeaturePolicyService({
           pluginId,
           manifest,
@@ -438,6 +443,7 @@ export default class PluginRouteMounter {
           featurePolicy,
           billing,
           core,
+          platformDb,
           pluginId,
           manifest,
         })

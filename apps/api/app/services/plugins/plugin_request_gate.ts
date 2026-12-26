@@ -77,6 +77,23 @@ export function isMissingPluginStatesTable(error: unknown): boolean {
 }
 
 /**
+ * Check that the caller's role in the tenant is one the route allows. No roles allows any member.
+ *
+ * @returns false once the request is refused
+ */
+export function checkRequiredRoles(ctx: HttpContext, roles: string[]): boolean {
+  if (roles.length === 0 || roles.includes(ctx.tenant?.membership.role ?? '')) {
+    return true
+  }
+
+  ctx.response.forbidden({
+    error: 'RoleRequired',
+    message: `This action requires one of these roles: ${roles.join(', ')}`,
+  })
+  return false
+}
+
+/**
  * Check the features a route requires. Reads the tenant overrides from ctx.plugin.
  *
  * @returns false once the request is refused

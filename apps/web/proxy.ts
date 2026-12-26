@@ -2,6 +2,8 @@ import { NextResponse } from 'next/server'
 import type { NextRequest } from 'next/server'
 import { getApiBaseUrl } from '@/lib/server/api-base-url'
 import { buildAuthCookieHeader } from '@/lib/server/auth-cookies'
+import { getMainAppPublicPaths } from '@/lib/server/main-app-public-paths'
+import { getHomePath } from '@/lib/server/home-path'
 
 const AUTH_FETCH_TIMEOUT_MS = 3000
 
@@ -155,8 +157,8 @@ export async function proxy(request: NextRequest): Promise<NextResponse> {
     return NextResponse.next()
   }
 
-  // Skip public routes
-  if (matchesRoute(pathname, publicRoutes)) {
+  // Skip public routes, including the main-app pages declared public
+  if (matchesRoute(pathname, publicRoutes) || (await getMainAppPublicPaths()).includes(pathname)) {
     return NextResponse.next()
   }
 
@@ -170,8 +172,8 @@ export async function proxy(request: NextRequest): Promise<NextResponse> {
   }
 
   if (matchesRoute(pathname, adminRoutes) && session.role !== 'admin') {
-    // Not an admin, redirect to dashboard
-    return NextResponse.redirect(new URL('/dashboard', request.url))
+    // Not an admin, redirect to the signed-in home
+    return NextResponse.redirect(new URL(await getHomePath(), request.url))
   }
 
   return NextResponse.next()
