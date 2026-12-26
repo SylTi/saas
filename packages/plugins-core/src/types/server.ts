@@ -35,7 +35,19 @@ export interface PluginHttpContext {
       config?: Record<string, unknown> | null
     }
   }
+  /** Set when an auth token of a kind with `routes` authenticated the request instead of a session */
+  authToken?: PluginRequestAuthToken
   request?: unknown
+}
+
+/** The verified auth token behind a request */
+export type PluginRequestAuthToken = {
+  id: string
+  pluginId: string
+  kind: string
+  tenantId: number
+  userId: number
+  scopes: string[]
 }
 
 /** Role of a member in a tenant */
