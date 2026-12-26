@@ -67,6 +67,32 @@ export function getCurrentTenantId(): number | null {
   return id ? parseInt(id, 10) : null
 }
 
+/**
+ * The account and workspace this page shows, set by the auth context. Requests name them, so a
+ * page left open on one account cannot act as another one signed in from another tab: the API
+ * refuses a different session user (403 AccountChanged), and the tenant header comes from the
+ * page instead of the cookie all tabs share.
+ */
+let displayedAccount: { userId: number; tenantId: number | null } | null = null
+
+export function setDisplayedAccount(account: typeof displayedAccount): void {
+  displayedAccount = account
+}
+
+// The session check is how a page learns that the account changed: it is never refused for it
+const SESSION_ENDPOINT = "/api/v1/auth/me"
+
+function bindToDisplayedAccount(endpoint: string): { endpoint: string; tenantId: string | null } {
+  if (!displayedAccount || endpoint === SESSION_ENDPOINT) {
+    return { endpoint, tenantId: getTenantId() }
+  }
+  const separator = endpoint.includes("?") ? "&" : "?"
+  return {
+    endpoint: `${endpoint}${separator}expectedUserId=${displayedAccount.userId}`,
+    tenantId: displayedAccount.tenantId?.toString() ?? null,
+  }
+}
+
 async function ensureXsrfToken(): Promise<string | null> {
   const existing = getXsrfToken()
   if (existing || typeof window === "undefined") {
@@ -137,8 +163,9 @@ async function request<T>(
   body?: unknown,
 ): Promise<ApiResponse<T>> {
   const xsrfToken = method === "GET" ? null : await ensureXsrfToken()
-  const tenantId = getTenantId()
-  const response = await fetch(`${API_BASE_URL}${endpoint}`, {
+  const bound = bindToDisplayedAccount(endpoint)
+  const tenantId = bound.tenantId
+  const response = await fetch(`${API_BASE_URL}${bound.endpoint}`, {
     method,
     headers: {
       "Content-Type": "application/json",

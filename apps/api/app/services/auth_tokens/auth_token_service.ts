@@ -60,7 +60,8 @@ export interface RevokeAuthTokenInput {
 }
 
 export interface ValidateAuthTokenInput {
-  pluginId: string
+  /** Omitted: a token of any plugin */
+  pluginId?: string
   kind?: string
   tokenValue: string
   expectedTenantId: number
@@ -73,6 +74,7 @@ export type ValidateAuthTokenResult =
   | {
       valid: true
       token: AuthTokenRecordDTO
+      pluginId: string
       tenantId: number
       userId: number
     }
@@ -129,6 +131,18 @@ async function getEnterpriseHooks(): Promise<EnterpriseHooks | null> {
   )
   cachedEnterpriseHooks = mod ? mod.authTokenEnterpriseHooks : null
   return cachedEnterpriseHooks as EnterpriseHooks | null
+}
+
+/** Issued token values are `<tenantId>.<secret>`: auth_tokens rows are only readable in their tenant */
+const TOKEN_CREDENTIAL = /^([1-9]\d{0,9})\.([a-f0-9]{64})$/
+const MAX_TENANT_ID = 2147483647
+
+export function parseTokenCredential(value: string): { tenantId: number; secret: string } | null {
+  const match = TOKEN_CREDENTIAL.exec(value)
+  if (!match || Number(match[1]) > MAX_TENANT_ID) {
+    return null
+  }
+  return { tenantId: Number(match[1]), secret: match[2] }
 }
 
 function isPrivilegedIssuerRole(role?: string): boolean {
@@ -221,8 +235,9 @@ export default class AuthTokenService {
           throw new AuthTokenPolicyViolationError(policyViolation.rule, policyViolation.message)
         }
 
-        const tokenValue = this.generateToken()
-        const tokenHash = this.hashToken(tokenValue)
+        const secret = this.generateToken()
+        const tokenHash = this.hashToken(secret)
+        const tokenValue = `${input.tenantId}.${secret}`
 
         const createdToken = await AuthToken.create(
           {
@@ -294,12 +309,22 @@ export default class AuthTokenService {
       return { valid: false, error: 'Invalid token format' }
     }
 
+    // Tokens issued before the `<tenantId>.` prefix are the bare secret
+    const credential = parseTokenCredential(input.tokenValue)
+    if (credential && credential.tenantId !== input.expectedTenantId) {
+      return { valid: false, error: 'Token not found' }
+    }
+    const secret = credential?.secret ?? input.tokenValue
+
     // auth_tokens rows are only visible inside the RLS context of their own tenant
     return systemOps.withoutSystemIdentity(input.expectedTenantId, async (trx) => {
       const query = AuthToken.query({ client: trx })
         .where('tenant_id', input.expectedTenantId)
-        .andWhere('plugin_id', input.pluginId)
-        .andWhere('token_hash', this.hashToken(input.tokenValue))
+        .andWhere('token_hash', this.hashToken(secret))
+
+      if (input.pluginId) {
+        query.andWhere('plugin_id', input.pluginId)
+      }
 
       if (input.kind) {
         query.andWhere('kind', input.kind)
@@ -351,6 +376,7 @@ export default class AuthTokenService {
       return {
         valid: true,
         token: this.toDTO(token),
+        pluginId: token.pluginId,
         tenantId: token.tenantId,
         userId: token.userId,
       }

@@ -261,7 +261,7 @@ export default function SecurityPage(): React.ReactElement {
                       className="mt-1"
                     />
                     {disableErrors.code && (
-                      <p className="mt-1 text-sm text-destructive">{disableErrors.code.message}</p>
+                      <p className="mt-1 text-sm text-destructive">{t(disableErrors.code.message ?? '')}</p>
                     )}
                   </div>
                   <div className="flex gap-2">
@@ -339,7 +339,7 @@ export default function SecurityPage(): React.ReactElement {
                     className="mt-1"
                   />
                   {mfaErrors.code && (
-                    <p className="mt-1 text-sm text-destructive">{mfaErrors.code.message}</p>
+                    <p className="mt-1 text-sm text-destructive">{t(mfaErrors.code.message ?? '')}</p>
                   )}
                 </div>
                 <div>
@@ -420,7 +420,7 @@ export default function SecurityPage(): React.ReactElement {
                 className="mt-1"
               />
               {passwordErrors.currentPassword && (
-                <p className="mt-1 text-sm text-destructive">{passwordErrors.currentPassword.message}</p>
+                <p className="mt-1 text-sm text-destructive">{t(passwordErrors.currentPassword.message ?? '')}</p>
               )}
             </div>
 
@@ -433,7 +433,7 @@ export default function SecurityPage(): React.ReactElement {
                 className="mt-1"
               />
               {passwordErrors.newPassword && (
-                <p className="mt-1 text-sm text-destructive">{passwordErrors.newPassword.message}</p>
+                <p className="mt-1 text-sm text-destructive">{t(passwordErrors.newPassword.message ?? '')}</p>
               )}
             </div>
 
@@ -446,7 +446,7 @@ export default function SecurityPage(): React.ReactElement {
                 className="mt-1"
               />
               {passwordErrors.newPasswordConfirmation && (
-                <p className="mt-1 text-sm text-destructive">{passwordErrors.newPasswordConfirmation.message}</p>
+                <p className="mt-1 text-sm text-destructive">{t(passwordErrors.newPasswordConfirmation.message ?? '')}</p>
               )}
             </div>
 
@@ -462,7 +462,7 @@ export default function SecurityPage(): React.ReactElement {
                   className="mt-1"
                 />
                 {passwordErrors.mfaCode && (
-                  <p className="mt-1 text-sm text-destructive">{passwordErrors.mfaCode.message}</p>
+                  <p className="mt-1 text-sm text-destructive">{t(passwordErrors.mfaCode.message ?? '')}</p>
                 )}
               </div>
             )}

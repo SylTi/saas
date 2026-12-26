@@ -5,7 +5,9 @@
  * to own global theme and layout.
  */
 
+import type { PluginTranslations } from './i18n.js'
 import type { NavContext, NavModel } from './navigation.js'
+import type { SupportedLocale } from '../i18n/locales.js'
 
 /**
  * Theme tokens that can be customized.
@@ -252,6 +254,13 @@ export interface AppDesign {
   displayName: string
 
   /**
+   * Default language of the app (one of SUPPORTED_LOCALES, e.g. 'fr').
+   * Used when a visitor has no locale cookie and no Accept-Language entry
+   * matches a supported locale (including search crawlers). Default: 'en'.
+   */
+  defaultLocale?: SupportedLocale
+
+  /**
    * Get theme tokens for the product area.
    * Must be pure (no I/O, no fetch).
    * These are applied as CSS custom properties.
@@ -292,6 +301,49 @@ export interface AppDesign {
    * tenant switcher, user menu), not their underlying security behavior.
    */
   headerOverride?: HeaderOverride
+
+  /**
+   * Paths of pages the main-app plugin serves at the site root without login,
+   * such as `['/', '/pricing', '/legal']`.
+   *
+   * Each path is exact: lowercase letters, digits and dashes in `/`-separated
+   * segments. A path whose first segment belongs to the host (login, dashboard,
+   * admin, api, ...) is ignored with an error, as is any malformed path. The page
+   * itself comes from `matchPublicPage(path)` in the plugin's client module.
+   * Without `'/'`, the host keeps its own home page.
+   */
+  publicPages?: string[]
+
+  /**
+   * Where the host sends a signed-in user: after login, registration or OAuth
+   * sign-in, and away from pages they cannot use (admin pages for non-admins).
+   * Default: `'/dashboard'`.
+   *
+   * Must be a same-site path such as `'/app'`, outside the auth and admin pages;
+   * any other value is ignored with an error. Links that name the dashboard page
+   * itself (navigation entries) still point to `/dashboard`.
+   */
+  homePath?: string
+
+  /**
+   * Optional wording overrides for the skeleton's own pages (namespace `skeleton`).
+   * Per locale, key → text. Merged key by key over the core catalogs; missing keys
+   * keep the core text. Read from the server design and ignored in safe mode.
+   */
+  skeletonTranslations?: PluginTranslations
+
+  /**
+   * Pages that draw the whole screen: the skeleton renders neither its header nor the area shell.
+   * A pattern is an exact path (`/pricing`) or a subtree (`/app/*` matches `/app` and below).
+   * Read on the server. Invalid patterns are ignored. Ignored in safe mode.
+   */
+  fullPagePaths?: string[]
+
+  /**
+   * Pages without the skeleton header; the area shell (AppShell, authOverride.shell, ...) still applies.
+   * Same pattern format and rules as `fullPagePaths`.
+   */
+  headerlessPaths?: string[]
 
   /**
    * Shell overrides for different areas (alternative to specific overrides).
@@ -338,7 +390,9 @@ export function isAppDesign(obj: unknown): obj is AppDesign {
     typeof design.displayName === 'string' &&
     typeof design.appTokens === 'function' &&
     typeof design.navBaseline === 'function' &&
-    typeof design.AppShell === 'function'
+    typeof design.AppShell === 'function' &&
+    (design.skeletonTranslations === undefined ||
+      (typeof design.skeletonTranslations === 'object' && design.skeletonTranslations !== null))
   )
 }
 

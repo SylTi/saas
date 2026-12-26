@@ -7,6 +7,7 @@ import { Loader2, CheckCircle, XCircle } from 'lucide-react'
 import { Button } from '@saas/ui/button'
 import { useAuth } from '@/contexts/auth-context'
 import { useI18n } from '@/contexts/i18n-context'
+import { useHomePath } from '@/contexts/home-path-context'
 import { authApi } from '@/lib/auth'
 import { ApiError } from '@/lib/api'
 import { getErrorMessage } from '@/lib/api-error'
@@ -21,6 +22,7 @@ function VerifyEmailContent(): React.ReactElement {
   const router = useRouter()
   const searchParams = useSearchParams()
   const { user, isLoading, logout, refreshUser } = useAuth()
+  const homePath = useHomePath()
   // Back from the login page, the token is no longer in the URL
   const [token] = useState(() => searchParams.get('token') || pendingVerification.read())
   const [result, setResult] = useState<VerificationResult | null>(null)
@@ -90,7 +92,7 @@ function VerifyEmailContent(): React.ReactElement {
         <p className="mt-2 text-muted-foreground">
           {t('auth.verify.successMessage')}
         </p>
-        <Link href="/dashboard">
+        <Link href={homePath}>
           <Button className="mt-6">{t('common.goToDashboard')}</Button>
         </Link>
       </div>
@@ -134,7 +136,7 @@ function VerifyEmailContent(): React.ReactElement {
         )}
         <div className="mt-6 space-x-4">
           {result === 'refused' && <Button onClick={handleSignOut}>{t('auth.verify.signOut')}</Button>}
-          <Link href="/dashboard">
+          <Link href={homePath}>
             <Button variant="outline">{t('common.goToDashboard')}</Button>
           </Link>
         </div>

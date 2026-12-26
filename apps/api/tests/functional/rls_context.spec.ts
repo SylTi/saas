@@ -1002,6 +1002,43 @@ test.group('Invitation RLS', (group) => {
     assert.isDefined(acceptResponse.body.data.tenantName)
   })
 
+  test('an invitation answered by someone already a member is marked accepted', async ({
+    assert,
+  }) => {
+    const { tenant, cookies: ownerCookies } = await createPaidTenantWithOwner(
+      'inv-member-owner',
+      'Already Member Tenant'
+    )
+    const inviteeEmail = `invitee-${uniqueId()}@example.com`
+    const { user: invitee, cookies: inviteeCookies } = await createUserAndLogin(
+      inviteeEmail,
+      'password123'
+    )
+    const inviteResponse = await request(BASE_URL)
+      .post(`/api/v1/tenants/${tenant.id}/invitations`)
+      .set('Cookie', ownerCookies)
+      .set('X-Tenant-ID', String(tenant.id))
+      .send({ email: inviteeEmail, role: 'member' })
+      .expect(201)
+    const invitationToken = new URL(inviteResponse.body.data.invitationLink).searchParams.get(
+      'token'
+    )
+    // Joined another way after the invitation was sent.
+    await TenantMembership.create({ tenantId: tenant.id, userId: invitee.id, role: 'member' })
+
+    const acceptResponse = await request(BASE_URL)
+      .post(`/api/v1/invitations/${invitationToken}/accept`)
+      .set('Cookie', inviteeCookies)
+      .expect(400)
+
+    assert.equal(acceptResponse.body.error, 'AlreadyMember')
+    const invitation = await TenantInvitation.findByOrFail(
+      'token',
+      TenantInvitation.hashToken(invitationToken!)
+    )
+    assert.equal(invitation.status, 'accepted')
+  })
+
   test('user can decline invitation sent to their email', async ({ assert }) => {
     // Create a tenant with owner (with paid subscription for invitations)
     const { tenant, cookies: ownerCookies } = await createPaidTenantWithOwner(

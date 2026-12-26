@@ -6,35 +6,28 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react'
 import {
+  getDefaultLocale,
+  matchSupportedLocale,
   registerPluginTranslations,
   setActiveLocale,
+  setDefaultLocale,
   subscribeToLocale,
   translatePlugin,
   type PluginTranslations,
+  type SupportedLocale,
 } from '@saas/plugins-core'
 import { clientPluginLoaders } from '@saas/config/plugins/client'
-import { SKELETON_TRANSLATIONS } from '@/lib/i18n/skeleton-translations'
-import { DEFAULT_LOCALE, LOCALE_COOKIE_NAME } from '@/lib/i18n/constants'
+import { registerSkeletonTranslations } from '@/lib/i18n/skeleton-catalog'
+import { LOCALE_COOKIE_NAME } from '@/lib/i18n/constants'
 const registeredNamespaces = new Set<string>()
 
-function normalizeLocale(locale: string | null | undefined): string {
-  const normalized = (locale ?? '').trim().toLowerCase()
-  return normalized.length > 0 ? normalized : DEFAULT_LOCALE
-}
-
-function readLocaleCookie(): string | null {
-  if (typeof document === 'undefined') {
-    return null
-  }
-
-  const match = document.cookie.match(
-    new RegExp(`(?:^|; )${LOCALE_COOKIE_NAME.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}=([^;]+)`)
-  )
-  return match ? decodeURIComponent(match[1]) : null
+function normalizeLocale(locale: string | null | undefined): SupportedLocale {
+  return matchSupportedLocale(locale) ?? getDefaultLocale()
 }
 
 function writeLocaleCookie(locale: string): void {
@@ -44,13 +37,6 @@ function writeLocaleCookie(locale: string): void {
   document.cookie = `${LOCALE_COOKIE_NAME}=${encodeURIComponent(locale)};path=/;max-age=31536000;SameSite=Lax`
 }
 
-function detectNavigatorLocale(): string {
-  if (typeof navigator === 'undefined') {
-    return DEFAULT_LOCALE
-  }
-  return normalizeLocale(navigator.language)
-}
-
 function ensureRegisteredNamespace(namespace: string, translations: PluginTranslations): void {
   if (registeredNamespaces.has(namespace)) {
     return
@@ -58,9 +44,6 @@ function ensureRegisteredNamespace(namespace: string, translations: PluginTransl
   registerPluginTranslations(namespace, translations)
   registeredNamespaces.add(namespace)
 }
-
-// Built-in strings are needed during server rendering and the first client render.
-ensureRegisteredNamespace('skeleton', SKELETON_TRANSLATIONS)
 
 interface I18nContextValue {
   locale: string
@@ -73,11 +56,29 @@ const I18nContext = createContext<I18nContextValue | undefined>(undefined)
 
 interface I18nProviderProps {
   children: ReactNode
+  /** Locale the server resolved for this request (cookie, Accept-Language, app default). */
   initialLocale?: string
+  /** Main-app design overrides of the skeleton catalog, resolved on the server. */
+  skeletonTranslations?: PluginTranslations
+  /** App default locale from the main-app design, applied before the first render. */
+  defaultLocale?: SupportedLocale
 }
 
-export function I18nProvider({ children, initialLocale }: I18nProviderProps): React.ReactElement {
-  const [locale, setLocaleState] = useState<string>(() => normalizeLocale(initialLocale ?? DEFAULT_LOCALE))
+export function I18nProvider({
+  children,
+  initialLocale,
+  skeletonTranslations,
+  defaultLocale,
+}: I18nProviderProps): React.ReactElement {
+  // Built-in strings are needed during server rendering and the first client render.
+  useState(() => registerSkeletonTranslations(skeletonTranslations))
+  // The server already resolved the locale: adopt it so that hydration renders the same language.
+  const [locale, setLocaleState] = useState<string>(() => {
+    if (defaultLocale) {
+      setDefaultLocale(defaultLocale)
+    }
+    return normalizeLocale(initialLocale)
+  })
   const [catalogRevision, setCatalogRevision] = useState(0)
 
   useEffect(() => {
@@ -114,9 +115,16 @@ export function I18nProvider({ children, initialLocale }: I18nProviderProps): Re
     }
   }, [])
 
+  // True while the locale the server resolved is adopted, which is not a choice to save
+  const adoptingLocale = useRef(false)
+
+  // Every locale change, the host's setLocale or a plugin's setActiveLocale, is saved here
   useEffect(() => {
     const unsubscribe = subscribeToLocale((nextLocale) => {
       setLocaleState(nextLocale)
+      if (!adoptingLocale.current) {
+        writeLocaleCookie(nextLocale)
+      }
       if (typeof document !== 'undefined') {
         document.documentElement.lang = nextLocale
       }
@@ -125,22 +133,13 @@ export function I18nProvider({ children, initialLocale }: I18nProviderProps): Re
   }, [])
 
   useEffect(() => {
-    const persisted = readLocaleCookie()
-    const detected = persisted ?? detectNavigatorLocale()
-    const resolved = normalizeLocale(detected)
-    setActiveLocale(resolved)
-    if (typeof document !== 'undefined') {
-      document.documentElement.lang = resolved
-    }
-  }, [])
+    adoptingLocale.current = true
+    setActiveLocale(normalizeLocale(initialLocale))
+    adoptingLocale.current = false
+  }, [initialLocale])
 
   const setLocale = useCallback((nextLocale: string) => {
-    const normalized = normalizeLocale(nextLocale)
-    setActiveLocale(normalized)
-    writeLocaleCookie(normalized)
-    if (typeof document !== 'undefined') {
-      document.documentElement.lang = normalized
-    }
+    setActiveLocale(normalizeLocale(nextLocale))
   }, [])
 
   const value = useMemo<I18nContextValue>(

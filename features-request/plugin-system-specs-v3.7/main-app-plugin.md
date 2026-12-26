@@ -227,6 +227,27 @@ export interface AppDesign {
   }
 
   /**
+   * Optional wording overrides for the skeleton's own pages (namespace `skeleton`).
+   * Per locale, key → text, merged key by key over the core catalogs.
+   * Missing keys keep the core text. Read from the server design and passed to the
+   * client before its first render. Ignored in safe mode.
+   */
+  skeletonTranslations?: Record<string, Record<string, string>> // PluginTranslations
+
+  /**
+   * Pages that draw the whole screen: the skeleton renders neither its header nor the area shell.
+   * A pattern is an exact path (`/pricing`) or a subtree (`/app/*` matches `/app` and below).
+   * Read on the server. Invalid patterns are ignored. Ignored in safe mode.
+   */
+  fullPagePaths?: string[]
+
+  /**
+   * Pages without the skeleton header; the area shell (AppShell, authOverride.shell, ...) still applies.
+   * Same pattern format and rules as fullPagePaths.
+   */
+  headerlessPaths?: string[]
+
+  /**
    * Baseline navigation model (before plugin filters).
    * This is the product-defined "default nav".
    */
@@ -293,6 +314,10 @@ export interface FrameworkContextValue {
   Image: React.ComponentType<ImageProps>
   /** Theme bridge adapter */
   theme: ThemeBridge
+  /** Signed-in session (read it with usePluginAuth()) */
+  auth?: AuthBridge
+  /** Page language (read and change it with usePluginLocale()) */
+  locale?: LocaleBridge
 }
 ```
 
@@ -345,11 +370,14 @@ export const design: AppDesign = {
 
 Provider hierarchy (outermost to innermost):
 1. `FrameworkProvider` (skeleton) - Next.js primitives
-2. `AppProviders` (plugin, optional) - Plugin's app-level providers
-3. `AuthProvider` (skeleton) - Authentication state
-4. `DesignProvider` (skeleton) - Theme tokens
-5. `NavigationProvider` (skeleton) - Navigation model
-6. `AppShell` (plugin) - Content area shell
+2. `AuthProvider` (skeleton) - Authentication state
+3. `FrameworkAuthSync` (skeleton) - Adds the auth bridge to the framework context
+4. `AppProviders` (plugin, optional) - Plugin's app-level providers
+5. `DesignProvider` (skeleton) - Theme tokens
+6. `NavigationProvider` (skeleton) - Navigation model
+7. `AppShell` (plugin) - Content area shell
+
+`AppProviders` can read the signed-in session with `usePluginAuth()` (user, `refreshUser`, `logout`, authenticated `api`).
 
 Use `AppProviders` for:
 - Framework-agnostic routing adapters
@@ -942,8 +970,9 @@ A fresh checkout uses the starter main-app plugin. To develop a separate main-ap
 1. Put the plugin package in `plugins/<plugin-id>` and add that checkout to Git's local exclude file.
 2. Set its ID and package name in `MAIN_APP_PLUGIN` in `packages/config/plugins.config.ts`. Use literal imports for its client and manifest.
 3. In the same file, update the literal import in `importMainAppServer()`, for example `return import('@plugins/example/server')`. The API and Next.js load the same module. It must export `design`.
-4. Add its workspace dependency in `packages/config/package.json` and update `packages/config/main-app.css` to import its Tailwind sources.
-5. Run `pnpm install` and `pnpm run build` from the workspace root. Keep the deployment-specific config and lockfile changes in the local checkout.
+4. Update the static client import in `packages/config/plugins.main-app.client.ts`, for example `export * as mainAppClientModule from '@plugins/example/client'`. The web app renders this module's `clientDesign` (or `design`) from the first render. It lives outside `plugins.config.ts` because the API imports that file.
+5. Add its workspace dependency in `packages/config/package.json` and update `packages/config/main-app.css` to import its Tailwind sources.
+6. Run `pnpm install` and `pnpm run build` from the workspace root. Keep the deployment-specific config and lockfile changes in the local checkout.
 
 ### 9.2 What the main-app plugin provides
 
@@ -954,7 +983,7 @@ The main-app plugin's `appTokens()` controls application branding:
 | `appName` | Page title, header branding |
 | `appDescription` | Meta description |
 | `logoUrl` | Header logo |
-| `faviconUrl` | Browser tab icon (falls back to logoUrl) |
+| `faviconUrl` | Browser tab icon (falls back to logoUrl, then to the starter's `apps/web/public/favicon.ico`) |
 
 Example:
 ```typescript
@@ -978,7 +1007,7 @@ The skeleton uses these import paths (never direct plugin imports):
 | `@saas/config/main-app` | Server-side design |
 | `@saas/config/main-app/client` | Client-side design |
 
-The server helper uses `importMainAppServer()` directly so Next.js can resolve the selected plugin at build time. The client helper uses the client loader map.
+The server helper uses `importMainAppServer()` directly so Next.js can resolve the selected plugin at build time. The client helper imports the plugin's client module statically from `plugins.main-app.client.ts`, so `getMainAppClientDesign()` returns the design synchronously and the first render (server and client) already uses it.
 
 ---
 

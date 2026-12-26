@@ -170,7 +170,6 @@ saas-monorepo/
 │       │   │       └── page.tsx
 │       │   ├── dashboard
 │       │   │   └── page.tsx
-│       │   ├── favicon.ico
 │       │   ├── globals.css
 │       │   ├── layout.tsx
 │       │   ├── page.tsx
@@ -214,6 +213,8 @@ saas-monorepo/
 │       ├── next.config.ts
 │       ├── package.json
 │       ├── postcss.config.mjs
+│       ├── public
+│       │   └── favicon.ico
 │       ├── tests
 │       │   ├── README.md
 │       │   ├── components

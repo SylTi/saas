@@ -29,6 +29,7 @@
  * - core:service:notifications:send - Send notifications through core facade
  * - core:hooks:define - Dispatch plugin-defined hooks through core facade
  * - core:entity:fk:users - Allow FK references to users table in plugin migrations
+ * - core:db:platform - Database client for the plugin's platform tables (`platformDb`)
  *
  * Main-app tier (Design ownership):
  * - ui:design:global - Own global theme tokens and shell components
@@ -59,6 +60,7 @@ export const PLUGIN_CAPABILITIES = {
   'core:service:notifications:send': 'core:service:notifications:send',
   'core:hooks:define': 'core:hooks:define',
   'core:entity:fk:users': 'core:entity:fk:users',
+  'core:db:platform': 'core:db:platform',
 
   // Main-app tier - Design capabilities
   'ui:design:global': 'ui:design:global',
@@ -112,6 +114,7 @@ export const TIER_C_CAPABILITIES: PluginCapability[] = [
   PLUGIN_CAPABILITIES['core:service:notifications:send'],
   PLUGIN_CAPABILITIES['core:hooks:define'],
   PLUGIN_CAPABILITIES['core:entity:fk:users'],
+  PLUGIN_CAPABILITIES['core:db:platform'],
 ]
 
 /**
