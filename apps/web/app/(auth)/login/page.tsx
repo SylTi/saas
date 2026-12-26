@@ -137,7 +137,7 @@ export default function LoginPage(): React.ReactElement {
           />
           {challengeErrors.code && (
             <p className="mt-1 text-sm text-destructive">
-              {challengeErrors.code.message}
+              {t(challengeErrors.code.message ?? "")}
             </p>
           )}
         </div>
@@ -205,7 +205,7 @@ export default function LoginPage(): React.ReactElement {
             />
             {errors.email && (
               <p className="mt-1 text-sm text-destructive">
-                {errors.email.message}
+                {t(errors.email.message ?? "")}
               </p>
             )}
           </div>
@@ -221,7 +221,7 @@ export default function LoginPage(): React.ReactElement {
             />
             {errors.password && (
               <p className="mt-1 text-sm text-destructive">
-                {errors.password.message}
+                {t(errors.password.message ?? "")}
               </p>
             )}
           </div>
@@ -240,7 +240,7 @@ export default function LoginPage(): React.ReactElement {
               />
               {errors.mfaCode && (
                 <p className="mt-1 text-sm text-destructive">
-                  {errors.mfaCode.message}
+                  {t(errors.mfaCode.message ?? "")}
                 </p>
               )}
             </div>

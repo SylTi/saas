@@ -97,7 +97,7 @@ describe('login page', () => {
     })
     submit()
 
-    expect(await screen.findByText('Enter a 6-digit code or a backup code')).toBeInTheDocument()
+    expect(await screen.findByText('validation.mfaOrBackupCode')).toBeInTheDocument()
     expect(auth.login).toHaveBeenCalledTimes(1)
   })
 
