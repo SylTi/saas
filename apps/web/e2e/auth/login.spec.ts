@@ -1,6 +1,5 @@
 import { test, expect, type Page } from '@playwright/test'
-import { getHomePath } from '../setup/design'
-import { SKELETON_TRANSLATIONS } from '../../lib/i18n/skeleton-translations'
+import { getHomePath, getSkeletonText } from '../setup/design'
 
 const TEST_USER = {
   email: 'free@test.com',
@@ -27,7 +26,7 @@ async function login(page: Page, email: string, password: string): Promise<void>
 
 test.describe('Login Page', () => {
   test('keeps one sign-in title on direct visits and client navigation', async ({ page }) => {
-    const expected = SKELETON_TRANSLATIONS.en['auth.login.pageTitle']
+    const expected = await getSkeletonText('auth.login.pageTitle')
 
     await page.goto('/login')
     await expect(page.getByLabel(/email address/i)).toBeVisible()

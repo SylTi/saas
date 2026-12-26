@@ -231,7 +231,7 @@ E2E_WEB_URL=http://localhost:4000 E2E_API_URL=http://localhost:4333 pnpm --filte
 ```
 Keep the host `localhost` outside production: the API scopes its cookies to that domain.
 
-Specs read the values a main-app design can change from `apps/web/e2e/setup/design.ts`: `getHomePath()`, where a signed-in user lands after login, and `getAppName()`, the brand the header shows (the design's `appTokens().appName`, else the default title).
+Specs read the values a main-app design can change from `apps/web/e2e/setup/design.ts`: `getHomePath()`, where a signed-in user lands after login, `getAppName()`, the brand the header shows (the design's `appTokens().appName`, else the default title), and `getSkeletonText(key, locale = 'en')`, the skeleton UI text for a key (e.g. `auth.login.pageTitle`).
 
 ### Running tests
 ```bash
