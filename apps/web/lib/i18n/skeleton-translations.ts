@@ -1271,6 +1271,7 @@ export const SKELETON_TRANSLATIONS: PluginTranslations = {
     'integrations.permissions': 'Autorisations',
     'integrations.expirationOptional': 'Expiration (facultatif)',
     'integrations.cancel': 'Annuler',
+    'integrations.open': 'Ouvrir',
     'integrations.revokeTokenTitle': 'Révoquer le jeton ?',
     'integrations.revokeDefaultMessage': 'Cette action est irréversible.',
     'integrations.revoking': 'Révocation...',
