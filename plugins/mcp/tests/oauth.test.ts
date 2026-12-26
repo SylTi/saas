@@ -9,7 +9,7 @@ import {
   redirectUriProblem,
   type ClientRegistry,
 } from '../src/server/oauth/clients.js'
-import { oauthUrls } from '../src/server/oauth/config.js'
+import { connectPageUrl, designConnectPath, oauthUrls } from '../src/server/oauth/config.js'
 import { newTenantSecret, secretTenant, verifyPkce } from '../src/server/oauth/secrets.js'
 
 const kind: PluginAuthTokenKind = {
@@ -224,5 +224,15 @@ describe('OAuth URLs', () => {
     expect(oauthUrls(undefined)).toBeNull()
     expect(oauthUrls('not a url')).toBeNull()
     expect(oauthUrls('ftp://app.example.com')).toBeNull()
+  })
+})
+
+describe('connect page', () => {
+  it('is at the default path without a design, on FRONTEND_URL', () => {
+    expect(designConnectPath()).toBe('/oauth/authorize')
+    expect(connectPageUrl('/connect', 'https://app.example.com/')).toBe(
+      'https://app.example.com/connect'
+    )
+    expect(connectPageUrl('/connect', undefined)).toBeNull()
   })
 })

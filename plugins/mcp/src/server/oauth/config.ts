@@ -1,3 +1,4 @@
+import { designRegistry } from '@saas/plugins-core'
 import { MCP_ENDPOINT, MCP_PLUGIN_ID } from '../catalogue.js'
 
 export const ACCESS_TOKEN_TTL_SECONDS = 60 * 60
@@ -54,9 +55,17 @@ export function oauthUrls(appUrl: string | undefined = process.env.APP_URL): OAu
   }
 }
 
+const CONNECT_PATH = /^\/[a-z0-9]+(?:-[a-z0-9]+)*(?:\/[a-z0-9]+(?:-[a-z0-9]+)*)*$/
+
+/** `oauthConnectPath` of the main-app design, or the default */
+export function designConnectPath(): string {
+  const path = designRegistry.has() ? designRegistry.get().oauthConnectPath : undefined
+  return typeof path === 'string' && CONNECT_PATH.test(path) ? path : DEFAULT_CONNECT_PATH
+}
+
 /** The connect page of the web app, where the user signs in and approves */
 export function connectPageUrl(
-  connectPath: string = DEFAULT_CONNECT_PATH,
+  connectPath: string = designConnectPath(),
   frontendUrl: string | undefined = process.env.FRONTEND_URL
 ): string | null {
   if (!frontendUrl) return null

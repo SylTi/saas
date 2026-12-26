@@ -326,6 +326,15 @@ export interface AppDesign {
   homePath?: string
 
   /**
+   * Path of the page where a signed-in user lets an AI assistant use the app, for the OAuth
+   * sign-in of the MCP plugin. Default: `'/oauth/authorize'`.
+   *
+   * Same rules as `publicPages`, but the page requires a session: a signed-out visitor
+   * signs in first and comes back. An invalid value is ignored with an error.
+   */
+  oauthConnectPath?: string
+
+  /**
    * Optional wording overrides for the skeleton's own pages (namespace `skeleton`).
    * Per locale, key → text. Merged key by key over the core catalogs; missing keys
    * keep the core text. Read from the server design and ignored in safe mode.
