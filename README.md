@@ -361,6 +361,7 @@ Tâches des plugins fournis. Planifier seulement celles des plugins installés :
 | workers | `node ace plugins:run-jobs workers workers:dispatch-tasks` | chaque minute | Exécute les tâches en attente (100) |
 | calendar | `node ace plugins:run-jobs calendar calendar:send-reminders` | chaque minute | Envoie les rappels d'événements (200) |
 | collab | `node ace plugins:run-jobs collab collab:notify-mentions` | chaque minute | Notifie les mentions faites dans les commentaires du wiki (100) |
+| mcp | `node ace plugins:run-jobs mcp mcp:cleanup` | chaque jour | Révoque les accès des assistants IA inutilisés depuis 90 jours (200) et supprime les codes et jetons expirés |
 
 **Sans planification, rien n'est envoyé** : ni webhook, ni tâche, ni rappel automatique, ni notification de ces mentions. Les
 tickets résolus ne sont jamais fermés.
@@ -373,6 +374,7 @@ Exemple de crontab, depuis l'API compilée :
 * * * * * cd /srv/app/apps/api/build && node ace plugins:run-jobs workers workers:dispatch-tasks
 * * * * * cd /srv/app/apps/api/build && node ace plugins:run-jobs calendar calendar:send-reminders
 * * * * * cd /srv/app/apps/api/build && node ace plugins:run-jobs collab collab:notify-mentions
+30 3 * * * cd /srv/app/apps/api/build && node ace plugins:run-jobs mcp mcp:cleanup
 ```
 
 - Une tâche peut traiter plusieurs fois le même élément. Le travail d'un tenant est une seule transaction : si l'exécution est interrompue, il est annulé puis refait, alors que des envois sont peut-être déjà partis. Les systèmes qui reçoivent les webhooks et les requêtes des workers doivent ignorer les doublons, grâce aux en-têtes `x-saas-event-id` et `x-saas-task-id`.
