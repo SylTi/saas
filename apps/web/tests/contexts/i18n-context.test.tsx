@@ -17,26 +17,6 @@ vi.mock('@saas/config/plugins/client', () => ({
   },
 }))
 
-describe('useI18n', () => {
-  it("keeps a loaded namespace's translator when another catalogue arrives", async () => {
-    const skeleton: unknown[] = []
-    const late: string[] = []
-    function Probe(): null {
-      skeleton.push(useI18n().t)
-      late.push(useI18n('late').t('title', undefined, 'pending'))
-      return null
-    }
-    render(
-      <I18nProvider initialLocale={navigator.language}>
-        <Probe />
-      </I18nProvider>
-    )
-    await act(async () => release())
-    await waitFor(() => expect(late.at(-1)).toBe('Late title'))
-    expect(new Set(skeleton).size).toBe(1)
-  })
-})
-
 function Probe(): React.ReactElement {
   const { locale, t } = useI18n()
   return <p data-locale={locale}>{t('common.cancel')}</p>
@@ -91,5 +71,25 @@ describe('I18nProvider', () => {
     )
 
     expect(screen.getByText('Annuler')).toHaveAttribute('data-locale', 'fr')
+  })
+})
+
+describe('useI18n', () => {
+  it("keeps a loaded namespace's translator when another catalogue arrives", async () => {
+    const skeleton: unknown[] = []
+    const late: string[] = []
+    function Probe(): null {
+      skeleton.push(useI18n().t)
+      late.push(useI18n('late').t('title', undefined, 'pending'))
+      return null
+    }
+    render(
+      <I18nProvider initialLocale={navigator.language}>
+        <Probe />
+      </I18nProvider>
+    )
+    await act(async () => release())
+    await waitFor(() => expect(late.at(-1)).toBe('Late title'))
+    expect(new Set(skeleton).size).toBe(1)
   })
 })
