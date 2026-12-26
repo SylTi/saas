@@ -142,6 +142,7 @@ The skeleton will use:
 - `AppProviders` if provided (wraps entire app)
 - `adminOverride` and `authOverride` only if provided and valid
 - `headerOverride` only if provided and valid
+- `oauthProviders` only if provided (see 5.1.5)
 
 Rules:
 - `appTokens()` and `navBaseline()` must be **pure**
@@ -433,6 +434,27 @@ Provider hierarchy:
 - Skeleton wraps `AppProviders` in an error boundary as fallback
 - If `AppProviders` crashes, app continues without it
 - Your app should work without `AppProviders` (test with `SAFE_MODE=1`)
+
+### 5.1.5 Choosing the OAuth providers (optional)
+The login and register pages show a button for each OAuth provider that the API has
+credentials for (both `*_CLIENT_ID` and `*_CLIENT_SECRET` set), and none at all, separator
+included, when no provider is configured. The settings page offers to link the same providers.
+
+Set `oauthProviders` to offer only some of them:
+
+~~~tsx
+export const design: AppDesign = {
+  // ...appTokens, AppShell, navBaseline
+  oauthProviders: ['google'],
+}
+~~~
+
+- Unset: every provider the API has credentials for.
+- A list: those of its providers that the API has credentials for. `[]` hides them all.
+- It cannot enable a provider without credentials, and the API keeps accepting the enabled
+  ones: this only chooses the buttons.
+- A user can still unlink, from the settings page, a provider that is no longer offered.
+- Ignored in safe mode.
 
 ---
 

@@ -294,6 +294,13 @@ export interface AppDesign {
   headerOverride?: HeaderOverride
 
   /**
+   * Optional list of the OAuth providers that the login, register and settings pages
+   * may offer. The skeleton only shows those that the API has credentials for.
+   * Unset: every provider the API has credentials for. Empty: none.
+   */
+  oauthProviders?: Array<'google' | 'github'>
+
+  /**
    * Shell overrides for different areas (alternative to specific overrides).
    * If not provided, default shells are used.
    * @deprecated Use AppShell, adminOverride, authOverride instead.

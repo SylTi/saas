@@ -16,6 +16,7 @@ import {
   CardTitle,
 } from "@saas/ui/card";
 import { useAuth } from "@/contexts/auth-context";
+import { useOAuthProviders } from "@/contexts/oauth-providers-context";
 import { useI18n, useLocale } from "@/contexts/i18n-context";
 import { oauthApi, authApi } from "@/lib/auth";
 import { getErrorMessage } from "@/lib/api-error";
@@ -54,6 +55,7 @@ export default function SettingsPage(): React.ReactElement {
   const { t } = useI18n("skeleton");
   const { locale, setLocale } = useLocale();
   const { user } = useAuth();
+  const enabledProviders = useOAuthProviders();
   const { data, error: loadError, isLoading, reload } = useLoad(user?.id ?? null, loadAccountActivity);
   const linkedAccounts = data?.linkedAccounts ?? [];
   const loginHistory = data?.loginHistory ?? [];
@@ -88,6 +90,11 @@ export default function SettingsPage(): React.ReactElement {
   const getLinkedAccount = (provider: string): OAuthAccountDTO | undefined => {
     return linkedAccounts.find((a) => a.provider === provider);
   };
+
+  // A provider disabled after it was linked is still listed, so that it can be unlinked
+  const shownProviders = providers.filter(
+    (provider) => enabledProviders.includes(provider.id) || isLinked(provider.id),
+  );
 
   if (!user) {
     return <></>;
@@ -173,64 +180,66 @@ export default function SettingsPage(): React.ReactElement {
       ) : (
         <>
           {/* Linked Accounts */}
-          <Card className="mb-6">
-            <CardHeader>
-              <CardTitle>{t("settings.linkedAccountsTitle")}</CardTitle>
-              <CardDescription>
-                {t("settings.linkedAccountsDescription")}
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              {providers.map((provider) => {
-                const linked = isLinked(provider.id);
-                const account = getLinkedAccount(provider.id);
-                const Icon = provider.icon;
+          {shownProviders.length > 0 && (
+            <Card className="mb-6">
+              <CardHeader>
+                <CardTitle>{t("settings.linkedAccountsTitle")}</CardTitle>
+                <CardDescription>
+                  {t("settings.linkedAccountsDescription")}
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                {shownProviders.map((provider) => {
+                  const linked = isLinked(provider.id);
+                  const account = getLinkedAccount(provider.id);
+                  const Icon = provider.icon;
 
-                return (
-                  <div
-                    key={provider.id}
-                    className="flex items-center justify-between p-4 border rounded-lg"
-                  >
-                    <div className="flex items-center gap-3">
-                      <Icon className="h-6 w-6" />
-                      <div>
-                        <p className="font-medium">{provider.name}</p>
-                        {linked && account?.email && (
-                          <p className="text-sm text-muted-foreground">{account.email}</p>
-                        )}
+                  return (
+                    <div
+                      key={provider.id}
+                      className="flex items-center justify-between p-4 border rounded-lg"
+                    >
+                      <div className="flex items-center gap-3">
+                        <Icon className="h-6 w-6" />
+                        <div>
+                          <p className="font-medium">{provider.name}</p>
+                          {linked && account?.email && (
+                            <p className="text-sm text-muted-foreground">{account.email}</p>
+                          )}
+                        </div>
                       </div>
+                      {linked ? (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => setProviderToUnlink(provider)}
+                          disabled={unlinkingProvider === provider.id}
+                        >
+                          {unlinkingProvider === provider.id ? (
+                            <Loader2 className="h-4 w-4 animate-spin" />
+                          ) : (
+                            <>
+                              <Unlink className="mr-2 h-4 w-4" />
+                              {t("settings.unlink")}
+                            </>
+                          )}
+                        </Button>
+                      ) : (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => handleLink(provider.id)}
+                        >
+                          <LinkIcon className="mr-2 h-4 w-4" />
+                          {t("settings.link")}
+                        </Button>
+                      )}
                     </div>
-                    {linked ? (
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() => setProviderToUnlink(provider)}
-                        disabled={unlinkingProvider === provider.id}
-                      >
-                        {unlinkingProvider === provider.id ? (
-                          <Loader2 className="h-4 w-4 animate-spin" />
-                        ) : (
-                          <>
-                            <Unlink className="mr-2 h-4 w-4" />
-                            {t("settings.unlink")}
-                          </>
-                        )}
-                      </Button>
-                    ) : (
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() => handleLink(provider.id)}
-                      >
-                        <LinkIcon className="mr-2 h-4 w-4" />
-                        {t("settings.link")}
-                      </Button>
-                    )}
-                  </div>
-                );
-              })}
-            </CardContent>
-          </Card>
+                  );
+                })}
+              </CardContent>
+            </Card>
+          )}
 
           {/* Login History */}
           <Card>

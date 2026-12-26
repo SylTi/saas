@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import LoginPage from '@/app/(auth)/login/page'
+import { OAuthProvidersProvider } from '@/contexts/oauth-providers-context'
 import { ApiError } from '@/lib/api'
 import { oauthApi } from '@/lib/auth'
 
@@ -148,7 +149,11 @@ describe('login page', () => {
     query.set('error', 'access_denied')
     query.set('callbackUrl', '/apps/notes')
 
-    render(<LoginPage />)
+    render(
+      <OAuthProvidersProvider providers={['google', 'github']}>
+        <LoginPage />
+      </OAuthProvidersProvider>
+    )
     fireEvent.click(screen.getByRole('button', { name: 'GitHub' }))
 
     expect(oauthApi.getRedirectUrl).toHaveBeenCalledWith('github', '/apps/notes')

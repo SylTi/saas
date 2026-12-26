@@ -16,9 +16,10 @@ import { USER_ROLES } from '#constants/roles'
 import { systemOps } from '#services/system_operation_service'
 import { canonicalizeEmail, placeholderEmail } from '#utils/email'
 import { hookRegistry } from '@saas/plugins-core'
-
-// Supported providers (must match ally config)
-type SupportedProvider = 'google' | 'github'
+import {
+  oauthProviders,
+  type SupportedOAuthProvider as SupportedProvider,
+} from '#services/oauth_providers'
 
 type OAuthDriver = ReturnType<HttpContext['ally']['use']>
 
@@ -63,6 +64,14 @@ export default class OAuthController {
   private frontendUrl = env.get('FRONTEND_URL')
 
   /**
+   * List the enabled OAuth providers, for the sign-in pages
+   * GET /api/v1/auth/oauth/providers
+   */
+  async providers({ response }: HttpContext): Promise<void> {
+    response.ok({ data: oauthProviders.enabled() })
+  }
+
+  /**
    * Redirect to OAuth provider
    * GET /api/v1/auth/oauth/:provider/redirect
    *
@@ -82,11 +91,7 @@ export default class OAuthController {
     const { params, response, request, session } = ctx
     const provider = params.provider
 
-    if (!this.isValidProvider(provider)) {
-      response.badRequest({
-        error: 'InvalidProvider',
-        message: `Invalid OAuth provider: ${provider}`,
-      })
+    if (!this.checkEnabledProvider(response, provider)) {
       return
     }
 
@@ -224,7 +229,7 @@ export default class OAuthController {
     // Not consumed before oauth.user() succeeds. The login page gets it after a failure.
     const callbackUrl = this.getCallbackUrl(state, session)
 
-    if (!this.isValidProvider(provider)) {
+    if (!oauthProviders.isEnabled(provider)) {
       return this.redirectToLoginWithError(response, 'invalid_provider', callbackUrl)
     }
 
@@ -369,11 +374,7 @@ export default class OAuthController {
     const provider = params.provider
     const user = auth.user!
 
-    if (!this.isValidProvider(provider)) {
-      response.badRequest({
-        error: 'InvalidProvider',
-        message: `Invalid OAuth provider: ${provider}`,
-      })
+    if (!this.checkEnabledProvider(response, provider)) {
       return
     }
 
@@ -411,7 +412,7 @@ export default class OAuthController {
     const provider = params.provider
     const user = auth.user!
 
-    if (!this.isValidProvider(provider)) {
+    if (!oauthProviders.isEnabled(provider)) {
       return this.redirectWithError(response, 'Invalid OAuth provider')
     }
 
@@ -486,7 +487,8 @@ export default class OAuthController {
     const { params, auth, authDb, response } = ctx
     const provider = params.provider
 
-    if (!this.isValidProvider(provider)) {
+    // A provider disabled since it was linked can still be removed
+    if (!oauthProviders.isSupported(provider)) {
       response.badRequest({
         error: 'InvalidProvider',
         message: `Invalid OAuth provider: ${provider}`,
@@ -501,11 +503,14 @@ export default class OAuthController {
       .forUpdate()
       .firstOrFail()
 
-    // Check if user has a password or other OAuth accounts
+    // Without a password, the user must keep another provider they can still sign in with
     const oauthAccounts = await OAuthAccount.query().where('user_id', user.id)
     const hasPassword = user.password !== null
+    const hasOtherSignIn = oauthAccounts.some(
+      (account) => account.provider !== provider && oauthProviders.isEnabled(account.provider)
+    )
 
-    if (!hasPassword && oauthAccounts.length <= 1) {
+    if (!hasPassword && !hasOtherSignIn) {
       response.badRequest({
         error: 'CannotUnlink',
         message: 'You must have at least one login method. Set a password first.',
@@ -696,10 +701,27 @@ export default class OAuthController {
   }
 
   /**
-   * Check if provider is valid
+   * Answer 400 for a provider this API does not know, 404 for one without credentials
    */
-  private isValidProvider(provider: string): provider is SupportedProvider {
-    return ['google', 'github'].includes(provider)
+  private checkEnabledProvider(
+    response: HttpContext['response'],
+    provider: string
+  ): provider is SupportedProvider {
+    if (!oauthProviders.isSupported(provider)) {
+      response.badRequest({
+        error: 'InvalidProvider',
+        message: `Invalid OAuth provider: ${provider}`,
+      })
+      return false
+    }
+    if (!oauthProviders.isEnabled(provider)) {
+      response.notFound({
+        error: 'ProviderNotEnabled',
+        message: `OAuth provider not enabled: ${provider}`,
+      })
+      return false
+    }
+    return true
   }
 
   private redirectToFrontend(
