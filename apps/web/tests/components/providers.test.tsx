@@ -44,7 +44,7 @@ describe('Providers', () => {
     })
 
     render(
-      <Providers siteTitle="Example" initialHasUserInfoCookie initialUserRole="user">
+      <Providers siteTitle="Example" homePath="/dashboard" initialHasUserInfoCookie initialUserRole="user">
         <p>page</p>
       </Providers>
     )
