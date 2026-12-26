@@ -6,6 +6,7 @@
  */
 
 import type { NavContext, NavModel } from './navigation.js'
+import type { SupportedLocale } from '../i18n/locales.js'
 
 /**
  * Theme tokens that can be customized.
@@ -250,6 +251,13 @@ export interface AppDesign {
 
   /** Display name for the design */
   displayName: string
+
+  /**
+   * Default language of the app (one of SUPPORTED_LOCALES, e.g. 'fr').
+   * Used when a visitor has no locale cookie and no Accept-Language entry
+   * matches a supported locale (including search crawlers). Default: 'en'.
+   */
+  defaultLocale?: SupportedLocale
 
   /**
    * Get theme tokens for the product area.

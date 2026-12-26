@@ -2,7 +2,7 @@
 
 import { useEffect, useState, type ReactNode, type ComponentType } from 'react'
 import type { UserDTO } from '@saas/shared'
-import type { AppDesign } from '@saas/plugins-core'
+import type { AppDesign, SupportedLocale } from '@saas/plugins-core'
 import { AuthProvider } from '@/contexts/auth-context'
 import { DesignProvider } from '@/contexts/design-context'
 import { NavigationProvider } from '@/contexts/navigation-context'
@@ -43,9 +43,13 @@ interface ProvidersProps {
    */
   initialTheme?: Theme
   /**
-   * Initial locale from cookie.
+   * Locale resolved by the server for this request.
    */
-  initialLocale?: string
+  initialLocale?: SupportedLocale
+  /**
+   * App default locale chosen by the main-app design.
+   */
+  defaultLocale?: SupportedLocale
 }
 
 /**
@@ -75,6 +79,7 @@ export function Providers(props: ProvidersProps): React.ReactElement {
     initialHasUserInfoCookie = false,
     initialUserRole = null,
     initialLocale,
+    defaultLocale,
     serverSafeMode,
   } = props
 
@@ -133,7 +138,7 @@ export function Providers(props: ProvidersProps): React.ReactElement {
   )
 
   return (
-    <I18nProvider initialLocale={initialLocale}>
+    <I18nProvider initialLocale={initialLocale} defaultLocale={defaultLocale}>
       <DocumentTitle siteTitle={props.siteTitle} />
       <FrameworkProvider>
         {PluginAppProviders ? (

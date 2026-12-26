@@ -142,6 +142,7 @@ The skeleton will use:
 - `AppProviders` if provided (wraps entire app)
 - `adminOverride` and `authOverride` only if provided and valid
 - `headerOverride` only if provided and valid
+- `defaultLocale` if provided (see 5.1.5)
 
 Rules:
 - `appTokens()` and `navBaseline()` must be **pure**
@@ -375,6 +376,24 @@ headerOverride: {
 Notes:
 - If both `Header` and `layout` are defined, `layout` takes precedence.
 - Responsive/mobile behavior should be handled with CSS/Tailwind in skeleton rendering.
+
+### 5.1.5 Choosing the default language (optional)
+
+Set `defaultLocale` to make another supported locale the app's default language:
+
+~~~ts
+export const design: AppDesign = {
+  // ...
+  defaultLocale: 'fr',
+}
+~~~
+
+- The locale of a request is, in order: the `saas-locale` cookie (set when a user picks a language), the first `Accept-Language` entry that matches a supported locale, then `defaultLocale`.
+- Visitors without a cookie and without a matching `Accept-Language` (including search crawlers) get `defaultLocale`; `<html lang>` and the first server render use it.
+- Supported locales are `SUPPORTED_LOCALES` from `@saas/plugins-core` (`en`, `fr`). Any other value is rejected: API boot fails, and the web app keeps `en` and logs the error.
+- Unset, the default language is `en`.
+- Plugins still ship a base `en` catalog: a key missing in the active locale falls back to `en`.
+- Code that needs the default language reads `getDefaultLocale()` from `@saas/plugins-core`; do not hard-code `'en'`.
 
 ### 5.1.4 Tailwind sources contract (required for utility classes)
 The skeleton compiles Tailwind **only** from the sources it knows about. Since main-app

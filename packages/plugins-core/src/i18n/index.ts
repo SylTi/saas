@@ -1,29 +1,32 @@
 import type { PluginTranslations, TranslationCatalog, TranslateOptions } from '../types/i18n.js'
 import type { NavLabelKey } from '../types/navigation.js'
+import { BASE_LOCALE, getDefaultLocale } from './locales.js'
+
+export * from './locales.js'
 
 type LocaleListener = (locale: string) => void
 
-const DEFAULT_LOCALE = 'en'
 const LOCALE_SPLIT_PATTERN = /[-_]/
 const INTERPOLATION_PATTERN = /\{(\w+)\}/g
 
 const translationRegistry = new Map<string, Map<string, TranslationCatalog>>()
 const localeListeners = new Set<LocaleListener>()
 
-let activeLocale = DEFAULT_LOCALE
+/** Null until a locale is set: until then the active locale is the app's default locale. */
+let activeLocale: string | null = null
 
 function normalizeLocale(locale: string | null | undefined): string {
   const normalized = (locale ?? '').trim().toLowerCase()
-  return normalized.length > 0 ? normalized : DEFAULT_LOCALE
+  return normalized.length > 0 ? normalized : getDefaultLocale()
 }
 
 function resolveLocaleCandidates(locale: string): string[] {
   const normalized = normalizeLocale(locale)
   const [language] = normalized.split(LOCALE_SPLIT_PATTERN)
   if (!language || language === normalized) {
-    return [normalized, DEFAULT_LOCALE]
+    return [normalized, BASE_LOCALE]
   }
-  return [normalized, language, DEFAULT_LOCALE]
+  return [normalized, language, BASE_LOCALE]
 }
 
 function interpolate(template: string, values?: Record<string, string | number>): string {
@@ -38,7 +41,7 @@ function interpolate(template: string, values?: Record<string, string | number>)
 }
 
 function ensureEnglishCatalog(pluginId: string, translations: PluginTranslations): void {
-  const hasEnglish = Object.keys(translations).some((locale) => normalizeLocale(locale) === DEFAULT_LOCALE)
+  const hasEnglish = Object.keys(translations).some((locale) => normalizeLocale(locale) === BASE_LOCALE)
   if (!hasEnglish) {
     throw new Error(`Plugin "${pluginId}" must provide an "en" translation catalog`)
   }
@@ -64,18 +67,19 @@ export function listTranslationNamespaces(): string[] {
 }
 
 export function getActiveLocale(): string {
-  return activeLocale
+  return activeLocale ?? getDefaultLocale()
 }
 
 export function setActiveLocale(locale: string): void {
   const nextLocale = normalizeLocale(locale)
-  if (nextLocale === activeLocale) {
+  if (nextLocale === getActiveLocale()) {
+    activeLocale = nextLocale
     return
   }
 
   activeLocale = nextLocale
   for (const listener of localeListeners) {
-    listener(activeLocale)
+    listener(nextLocale)
   }
 }
 
@@ -92,7 +96,7 @@ export function resolvePluginCatalog(pluginId: string, locale?: string): Transla
     return null
   }
 
-  const candidates = resolveLocaleCandidates(locale ?? activeLocale)
+  const candidates = resolveLocaleCandidates(locale ?? getActiveLocale())
   for (const candidate of candidates) {
     const catalog = localeMap.get(candidate)
     if (catalog) {
@@ -109,7 +113,7 @@ export function translatePlugin(
   options: TranslateOptions = {}
 ): string {
   const localizedCatalog = resolvePluginCatalog(pluginId, options.locale)
-  const englishCatalog = resolvePluginCatalog(pluginId, DEFAULT_LOCALE)
+  const englishCatalog = resolvePluginCatalog(pluginId, BASE_LOCALE)
   const template = localizedCatalog?.[key] ?? englishCatalog?.[key] ?? options.defaultValue ?? key
   return interpolate(template, options.values)
 }
@@ -128,7 +132,7 @@ export function translateNavLabel(
   }
 
   const { namespace, key } = entry.labelKey
-  if (translatePlugin(namespace, key, { locale: DEFAULT_LOCALE }) !== entry.label) {
+  if (translatePlugin(namespace, key, { locale: BASE_LOCALE }) !== entry.label) {
     return entry.label
   }
   return translatePlugin(namespace, key, { locale })

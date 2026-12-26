@@ -10,31 +10,23 @@ import {
   type ReactNode,
 } from 'react'
 import {
+  getDefaultLocale,
+  matchSupportedLocale,
   registerPluginTranslations,
   setActiveLocale,
+  setDefaultLocale,
   subscribeToLocale,
   translatePlugin,
   type PluginTranslations,
+  type SupportedLocale,
 } from '@saas/plugins-core'
 import { clientPluginLoaders } from '@saas/config/plugins/client'
 import { SKELETON_TRANSLATIONS } from '@/lib/i18n/skeleton-translations'
-import { DEFAULT_LOCALE, LOCALE_COOKIE_NAME } from '@/lib/i18n/constants'
+import { LOCALE_COOKIE_NAME } from '@/lib/i18n/constants'
 const registeredNamespaces = new Set<string>()
 
-function normalizeLocale(locale: string | null | undefined): string {
-  const normalized = (locale ?? '').trim().toLowerCase()
-  return normalized.length > 0 ? normalized : DEFAULT_LOCALE
-}
-
-function readLocaleCookie(): string | null {
-  if (typeof document === 'undefined') {
-    return null
-  }
-
-  const match = document.cookie.match(
-    new RegExp(`(?:^|; )${LOCALE_COOKIE_NAME.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}=([^;]+)`)
-  )
-  return match ? decodeURIComponent(match[1]) : null
+function normalizeLocale(locale: string | null | undefined): SupportedLocale {
+  return matchSupportedLocale(locale) ?? getDefaultLocale()
 }
 
 function writeLocaleCookie(locale: string): void {
@@ -42,13 +34,6 @@ function writeLocaleCookie(locale: string): void {
     return
   }
   document.cookie = `${LOCALE_COOKIE_NAME}=${encodeURIComponent(locale)};path=/;max-age=31536000;SameSite=Lax`
-}
-
-function detectNavigatorLocale(): string {
-  if (typeof navigator === 'undefined') {
-    return DEFAULT_LOCALE
-  }
-  return normalizeLocale(navigator.language)
 }
 
 function ensureRegisteredNamespace(namespace: string, translations: PluginTranslations): void {
@@ -73,11 +58,20 @@ const I18nContext = createContext<I18nContextValue | undefined>(undefined)
 
 interface I18nProviderProps {
   children: ReactNode
+  /** Locale the server resolved for this request (cookie, Accept-Language, app default). */
   initialLocale?: string
+  /** App default locale from the main-app design, applied before the first render. */
+  defaultLocale?: SupportedLocale
 }
 
-export function I18nProvider({ children, initialLocale }: I18nProviderProps): React.ReactElement {
-  const [locale, setLocaleState] = useState<string>(() => normalizeLocale(initialLocale ?? DEFAULT_LOCALE))
+export function I18nProvider({ children, initialLocale, defaultLocale }: I18nProviderProps): React.ReactElement {
+  // The server already resolved the locale: adopt it so that hydration renders the same language.
+  const [locale, setLocaleState] = useState<string>(() => {
+    if (defaultLocale) {
+      setDefaultLocale(defaultLocale)
+    }
+    return normalizeLocale(initialLocale)
+  })
   const [catalogRevision, setCatalogRevision] = useState(0)
 
   useEffect(() => {
@@ -125,14 +119,8 @@ export function I18nProvider({ children, initialLocale }: I18nProviderProps): Re
   }, [])
 
   useEffect(() => {
-    const persisted = readLocaleCookie()
-    const detected = persisted ?? detectNavigatorLocale()
-    const resolved = normalizeLocale(detected)
-    setActiveLocale(resolved)
-    if (typeof document !== 'undefined') {
-      document.documentElement.lang = resolved
-    }
-  }, [])
+    setActiveLocale(normalizeLocale(initialLocale))
+  }, [initialLocale])
 
   const setLocale = useCallback((nextLocale: string) => {
     const normalized = normalizeLocale(nextLocale)
