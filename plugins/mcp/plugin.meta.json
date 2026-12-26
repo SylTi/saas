@@ -1,0 +1,20 @@
+{
+  "pluginId": "mcp",
+  "packageName": "@plugins/mcp",
+  "version": "1.0.0",
+  "tier": "C",
+  "displayName": "MCP server",
+  "description": "MCP server with OAuth sign-in, so AI assistants can use the app's tools on behalf of a user",
+  "requestedCapabilities": [
+    {
+      "capability": "app:routes",
+      "reason": "Serve the MCP endpoint"
+    },
+    {
+      "capability": "core:hooks:define",
+      "reason": "Collect the tools of the app through the mcp:tools filter"
+    }
+  ],
+  "definedFilters": ["mcp:tools"],
+  "routePrefix": "/api/v1/apps/mcp"
+}

@@ -18,7 +18,7 @@
  */
 
 import type { AuthzContext, AuthzCheck, AuthzDecision, PaginatedResponse } from '@saas/shared'
-import type { PluginBillingService } from '@saas/plugins-core'
+import type { HookListenerRegistry, PluginBillingService } from '@saas/plugins-core'
 
 /**
  * Routes registrar interface.
@@ -37,6 +37,8 @@ import type { CreateNoteDTO, UpdateNoteDTO, NoteDTO, NoteListItemDTO } from './t
 import { NOTE_EXCERPT_LENGTH, NOTES_ABILITIES } from './types.js'
 import { notesText } from './translations.js'
 import { getCreditBalance, grantPurchasedCredits, revokeRefundedCredits } from './credits.js'
+import { addNotesMcpTools } from './mcp_tools.js'
+import type { McpToolsFilterValue } from '@plugins/mcp/contract'
 import {
   parsePositiveInteger,
   validateNoteBody,
@@ -52,6 +54,7 @@ interface PluginContext {
   pluginId: string
   manifest: unknown
   billing: PluginBillingService
+  hooks: HookListenerRegistry
 }
 
 /**
@@ -181,11 +184,14 @@ function withAbility(
  * Register plugin routes.
  */
 export async function register(context: PluginContext): Promise<void> {
-  const { routes, billing } = context
+  const { routes, billing, hooks } = context
 
   // Credit pack fulfilment and refund clawback (run in the payment webhook transaction)
   billing.onPurchaseCompleted(grantPurchasedCredits)
   billing.onPurchaseRefunded(revokeRefundedCredits)
+
+  // Tools for AI assistants, served by the MCP plugin when it is installed (docs/mcp.md)
+  hooks.registerFilter('mcp:tools', (value) => addNotesMcpTools(value as McpToolsFilterValue))
 
   // GET /api/v1/apps/notes/notes - List notes
   await routes.get('/notes', withAbility(NOTES_ABILITIES.NOTE_READ, 'api.authz.readDenied', async (ctx) => {

@@ -163,6 +163,7 @@ describe('notes plugin registration (credit pack)', () => {
       pluginId: 'notes',
       manifest: {},
       billing: billing as unknown as PluginBillingService,
+      hooks: { registerAction: vi.fn(), registerFilter: vi.fn() },
     })
   })
 

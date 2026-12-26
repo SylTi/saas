@@ -84,6 +84,12 @@ export const ADDITIONAL_PLUGINS: Record<string, PluginConfig> = {
     clientImport: () => import('@plugins/notes/client'),
     manifestImport: () => import('@plugins/notes/plugin.meta.json'),
   },
+  mcp: {
+    id: 'mcp',
+    packageName: '@plugins/mcp',
+    clientImport: () => import('@plugins/mcp/client'),
+    manifestImport: () => import('@plugins/mcp/plugin.meta.json'),
+  },
 }
 
 // =============================================================================

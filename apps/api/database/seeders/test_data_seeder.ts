@@ -569,6 +569,7 @@ export default class extends BaseSeeder {
     const pluginsToEnable = [
       getMainAppPluginId(),
       'notes',
+      'mcp',
       'chatbot',
       'notifications',
       'messaging',
