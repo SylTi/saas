@@ -1,5 +1,5 @@
 import { expect, test, type Route } from '@playwright/test'
-import { SKELETON_TRANSLATIONS } from '../../lib/i18n/skeleton-translations'
+import { getSkeletonText } from '../setup/design'
 
 test('a late guest design response leaves one sign-in title', async ({ page }) => {
   // A missing public file renders the shared guest shell without a session.
@@ -21,6 +21,6 @@ test('a late guest design response leaves one sign-in title', async ({ page }) =
   const response = await action.request().response()
   expect(await response?.text()).toMatch(/"designId":"[^"]+"/)
   await expect(page).toHaveURL('/login')
-  await expect(page).toHaveTitle(SKELETON_TRANSLATIONS.en['auth.login.pageTitle'])
+  await expect(page).toHaveTitle(await getSkeletonText('auth.login.pageTitle'))
   await expect(page.locator('head > title')).toHaveCount(1)
 })

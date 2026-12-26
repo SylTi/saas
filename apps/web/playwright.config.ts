@@ -1,4 +1,7 @@
 import { defineConfig, devices } from '@playwright/test'
+import { apiOrigin, webOrigin } from './e2e/setup/targets'
+
+const api = new URL(apiOrigin)
 
 /**
  * Playwright E2E Test Configuration
@@ -32,7 +35,7 @@ export default defineConfig({
   // Shared settings for all the projects
   use: {
     // Base URL to use in actions like `await page.goto('/')`
-    baseURL: 'http://localhost:3000',
+    baseURL: webOrigin,
 
     // Collect trace when retrying the failed test
     trace: 'on-first-retry',
@@ -67,24 +70,30 @@ export default defineConfig({
     {
       // API server (AdonisJS)
       command: 'cd ../api && NODE_ENV=test node ace serve',
-      url: 'http://localhost:3333',
+      url: apiOrigin,
       reuseExistingServer: !process.env.CI,
       timeout: 120 * 1000,
       env: {
         NODE_ENV: 'test',
+        HOST: api.hostname,
+        PORT: api.port,
+        FRONTEND_URL: webOrigin,
       },
     },
     {
       // Frontend server (Next.js) — always start fresh to avoid port collisions with other dev servers
       command: 'pnpm run build && pnpm run start',
-      url: 'http://localhost:3000',
+      url: webOrigin,
       reuseExistingServer: false,
       timeout: 300 * 1000, // More time for build + start on slower FS
       env: {
         ...process.env,
         NODE_ENV: 'test',
-        NEXT_PUBLIC_API_URL: 'http://localhost:3333',
-        API_URL: 'http://localhost:3333',
+        PORT: new URL(webOrigin).port,
+        NEXT_PUBLIC_API_URL: apiOrigin,
+        API_URL: apiOrigin,
+        // `next build` runs as production, which only trusts listed API origins; E2E_API_URL may not be one.
+        TRUST_UNLISTED_API_ORIGINS: 'true',
         USER_COOKIE_SECRET: 'test_key_for_testing_only_change_in_production',
       },
     },

@@ -1,6 +1,7 @@
 import { FullConfig } from '@playwright/test'
 import { spawn } from 'child_process'
 import path from 'path'
+import { webOrigin } from './targets'
 
 /**
  * Global setup for E2E tests
@@ -18,7 +19,7 @@ async function globalSetup(config: FullConfig): Promise<void> {
   await seedTestDatabase()
 
   // Verify environment
-  const baseUrl = config.projects[0]?.use?.baseURL || 'http://localhost:3000'
+  const baseUrl = config.projects[0]?.use?.baseURL || webOrigin
 
   try {
     const response = await fetch(baseUrl)
