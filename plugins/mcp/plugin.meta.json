@@ -8,13 +8,65 @@
   "requestedCapabilities": [
     {
       "capability": "app:routes",
-      "reason": "Serve the MCP endpoint"
+      "reason": "Serve the MCP endpoint and the OAuth server"
+    },
+    {
+      "capability": "app:db:read",
+      "reason": "Read the grants, codes and refresh tokens of a workspace"
+    },
+    {
+      "capability": "app:db:write",
+      "reason": "Store the grants, codes and refresh tokens of a workspace"
+    },
+    {
+      "capability": "app:http",
+      "reason": "Fetch the metadata documents of OAuth clients"
+    },
+    {
+      "capability": "app:jobs",
+      "reason": "Revoke expired grants and delete expired codes and refresh tokens"
+    },
+    {
+      "capability": "core:db:platform",
+      "reason": "Store the OAuth clients registered dynamically"
+    },
+    {
+      "capability": "core:auth-tokens:issue",
+      "reason": "Issue the access tokens of the OAuth sign-in"
     },
     {
       "capability": "core:hooks:define",
       "reason": "Collect the tools of the app through the mcp:tools filter"
     }
   ],
-  "definedFilters": ["mcp:tools"],
+  "definedFilters": [
+    "mcp:tools"
+  ],
+  "wellKnown": [
+    "oauth-protected-resource",
+    "oauth-authorization-server"
+  ],
+  "migrations": {
+    "dir": "./database/migrations",
+    "schemaVersion": 1
+  },
+  "tables": [
+    {
+      "name": "plugin_mcp_clients",
+      "scope": "platform"
+    },
+    {
+      "name": "plugin_mcp_grants",
+      "hasTenantId": true
+    },
+    {
+      "name": "plugin_mcp_codes",
+      "hasTenantId": true
+    },
+    {
+      "name": "plugin_mcp_refresh_tokens",
+      "hasTenantId": true
+    }
+  ],
   "routePrefix": "/api/v1/apps/mcp"
 }

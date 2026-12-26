@@ -4,11 +4,11 @@ import type Tenant from '#models/tenant'
 import type User from '#models/user'
 import { authTokenService } from '#services/auth_tokens/auth_token_service'
 import { truncateAllTables } from '../bootstrap.js'
+import { MCP_ENDPOINT as ENDPOINT, connectAssistant, rpc, useAppUrl } from './helpers/mcp_oauth.js'
 import { setPluginEnabled } from './helpers/plugin_fixtures.js'
 import { BASE_URL, createTenant, loginAndGetCookie } from './helpers/plugin_purchase_fixtures.js'
 
 // The MCP plugin with the demo tools of the notes plugin ("assistant" kind, mcp:tools)
-const ENDPOINT = '/api/v1/apps/mcp/mcp'
 
 interface JsonRpcAnswer {
   result?: {
@@ -24,6 +24,8 @@ test.group('MCP endpoint', (group) => {
   let tenant: Tenant
   let owner: User
 
+  useAppUrl(group)
+
   group.each.setup(async () => {
     await truncateAllTables()
     ;({ tenant, owner } = await createTenant())
@@ -32,24 +34,8 @@ test.group('MCP endpoint', (group) => {
   })
 
   async function issue(scopes: string[]): Promise<string> {
-    const { tokenValue } = await authTokenService.createToken({
-      tenantId: tenant.id,
-      userId: owner.id,
-      actorUserId: owner.id,
-      pluginId: 'notes',
-      kind: 'assistant',
-      name: 'Assistant',
-      scopes,
-    })
-    return tokenValue
-  }
-
-  function rpc(token: string, method: string, params: object = {}): request.Test {
-    return request(BASE_URL)
-      .post(ENDPOINT)
-      .set('Authorization', `Bearer ${token}`)
-      .set('Accept', 'application/json, text/event-stream')
-      .send({ jsonrpc: '2.0', id: 1, method, params })
+    const connection = await connectAssistant(tenant, owner, scopes)
+    return connection.accessToken
   }
 
   function answer(response: request.Response): JsonRpcAnswer {
@@ -135,6 +121,7 @@ test.group('MCP endpoint', (group) => {
       .post(ENDPOINT)
       .send({ jsonrpc: '2.0', id: 1, method: 'tools/list' })
     assert.equal(anonymous.status, 401)
+    assert.include(anonymous.headers['www-authenticate'], 'resource_metadata=')
 
     const cookie = await loginAndGetCookie(owner.email)
     const session = await request(BASE_URL)
@@ -157,6 +144,28 @@ test.group('MCP endpoint', (group) => {
     const get = await request(BASE_URL).get(ENDPOINT).set('Authorization', `Bearer ${token}`)
     assert.equal(get.status, 405)
     assert.equal(get.headers.allow, 'POST')
+  })
+
+  test('a token of the kind without a grant for this endpoint is refused, with a challenge', async ({
+    assert,
+  }) => {
+    const { tokenValue } = await authTokenService.createToken({
+      tenantId: tenant.id,
+      userId: owner.id,
+      actorUserId: owner.id,
+      pluginId: 'notes',
+      kind: 'assistant',
+      name: 'No grant',
+      scopes: ['notes:read'],
+    })
+
+    const response = await rpc(tokenValue, 'tools/list')
+
+    assert.equal(response.status, 401)
+    assert.equal(
+      response.headers['www-authenticate'],
+      `Bearer resource_metadata="${BASE_URL}/.well-known/oauth-protected-resource${ENDPOINT}"`
+    )
   })
 
   test('a key for the assistant kind cannot be created', async ({ assert }) => {
