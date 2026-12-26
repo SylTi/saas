@@ -11,8 +11,13 @@
 
 import { Env } from '@adonisjs/core/env'
 import { encryptionMasterKey } from '#utils/env_rules'
+import {
+  DEFAULT_MAIL_PROVIDER,
+  MAIL_PROVIDERS,
+  assertMailSettings,
+} from '#services/providers/mail/mail_settings'
 
-export default await Env.create(new URL('../', import.meta.url), {
+const env = await Env.create(new URL('../', import.meta.url), {
   NODE_ENV: Env.schema.enum(['development', 'production', 'test'] as const),
   PORT: Env.schema.number(),
   APP_KEY: Env.schema.string(),
@@ -95,12 +100,42 @@ export default await Env.create(new URL('../', import.meta.url), {
 
   /*
   |----------------------------------------------------------
-  | Variables for Resend email service
+  | Mail provider selection
+  |----------------------------------------------------------
+  | Which mail provider to use: resend, brevo, mailgun, postmark, sendgrid, ses, smtp
+  | Default: resend. Its required variables are checked below.
+  */
+  MAIL_PROVIDER: Env.schema.enum.optional(MAIL_PROVIDERS),
+  MAIL_FROM_ADDRESS: Env.schema.string.optional({ format: 'email' }),
+  MAIL_FROM_NAME: Env.schema.string.optional(),
+
+  /*
+  |----------------------------------------------------------
+  | Variables for each mail provider
   |----------------------------------------------------------
   */
   RESEND_API_KEY: Env.schema.string.optional(),
-  MAIL_FROM_ADDRESS: Env.schema.string.optional(),
-  MAIL_FROM_NAME: Env.schema.string.optional(),
+
+  BREVO_API_KEY: Env.schema.string.optional(),
+
+  MAILGUN_API_KEY: Env.schema.string.optional(),
+  MAILGUN_DOMAIN: Env.schema.string.optional(),
+  MAILGUN_REGION: Env.schema.enum.optional(['us', 'eu'] as const),
+
+  POSTMARK_SERVER_TOKEN: Env.schema.string.optional(),
+  POSTMARK_MESSAGE_STREAM: Env.schema.string.optional(),
+
+  SENDGRID_API_KEY: Env.schema.string.optional(),
+
+  SES_REGION: Env.schema.string.optional(),
+  SES_ACCESS_KEY_ID: Env.schema.string.optional(),
+  SES_SECRET_ACCESS_KEY: Env.schema.string.optional(),
+
+  SMTP_HOST: Env.schema.string.optional({ format: 'host' }),
+  SMTP_PORT: Env.schema.number.optional(),
+  SMTP_SECURE: Env.schema.boolean.optional(),
+  SMTP_USERNAME: Env.schema.string.optional(),
+  SMTP_PASSWORD: Env.schema.string.optional(),
 
   /*
   |----------------------------------------------------------
@@ -182,3 +217,10 @@ export default await Env.create(new URL('../', import.meta.url), {
   */
   ENCRYPTION_MASTER_KEY: encryptionMasterKey,
 })
+
+// A production server without mail credentials or a sender address would drop every mail
+assertMailSettings(env.get('NODE_ENV'), env.get('MAIL_PROVIDER', DEFAULT_MAIL_PROVIDER), (key) =>
+  env.get(key)
+)
+
+export default env
