@@ -15,8 +15,8 @@ import type { HttpContext } from '@adonisjs/core/http'
 import type { MiddlewareFn } from '@adonisjs/core/types/http'
 import env from '#start/env'
 import { isPlaceholderEmail } from '#utils/email'
+import { clientIpKey } from '@saas/plugins-core/network'
 import {
-  clientIpKey,
   emailAccountKey,
   forgotPasswordKey,
   loginAccountKey,

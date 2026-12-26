@@ -20,7 +20,7 @@
 
 import type { AuditEvent, AuditEventActor, AuditEventResource, AuditEventType } from '@saas/shared'
 import { auditEventBus } from '#services/audit_event_bus'
-import { clientNetwork } from '#utils/client_network'
+import { clientNetwork } from '@saas/plugins-core/network'
 import { sanitizeAuditMeta } from '#utils/audit_meta_sanitizer'
 
 /**

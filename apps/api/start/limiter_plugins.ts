@@ -11,7 +11,8 @@
 */
 
 import { defineThrottle } from '#start/limiter'
-import { clientIpKey, userKey } from '#utils/rate_limit_keys'
+import { clientIpKey } from '@saas/plugins-core/network'
+import { userKey } from '#utils/rate_limit_keys'
 
 /**
  * Authenticated plugin routes: 300 requests per minute per user.
