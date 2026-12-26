@@ -207,7 +207,10 @@ export interface PluginManifest {
   /** Tables declared by this plugin (Tier B only) */
   tables?: PluginTableDeclaration[]
 
-  /** Global tables that are NOT tenant-scoped (requires explicit approval) */
+  /**
+   * Global tables that are NOT tenant-scoped (requires explicit approval).
+   * main-app only: ignored for every other tier (see isGlobalPluginTable).
+   */
   globalTables?: string[]
 
   /** Migration configuration (Tier B only, if plugin has DB) */
@@ -350,16 +353,20 @@ function validateRoutePrefix(pluginId: string, routePrefix: string, errors: stri
   }
 }
 
-function validatePluginTables(
-  { pluginId, tier }: PluginManifest,
-  tables: PluginTableDeclaration[] | undefined,
-  errors: string[],
-  globalTables?: string[]
-): void {
-  if (globalTables !== undefined && !Array.isArray(globalTables)) {
-    errors.push('globalTables must be an array of table names')
-    return
-  }
+/**
+ * Whether a declared table is exempt from tenant scoping. Only the main-app may declare
+ * global tables: globalTables is ignored for every other tier.
+ */
+export function isGlobalPluginTable(manifest: PluginManifest, tableName: string): boolean {
+  return (
+    manifest.tier === 'main-app' &&
+    Array.isArray(manifest.globalTables) &&
+    manifest.globalTables.includes(tableName)
+  )
+}
+
+function validatePluginTables(manifest: PluginManifest, errors: string[]): void {
+  const { pluginId, tier, tables } = manifest
   if (!tables) return
   if (!Array.isArray(tables)) {
     errors.push('tables must be an array')
@@ -385,7 +392,7 @@ function validatePluginTables(
       }
     } else if (scope !== undefined && scope !== 'tenant') {
       errors.push(`Table "${name}": scope must be "tenant" or "platform"`)
-    } else if (hasTenantId !== true && !globalTables?.includes(name)) {
+    } else if (hasTenantId !== true && !isGlobalPluginTable(manifest, name)) {
       errors.push(`Table "${name}" must declare hasTenantId: true`)
     }
   }
@@ -661,7 +668,7 @@ function validateServerFeatures(manifest: PluginManifest, errors: string[]): voi
     validateRoutePrefix(manifest.pluginId, manifest.routePrefix, errors)
   }
 
-  validatePluginTables(manifest, manifest.tables, errors)
+  validatePluginTables(manifest, errors)
   validateMigrations(manifest.migrations, errors)
 }
 
@@ -784,7 +791,10 @@ function validateMainApp(
   }
 
   // Main-app CAN have tables, migrations, and authzNamespace (like Tier B)
-  validatePluginTables(manifest, manifest.tables, errors, manifest.globalTables)
+  if (manifest.globalTables !== undefined && !Array.isArray(manifest.globalTables)) {
+    errors.push('globalTables must be an array of table names')
+  }
+  validatePluginTables(manifest, errors)
   validateMigrations(manifest.migrations, errors)
 
   validateAuthzNamespace(manifest, errors)
