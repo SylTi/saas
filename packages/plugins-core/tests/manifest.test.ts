@@ -1,5 +1,9 @@
 import { describe, it, expect } from 'vitest'
-import { validatePluginManifest, type PluginManifest } from '../src/types/manifest.js'
+import {
+  isGlobalPluginTable,
+  validatePluginManifest,
+  type PluginManifest,
+} from '../src/types/manifest.js'
 import { PluginRegistry } from '../src/registry/plugin_registry.js'
 
 describe('validatePluginManifest', () => {
@@ -234,6 +238,41 @@ describe('validatePluginManifest', () => {
       expect(result.valid).toBe(true)
     })
 
+    it('accepts a boolean required flag on a scope and rejects any other value', () => {
+      const scope: Record<string, unknown> = { id: 'mcp:read', label: 'Read', required: true }
+      const manifest = createBaseManifest({
+        authTokens: {
+          kinds: [{ id: 'integration', title: 'Integration tokens', scopes: [scope as never] }],
+        },
+      })
+
+      expect(validatePluginManifest(manifest).valid).toBe(true)
+
+      scope.required = 'yes'
+      const result = validatePluginManifest(manifest)
+      expect(result.valid).toBe(false)
+      expect(result.errors.some(e => e.includes('required must be a boolean'))).toBe(true)
+    })
+
+    it('accepts a kind page that is an app path and rejects any other value', () => {
+      const kind: Record<string, unknown> = {
+        id: 'integration',
+        title: 'Integration tokens',
+        page: '/dashboard/integrations',
+        scopes: [{ id: 'mcp:read', label: 'Read' }],
+      }
+      const manifest = createBaseManifest({ authTokens: { kinds: [kind as never] } })
+
+      expect(validatePluginManifest(manifest).valid).toBe(true)
+
+      for (const page of ['dashboard/integrations', 'https://example.com/x', '//example.com', '', 42]) {
+        kind.page = page
+        const result = validatePluginManifest(manifest)
+        expect(result.valid).toBe(false)
+        expect(result.errors.some(e => e.includes('page must be an app path'))).toBe(true)
+      }
+    })
+
     it('rejects authTokens when kinds array is empty', () => {
       const manifest = createBaseManifest({
         authTokens: {
@@ -291,6 +330,79 @@ describe('validatePluginManifest', () => {
 
       expect(result.valid).toBe(false)
       expect(result.errors.some(e => e.includes('duplicate id "mcp:read"'))).toBe(true)
+    })
+  })
+
+  describe('authTokens routes validation', () => {
+    const withRoutes = (kind: Record<string, unknown>) =>
+      validatePluginManifest(
+        createBaseManifest({
+          authTokens: {
+            kinds: [
+              {
+                id: 'integration',
+                title: 'Integration tokens',
+                scopes: [{ id: 'items:read', label: 'Read' }],
+                ...kind,
+              },
+            ],
+          },
+        } as Partial<PluginManifest>)
+      )
+
+    it('accepts routes on core and own plugin patterns, with Basic credentials', () => {
+      const result = withRoutes({
+        basicAuth: true,
+        routes: [
+          { method: 'GET', pattern: '/api/v1/notifications', scope: null },
+          { method: 'GET', pattern: '/api/v1/apps/test-plugin/items/*', scope: 'items:read' },
+          { method: 'GET', pattern: '/api/v1/tenants/:id', scope: 'items:read', tenantParam: 'id' },
+        ],
+      })
+
+      expect(result.errors).toEqual([])
+    })
+
+    it('rejects an undeclared scope, another plugin route, a missing tenant param and a bad method', () => {
+      const result = withRoutes({
+        routes: [
+          { method: 'GET', pattern: '/api/v1/notifications', scope: 'items:write' },
+          { method: 'GET', pattern: '/api/v1/apps/other/items', scope: null },
+          { method: 'GET', pattern: '/api/v1/tenants/:id', scope: null, tenantParam: 'tenantId' },
+          { method: 'HEAD', pattern: '/api/v1/me', scope: null },
+        ],
+      })
+
+      expect(result.errors).toEqual([
+        'authTokens.kinds["integration"].routes pattern "/api/v1/notifications" names undeclared scope "items:write"',
+        'authTokens.kinds["integration"].routes pattern "/api/v1/apps/other/items" belongs to another plugin',
+        'authTokens.kinds["integration"].routes pattern "/api/v1/tenants/:id" has no parameter ":tenantId"',
+        'authTokens.kinds["integration"].routes[].method must be one of GET, POST, PUT, PATCH, DELETE',
+      ])
+    })
+
+    it('rejects admin routes', () => {
+      const result = withRoutes({
+        routes: [
+          { method: 'GET', pattern: '/api/v1/admin', scope: null },
+          { method: 'GET', pattern: '/api/v1/admin/users', scope: null },
+          { method: 'GET', pattern: '/api/v1/administrators', scope: null },
+        ],
+      })
+
+      expect(result.errors).toEqual([
+        'authTokens.kinds["integration"].routes pattern "/api/v1/admin" is an admin route',
+        'authTokens.kinds["integration"].routes pattern "/api/v1/admin/users" is an admin route',
+      ])
+    })
+
+    it('rejects basicAuth without routes and empty routes', () => {
+      expect(withRoutes({ basicAuth: true }).errors).toEqual([
+        'authTokens.kinds["integration"].basicAuth requires routes',
+      ])
+      expect(withRoutes({ routes: [] }).errors).toEqual([
+        'authTokens.kinds["integration"].routes must be a non-empty array if provided',
+      ])
     })
   })
 
@@ -543,6 +655,20 @@ describe('validatePluginManifest', () => {
       expect(result.errors.some(e => e.includes('hasTenantId: true'))).toBe(true)
     })
 
+    it('ignores globalTables: a table listed there still needs hasTenantId', () => {
+      const manifest = createBaseManifest({
+        tier: 'B',
+        pluginId: 'test',
+        tables: [{ name: 'plugin_test_data', hasTenantId: false as true }],
+        globalTables: ['plugin_test_data'],
+      })
+
+      const result = validatePluginManifest(manifest)
+
+      expect(result.valid).toBe(false)
+      expect(result.errors.some(e => e.includes('hasTenantId: true'))).toBe(true)
+    })
+
     it('requires app:authz capability for authzNamespace', () => {
       const manifest = createBaseManifest({
         tier: 'B',
@@ -628,6 +754,100 @@ describe('validatePluginManifest', () => {
 
       expect(result.valid).toBe(true)
       expect(result.errors).toHaveLength(0)
+    })
+  })
+
+  describe('platform tables', () => {
+    const PLATFORM_TABLE = { name: 'plugin_test-plugin_clients', scope: 'platform' as const }
+    const PLATFORM_CAPABILITY = { capability: 'core:db:platform' as const, reason: 'OAuth clients' }
+
+    it('accepts a platform table in a Tier C plugin with core:db:platform', () => {
+      const result = validatePluginManifest(
+        createBaseManifest({
+          tier: 'C',
+          tables: [{ name: 'plugin_test-plugin_items', hasTenantId: true }, PLATFORM_TABLE],
+          requestedCapabilities: [PLATFORM_CAPABILITY],
+        })
+      )
+
+      expect(result.errors).toEqual([])
+    })
+
+    it('requires core:db:platform in a Tier C plugin', () => {
+      const result = validatePluginManifest(
+        createBaseManifest({ tier: 'C', tables: [PLATFORM_TABLE] })
+      )
+
+      expect(result.errors).toEqual([
+        'Platform tables require the "core:db:platform" capability in requestedCapabilities.',
+      ])
+    })
+
+    it.each([
+      ['B', []],
+      ['main-app', [{ capability: 'ui:design:global' as const, reason: 'Theme' }]],
+    ] as const)('rejects a platform table in a %s plugin', (tier, requestedCapabilities) => {
+      const result = validatePluginManifest(
+        createBaseManifest({ tier, tables: [PLATFORM_TABLE], requestedCapabilities })
+      )
+
+      expect(result.errors).toEqual([
+        'Table "plugin_test-plugin_clients": only Tier C plugins can declare scope "platform"',
+      ])
+    })
+
+    it('rejects a platform table in a Tier A plugin', () => {
+      const result = validatePluginManifest(createBaseManifest({ tables: [PLATFORM_TABLE] }))
+
+      expect(result.errors).toEqual(['Tier A plugins cannot have database tables'])
+    })
+
+    it('rejects core:db:platform outside Tier C', () => {
+      const result = validatePluginManifest(
+        createBaseManifest({ tier: 'B', requestedCapabilities: [PLATFORM_CAPABILITY] })
+      )
+
+      expect(result.errors).toEqual([
+        'Only Tier C plugins can request core:* capabilities. Found: core:db:platform',
+      ])
+    })
+
+    it('rejects hasTenantId on a platform table', () => {
+      const result = validatePluginManifest(
+        createBaseManifest({
+          tier: 'C',
+          tables: [{ ...PLATFORM_TABLE, hasTenantId: true } as unknown as typeof PLATFORM_TABLE],
+          requestedCapabilities: [PLATFORM_CAPABILITY],
+        })
+      )
+
+      expect(result.errors).toEqual([
+        'Table "plugin_test-plugin_clients" has scope "platform" and cannot declare hasTenantId',
+      ])
+    })
+
+    it('rejects an unknown scope', () => {
+      const result = validatePluginManifest(
+        createBaseManifest({
+          tier: 'C',
+          tables: [{ name: 'plugin_test-plugin_items', scope: 'global' } as never],
+        })
+      )
+
+      expect(result.errors).toEqual([
+        'Table "plugin_test-plugin_items": scope must be "tenant" or "platform"',
+      ])
+    })
+
+    it('accepts scope "tenant" on a tenant table', () => {
+      const result = validatePluginManifest(
+        createBaseManifest({
+          tier: 'B',
+          tables: [{ name: 'plugin_test-plugin_items', scope: 'tenant', hasTenantId: true }],
+        })
+      )
+
+      expect(result.errors).toEqual([])
     })
   })
 
@@ -840,5 +1060,26 @@ describe('validatePluginManifest', () => {
         `${label} plugins cannot declare requiredEnterpriseFeatures`,
       ])
     })
+  })
+})
+
+describe('isGlobalPluginTable', () => {
+  const table = 'plugin_test_items'
+
+  it('honours globalTables for the main-app', () => {
+    expect(
+      isGlobalPluginTable({ tier: 'main-app', globalTables: [table] } as PluginManifest, table)
+    ).toBe(true)
+  })
+
+  it.each(['A', 'B', 'C'] as const)('ignores globalTables for Tier %s', (tier) => {
+    expect(isGlobalPluginTable({ tier, globalTables: [table] } as PluginManifest, table)).toBe(false)
+  })
+
+  it('is false for a table not listed, or a non-array globalTables', () => {
+    expect(isGlobalPluginTable({ tier: 'main-app', globalTables: [] } as PluginManifest, table)).toBe(false)
+    expect(
+      isGlobalPluginTable({ tier: 'main-app', globalTables: table } as unknown as PluginManifest, table)
+    ).toBe(false)
   })
 })

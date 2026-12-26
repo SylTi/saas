@@ -8,13 +8,18 @@ export default async function IntegrationsSettingsPage(): Promise<ReactElement> 
   const { t } = await getServerI18n('skeleton')
   const pluginId = getMainAppPluginId()
   const manifest = await loadClientPluginManifest(pluginId)
-  const tokenKinds = (manifest?.authTokens?.kinds ?? []) as PluginAuthTokenKind[]
+  const kinds = (manifest?.authTokens?.kinds ?? []) as PluginAuthTokenKind[]
+  const tokenKinds = kinds.filter((kind) => !kind.page)
+  const linkedKinds = kinds.filter(
+    (kind): kind is PluginAuthTokenKind & { page: string } => !!kind.page,
+  )
   const appName = manifest?.displayName ?? t('integrations.thisApp')
 
   return (
     <IntegrationsClient
       pluginId={pluginId}
       tokenKinds={tokenKinds}
+      linkedKinds={linkedKinds}
       appName={appName}
     />
   )

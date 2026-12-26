@@ -3,12 +3,13 @@
 import { useEffect, useState, type ReactNode, type ComponentType } from 'react'
 import { usePathname } from 'next/navigation'
 import type { UserDTO } from '@saas/shared'
-import type { AppDesign } from '@saas/plugins-core'
+import type { AppDesign, PluginTranslations } from '@saas/plugins-core'
 import { AuthProvider } from '@/contexts/auth-context'
 import { DesignProvider } from '@/contexts/design-context'
 import { NavigationProvider } from '@/contexts/navigation-context'
 import { FrameworkProvider, FrameworkAuthSync } from '@/contexts/framework-context'
 import { I18nProvider } from '@/contexts/i18n-context'
+import { HomePathProvider } from '@/contexts/home-path-context'
 import { ShellWrapper } from '@/components/shells/shell-wrapper'
 import { Header } from '@/components/header'
 import { DocumentTitle } from '@/components/document-title'
@@ -29,6 +30,10 @@ type PluginAppProvidersComponent = ComponentType<{ children: ReactNode }>
  */
 interface ProvidersProps {
   siteTitle: string
+  /** Main-app public pages, whose metadata gives the document title */
+  mainAppPublicPaths?: string[]
+  /** Signed-in home resolved on the server */
+  homePath: string
   /** Page content to be wrapped by ShellWrapper */
   children: ReactNode
   initialHasUserInfoCookie?: boolean
@@ -48,6 +53,10 @@ interface ProvidersProps {
    * Initial locale from cookie.
    */
   initialLocale?: string
+  /**
+   * Skeleton wording overrides of the main-app design, resolved on the server.
+   */
+  skeletonTranslations?: PluginTranslations
   /** Design `fullPagePaths`, read on the server: no header, no shell. */
   fullPagePaths?: string[]
   /** Design `headerlessPaths`, read on the server: shell but no header. */
@@ -60,11 +69,12 @@ interface ProvidersProps {
  *
  * Provider hierarchy (per spec §2.6):
  * 1. FrameworkProvider (skeleton) - Next.js primitives
- * 2. AppProviders (plugin, optional) - Plugin's app-level providers
- * 3. AuthProvider (skeleton) - Authentication state
- * 4. DesignProvider (skeleton) - Theme tokens
- * 5. NavigationProvider (skeleton) - Navigation model
- * 6. AppShell (plugin via ShellWrapper) - Content area shell
+ * 2. AuthProvider (skeleton) - Authentication state
+ * 3. FrameworkAuthSync (skeleton) - Adds the auth bridge (usePluginAuth) to the framework context
+ * 4. AppProviders (plugin, optional) - Plugin's app-level providers, can use usePluginAuth()
+ * 5. DesignProvider (skeleton) - Theme tokens
+ * 6. NavigationProvider (skeleton) - Navigation model
+ * 7. AppShell (plugin via ShellWrapper) - Content area shell
  *
  * Layout structure:
  * - Header: Outside ShellWrapper but inside NavigationProvider (needs nav context)
@@ -84,6 +94,7 @@ export function Providers(props: ProvidersProps): React.ReactElement {
     initialUserRole = null,
     initialLocale,
     serverSafeMode,
+    skeletonTranslations,
     fullPagePaths = [],
     headerlessPaths = [],
   } = props
@@ -122,42 +133,44 @@ export function Providers(props: ProvidersProps): React.ReactElement {
     ? (clientDesign.AppProviders as PluginAppProvidersComponent)
     : undefined
 
-  // Build the core provider tree
-  const coreProviders = (
-    <AuthProvider
-      initialHasUserInfoCookie={initialHasUserInfoCookie}
-      initialUserRole={initialUserRole}
-    >
-      <SessionErrorNotice />
-      <FrameworkAuthSync>
-        <DesignProvider design={clientDesign} serverSafeMode={serverSafeMode}>
-          {matchesPathPattern(pathname, fullPagePaths) ? children : (
-            <NavigationProvider>
-              {/* Header needs NavigationContext but must be OUTSIDE ShellWrapper */}
-              {!matchesPathPattern(pathname, headerlessPaths) && <Header />}
-              {/* Only page content goes through ShellWrapper for area-specific layouts */}
-              <ShellWrapper>
-                {children}
-              </ShellWrapper>
-            </NavigationProvider>
-          )}
-        </DesignProvider>
-      </FrameworkAuthSync>
-    </AuthProvider>
+  // Providers below the plugin's AppProviders
+  const appContent = (
+    <DesignProvider design={clientDesign} serverSafeMode={serverSafeMode}>
+      {matchesPathPattern(pathname, fullPagePaths) ? children : (
+        <NavigationProvider>
+          {/* Header needs NavigationContext but must be OUTSIDE ShellWrapper */}
+          {!matchesPathPattern(pathname, headerlessPaths) && <Header />}
+          {/* Only page content goes through ShellWrapper for area-specific layouts */}
+          <ShellWrapper>
+            {children}
+          </ShellWrapper>
+        </NavigationProvider>
+      )}
+    </DesignProvider>
   )
 
   return (
-    <I18nProvider initialLocale={initialLocale}>
-      <DocumentTitle siteTitle={props.siteTitle} />
-      <FrameworkProvider>
-        {PluginAppProviders ? (
-          <PluginAppProviders>
-            {coreProviders}
-          </PluginAppProviders>
-        ) : (
-          coreProviders
-        )}
-      </FrameworkProvider>
+    <I18nProvider initialLocale={initialLocale} skeletonTranslations={skeletonTranslations}>
+      <DocumentTitle siteTitle={props.siteTitle} pagesWithOwnTitle={props.mainAppPublicPaths} />
+      <HomePathProvider value={props.homePath}>
+        <FrameworkProvider>
+          <AuthProvider
+            initialHasUserInfoCookie={initialHasUserInfoCookie}
+            initialUserRole={initialUserRole}
+          >
+            <SessionErrorNotice />
+            <FrameworkAuthSync>
+              {PluginAppProviders ? (
+                <PluginAppProviders>
+                  {appContent}
+                </PluginAppProviders>
+              ) : (
+                appContent
+              )}
+            </FrameworkAuthSync>
+          </AuthProvider>
+        </FrameworkProvider>
+      </HomePathProvider>
     </I18nProvider>
   )
 }
