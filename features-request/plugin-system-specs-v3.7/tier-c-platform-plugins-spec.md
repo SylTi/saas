@@ -85,10 +85,11 @@ They are more privileged than Tier B:
 - Can **reference core tables via FK** (users, tenants) — not just their own namespace
 - Can **define new hooks** that other plugins (Tier A/B/C) can listen to
 - Can **register resource providers** that the main app plugin configures
+- Can **own platform tables** that belong to the whole app instead of a tenant (section 6.6)
 
 They still cannot:
 - Access raw core internals (`router`, `bouncer`, `drive`, unscoped DB clients)
-- Bypass tenant isolation or RLS
+- Bypass tenant isolation or RLS (the platform client of section 6.6 reaches only the plugin's own platform tables, under RLS)
 - Modify core authentication/session issuance
 - Override core routes
 - Access enterprise features directly (unless `requiresEnterprise: true` and enterprise is active)
@@ -108,6 +109,7 @@ They still cannot:
 | Core service facades (controlled write) | No | No | **Yes** (notifications, permissions) |
 | Define new hooks | No | No | **Yes** |
 | Register resource providers | No | No | **Yes** |
+| Platform tables (`"scope": "platform"`) | No | No | **Yes** |
 | Raw DB/router/bouncer/drive access | No | No | No |
 | Bypass RLS/tenancy | No | No | No |
 
@@ -1056,6 +1058,7 @@ hooks.registerAction('collab:comment.created', async (payload: unknown) => {
 | `core:service:notifications:send` | Send in-app notifications | `NotificationsFacade` |
 | `core:hooks:define` | Emit custom hooks for other plugins | `HooksFacade` |
 | `core:entity:fk:users` | FK references to core users table | Migration/review-time capability (no runtime facade) |
+| `core:db:platform` | Database client for the plugin's own platform tables | `platformDb` on the `register()` context (not a facade, see 6.6) |
 
 These `core:*` capabilities are **new in this spec** and must be added to the capability registry, tier validation, and capability grant pipeline before Tier C rollout.
 
@@ -1071,6 +1074,7 @@ Capability scope matrix (Tier C runtime capabilities):
 | `core:service:notifications:send` | Yes (includes notification service prerequisite) | Yes | Yes |
 | `core:hooks:define` | Yes | Yes | Usually yes (unless hook payload contract explicitly documents global-admin context) |
 | `core:entity:fk:users` | Yes (review/migration gate only) | No | N/A |
+| `core:db:platform` | Yes | No (not request-scoped) | No: the platform context has no tenant |
 
 ### 6.2 Capability grant rules — granular model
 
@@ -1097,6 +1101,8 @@ Quarantine only occurs for **`requiresEnterprise: true` when enterprise is absen
 | Deployment approves `core:service:resources:read`, but current tenant/user is not entitled in this request | `resources` is `null` for this request | Yes |
 | Plugin requests only `core:entity:fk:users` and it is approved | Runtime facades are unavailable (`core: null`) | Yes |
 | Plugin requests `core:entity:fk:users`, review denies it | Migration is rejected (cannot create FK) | No (manifest/review rejection) |
+| Plugin requests only `core:db:platform` and it is granted | `platformDb` is set, `core` is `null` | Yes |
+| Plugin does not request `core:db:platform` | `platformDb` is `null` | Yes |
 | Plugin requests `requiresEnterprise: true` but enterprise is absent | — | **No** (quarantined) |
 | Plugin requests no `core:*` capabilities | Gets `core: null` (same as Tier B) | Yes |
 
@@ -1164,6 +1170,37 @@ When a required runtime capability is unavailable for the current request contex
   - `{ error: 'E_CAPABILITY_DENIED', message: 'Capability <id> is not granted for this request context' }`
 
 Use `403` (authorization/entitlement denial), not `503` (service outage), for capability-scope denials.
+
+---
+
+### 6.6 Platform tables (`core:db:platform`)
+
+Some Tier C plugins hold data that belongs to whoever runs the app, not to a tenant: the OAuth
+clients registered with an MCP server, the leads captured on a public page.
+
+- **Manifest:** a declared table may set `"scope": "platform"` (the default stays tenant). Only
+  Tier C may do so, the table must not declare `hasTenantId`, and the plugin must request
+  `core:db:platform`. Manifest validation rejects anything else.
+- **Database:** the migration calls `app.apply_platform_rls(T, pluginId)`, which enables and
+  forces RLS and creates one policy: `USING` and `WITH CHECK`
+  `current_setting('app.platform_plugin', true) = pluginId`. No `tenant_id` is required.
+  Only the migration role may call it.
+- **Boot check:** `app.assert_platform_table(T, pluginId)` replaces the tenant check for these
+  tables. It fails when RLS is not enabled or not forced, when no policy admits the plugin's
+  platform context, or when a permissive policy admits anything else. Restrictive policies are
+  accepted. Production refuses to start; other environments log an error.
+- **Access:** `register()` receives `platformDb: PluginPlatformDb | null`. It is `null` unless
+  `core:db:platform` was granted. `platformDb.transaction(callback)` runs the callback in a
+  transaction of its own, on a small dedicated pool, with `app.platform_plugin` set to the
+  plugin ID and no tenant or user. It is not a request facade: it works on tenantless routes,
+  in tenantless listeners and in jobs, which have no tenant context for `forRequest()`.
+- **Isolation:** `app.platform_plugin` is only set by the host, in that transaction. Tenant
+  transactions, job transactions, the system identity (`app.user_id = 0`) and other plugins'
+  platform clients read and write nothing in the table. The platform transaction, having no
+  tenant or user, reaches no tenant row.
+
+Plugins are trusted code: this is a guard rail, not a sandbox. A plugin must not set
+`app.platform_plugin` itself.
 
 ---
 
@@ -1841,7 +1878,7 @@ These were open questions in earlier versions of this spec, now resolved:
 
 14. **Mandatory rules amendment**: The `null`-facade model for Tier C `core:*` capabilities is an explicit exception to the "fail closed on denied capabilities" rule in `plugins-mandatory-rules.md`. Non-`core:*` capabilities (e.g., `app:routes`, `app:db:read`) remain fail-closed for all tiers. The exception and its rationale are documented in the amendment to section 1.2 of mandatory rules (see section 11.2).
 
-15. **Tier C runtime-facade absence = `core: null`**: If no runtime core capability is granted (`core:service:*` / `core:hooks:define`) — including the case where only `core:entity:fk:users` is approved — the factory is not created. The plugin receives `core = null` (same runtime shape as Tier B). No ambiguity between "factory with all-null fields" and "no factory."
+15. **Tier C runtime-facade absence = `core: null`**: If no runtime core capability is granted (`core:service:*` / `core:hooks:define`) — including the case where only `core:entity:fk:users` or `core:db:platform` is approved — the factory is not created. The plugin receives `core = null` (same runtime shape as Tier B). No ambiguity between "factory with all-null fields" and "no factory."
 
 16. **Capability scope split (deployment vs request)**: `CoreFacadeFactory.deploymentGrantedCapabilities: ReadonlySet<string>` is boot-time introspection for deployment prerequisites only. `forRequest(ctx)` exposes request-level capability results via `facades.grantedCapabilities` / `facades.hasCapability`, which account for tenant/user/admin entitlements. This avoids conflating boot-time checks with request-scoped authorization.
 

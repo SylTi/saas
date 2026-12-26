@@ -184,7 +184,7 @@ notes_items               ❌ Wrong - missing prefix
 
 ### Tenant Isolation (Required)
 
-Every plugin table **MUST**:
+Every plugin table **MUST**, except the [platform tables](#platform-tables-tier-c) of a Tier C plugin:
 
 1. Have a `tenant_id` column of type INTEGER
 2. Have `tenant_id` as NOT NULL
@@ -227,6 +227,101 @@ RLS not enabled or not forced, no policy) stops the API in production. In develo
 test the boot goes on and logs an `ERROR` naming the plugin, the table and what is wrong.
 Ace commands such as `node ace migration:run` do not boot plugins, so they still work on a
 fresh database.
+
+### Platform Tables (Tier C)
+
+Some data belongs to whoever runs the app, not to a workspace: the OAuth clients registered
+with an MCP server, the leads captured on a public page. A Tier C plugin declares such a table
+with `"scope": "platform"`, and requests `core:db:platform` to reach it:
+
+```json
+{
+  "tier": "C",
+  "requestedCapabilities": [
+    { "capability": "core:db:platform", "reason": "Store the registered OAuth clients" }
+  ],
+  "tables": [
+    { "name": "plugin_my-plugin_items", "hasTenantId": true },
+    { "name": "plugin_my-plugin_clients", "scope": "platform" }
+  ]
+}
+```
+
+Manifest validation refuses `"scope": "platform"` in a Tier A, Tier B or main-app plugin, a
+platform table that declares `hasTenantId`, and platform tables without `core:db:platform`.
+Every other table keeps the tenant rules above.
+
+A platform table has no `tenant_id` requirement. Its migration calls
+`app.apply_platform_rls()` with the table and the plugin ID, then checks the result:
+
+```typescript
+async up(): Promise<void> {
+  this.schema.createTable('plugin_my-plugin_clients', (table) => {
+    table.increments('id').primary()
+    table.string('client_id').notNullable().unique()
+    // ... other columns
+  })
+
+  await this.db.rawQuery(
+    `SELECT app.apply_platform_rls('"plugin_my-plugin_clients"'::regclass, 'my-plugin');`
+  )
+  await this.db.rawQuery(
+    `SELECT app.assert_platform_table('"plugin_my-plugin_clients"'::regclass, 'my-plugin');`
+  )
+}
+```
+
+`app.apply_platform_rls()` enables and forces RLS, and creates a single policy that lets rows
+through only when the transaction is the platform context of that plugin. The API opens that
+context in the transactions of `platformDb`, and nowhere else. A tenant request (`ctx.tenantDb`),
+a job's `tenantDb`, the system identity of the core (`app.user_id = 0`) and the platform client
+of another plugin read nothing from the table and cannot write to it.
+
+At boot, the check described above runs `app.assert_platform_table()` on each platform table
+instead of the tenant check. It fails when the table is missing, RLS is not enabled or not
+forced, no policy admits the platform context of the plugin, or a permissive policy admits
+anything else, such as a policy that lets the runtime role read without that context.
+Restrictive policies are accepted: they can only take rows away. Like the tenant check, a
+failure stops the API in production and is logged elsewhere.
+
+`register()` receives `platformDb`. It is `null` unless the plugin is Tier C and was granted
+`core:db:platform`, like the facades of `core`:
+
+```typescript
+import type { ServerPluginContext } from '@saas/plugins-core'
+import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
+
+export function register({ routes, platformDb }: ServerPluginContext): void {
+  routes.post(
+    '/public/oauth/register',
+    async (ctx) => {
+      const client = await platformDb!.transaction(async (trx) => {
+        const db = trx as TransactionClientContract
+        const { rows } = await db.rawQuery(
+          'INSERT INTO "plugin_my-plugin_clients" (client_id) VALUES (?) RETURNING id, client_id',
+          [crypto.randomUUID()]
+        )
+        return rows[0]
+      })
+      ctx.response.created(client)
+    },
+    { public: true, tenantless: true }
+  )
+}
+```
+
+`platformDb` is not bound to a request. It works on `tenantless` routes, in
+[tenantless listeners](#tenantless-listeners) and in [jobs](#background-jobs-appjobs), and on
+any other route. Each `transaction()` is committed when the callback returns and rolled back
+when it throws. Its transaction sees no tenant and no user, so it reaches no tenant row: keep
+using `ctx.tenantDb` or `job.tenantDb` for those. Both commit separately.
+
+It takes a connection from a pool of four shared by every plugin, apart from the connections
+of requests and jobs. Keep the callback short: do not nest calls, and do not await an outbound
+request or anything else than its queries in it.
+
+As everywhere, plugins are trusted code and this is a guard rail, not a sandbox: do not set
+`app.platform_plugin` yourself, as you do not set `app.user_id`.
 
 ### Schema Versioning
 
@@ -954,9 +1049,13 @@ Before releasing a plugin, verify:
 - [ ] `plugin.meta.json` has valid pluginId, packageName, version, tier
 - [ ] All capabilities are declared in requestedCapabilities
 - [ ] Tables are prefixed with `plugin_{pluginId}_`
-- [ ] Tables have tenant_id NOT NULL
-- [ ] Migrations call `app.apply_tenant_rls()`
-- [ ] Migrations call `app.assert_tenant_scoped_table()`
+- [ ] Every table is listed in the manifest `tables`
+- [ ] Tenant tables have tenant_id NOT NULL
+- [ ] Migrations call `app.apply_tenant_rls()` on tenant tables
+- [ ] Migrations call `app.assert_tenant_scoped_table()` on tenant tables
+- [ ] Platform tables (Tier C only) declare `"scope": "platform"`, and the plugin requests `core:db:platform`
+- [ ] Migrations call `app.apply_platform_rls()` and `app.assert_platform_table()` on platform tables, with the plugin ID
+- [ ] Platform tables are only queried through `platformDb`
 - [ ] Final migration bumps schema version
 - [ ] Server entrypoint exports `register` function
 - [ ] If using authz, exports `authzResolver` function

@@ -503,4 +503,39 @@ test.group('PluginBootService isolation', (group) => {
     assert.equal(pluginRegistry.get('duplicate')?.status, 'quarantined')
     assert.equal(pluginRegistry.get('undeclared')?.status, 'quarantined')
   })
+
+  test('gives platformDb only to the Tier C plugins granted core:db:platform', async ({
+    assert,
+  }) => {
+    const received: Record<string, unknown> = {}
+    const platformPlugin = (pluginId: string, capabilities: PluginCapability[]): TestPlugin =>
+      plugin(
+        pluginId,
+        {
+          tier: 'C',
+          requestedCapabilities: capabilities.map((capability) => ({ capability, reason: 'Test' })),
+        },
+        {
+          register: (context: unknown) => {
+            const { platformDb, core } = context as ServerPluginContext
+            received[pluginId] = platformDb
+            received[`${pluginId} core`] = core
+          },
+        }
+      )
+    install([
+      mainApp(),
+      platformPlugin('granted', ['app:routes', 'core:db:platform']),
+      platformPlugin('ungranted', ['app:routes']),
+    ])
+    const service = new PluginBootService()
+    await service.boot()
+
+    await service.mountRoutes()
+
+    assert.isFunction((received.granted as { transaction?: unknown } | null)?.transaction)
+    assert.isNull(received.ungranted)
+    // Not a facade: without one, core stays null
+    assert.isNull(received['granted core'])
+  })
 })

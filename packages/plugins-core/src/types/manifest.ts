@@ -98,14 +98,27 @@ export interface PluginMigrationConfig {
 
 /**
  * Plugin table declaration.
- * All plugin tables must have tenant_id for RLS.
+ *
+ * A table belongs to a tenant by default: it has tenant_id and tenant RLS. A Tier C plugin
+ * may declare a table with `scope: "platform"` instead: it belongs to the whole app, and only
+ * the plugin's platform database client (`platformDb`, "core:db:platform") reaches its rows.
+ * Both are checked at boot time.
  */
-export interface PluginTableDeclaration {
-  /** Table name (must be prefixed with plugin_{pluginId}_) */
-  name: string
-  /** Must always be true - enforced at boot time */
-  hasTenantId: true
-}
+export type PluginTableDeclaration =
+  | {
+      /** Table name (must be prefixed with plugin_{pluginId}_) */
+      name: string
+      scope?: 'tenant'
+      /** Must always be true for a tenant table */
+      hasTenantId: true
+    }
+  | {
+      /** Table name (must be prefixed with plugin_{pluginId}_) */
+      name: string
+      /** Tier C only. Created with app.apply_platform_rls(table, pluginId) */
+      scope: 'platform'
+      hasTenantId?: never
+    }
 
 export interface PluginFeatureDefinition {
   /** Default tenant state when no per-tenant override exists */
@@ -338,7 +351,7 @@ function validateRoutePrefix(pluginId: string, routePrefix: string, errors: stri
 }
 
 function validatePluginTables(
-  pluginId: string,
+  { pluginId, tier }: PluginManifest,
   tables: PluginTableDeclaration[] | undefined,
   errors: string[],
   globalTables?: string[]
@@ -358,13 +371,32 @@ function validatePluginTables(
       errors.push('tables entries must be objects with a "name" string')
       continue
     }
-    if (!table.name.startsWith(`plugin_${pluginId}_`)) {
-      errors.push(`Table "${table.name}" must be prefixed with "plugin_${pluginId}_"`)
+    // Read as the manifest file may have them, whatever the declared type allows
+    const { name, scope, hasTenantId } = table as { name: string; scope?: unknown; hasTenantId?: unknown }
+    if (!name.startsWith(`plugin_${pluginId}_`)) {
+      errors.push(`Table "${name}" must be prefixed with "plugin_${pluginId}_"`)
     }
-    if (table.hasTenantId !== true && !globalTables?.includes(table.name)) {
-      errors.push(`Table "${table.name}" must declare hasTenantId: true`)
+    if (scope === 'platform') {
+      if (tier !== 'C') {
+        errors.push(`Table "${name}": only Tier C plugins can declare scope "platform"`)
+      }
+      if (hasTenantId !== undefined) {
+        errors.push(`Table "${name}" has scope "platform" and cannot declare hasTenantId`)
+      }
+    } else if (scope !== undefined && scope !== 'tenant') {
+      errors.push(`Table "${name}": scope must be "tenant" or "platform"`)
+    } else if (hasTenantId !== true && !globalTables?.includes(name)) {
+      errors.push(`Table "${name}" must declare hasTenantId: true`)
     }
   }
+}
+
+/** Whether the manifest declares a table that belongs to the whole app. */
+function hasPlatformTables(manifest: PluginManifest): boolean {
+  return (
+    Array.isArray(manifest.tables) &&
+    manifest.tables.some((table) => isRecord(table) && table.scope === 'platform')
+  )
 }
 
 function validateMigrations(migrations: PluginMigrationConfig | undefined, errors: string[]): void {
@@ -629,7 +661,7 @@ function validateServerFeatures(manifest: PluginManifest, errors: string[]): voi
     validateRoutePrefix(manifest.pluginId, manifest.routePrefix, errors)
   }
 
-  validatePluginTables(manifest.pluginId, manifest.tables, errors)
+  validatePluginTables(manifest, manifest.tables, errors)
   validateMigrations(manifest.migrations, errors)
 }
 
@@ -666,6 +698,14 @@ function validateTierC(
 
   if (manifest.authzNamespace !== undefined) {
     errors.push('Tier C plugins cannot set authzNamespace (it is derived as "{pluginId}.")')
+  }
+
+  if (
+    hasPlatformTables(manifest) &&
+    Array.isArray(manifest.requestedCapabilities) &&
+    !capabilityIds.includes('core:db:platform')
+  ) {
+    errors.push('Platform tables require the "core:db:platform" capability in requestedCapabilities.')
   }
 
   validateDefinedHookNames(manifest.pluginId, manifest.definedHooks, 'definedHooks', errors)
@@ -744,7 +784,7 @@ function validateMainApp(
   }
 
   // Main-app CAN have tables, migrations, and authzNamespace (like Tier B)
-  validatePluginTables(manifest.pluginId, manifest.tables, errors, manifest.globalTables)
+  validatePluginTables(manifest, manifest.tables, errors, manifest.globalTables)
   validateMigrations(manifest.migrations, errors)
 
   validateAuthzNamespace(manifest, errors)
