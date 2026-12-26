@@ -1,6 +1,9 @@
 import type { HttpContext } from '@adonisjs/core/http'
 import type Notification from '#models/notification'
-import { notificationService } from '#services/notifications/notification_service'
+import {
+  notificationService,
+  type NotificationLookupScope,
+} from '#services/notifications/notification_service'
 import { MAX_DATABASE_ID } from '#utils/route_id'
 
 function parsePositiveInteger(value: unknown): number | null {
@@ -52,26 +55,58 @@ function serializeNotification(notification: Notification): Record<string, unkno
 }
 
 /**
+ * The recipient of the request in its tenant, or null once 401 or 403 is sent.
+ */
+function getRecipientScope({
+  response,
+  auth,
+  tenant,
+}: HttpContext): NotificationLookupScope | null {
+  if (!auth.user) {
+    response.unauthorized({
+      error: 'Unauthorized',
+      message: 'Authentication required',
+    })
+    return null
+  }
+
+  if (!tenant) {
+    response.forbidden({
+      error: 'Forbidden',
+      message: 'Tenant membership required',
+    })
+    return null
+  }
+
+  return { tenantId: tenant.id, recipientId: auth.user.id }
+}
+
+/**
+ * The notification id of the route, or null once 400 is sent.
+ */
+function getNotificationId({ params, response }: HttpContext): number | null {
+  const notificationId = parsePositiveInteger(params.id)
+  if (notificationId === null) {
+    response.badRequest({
+      error: 'ValidationError',
+      message: 'Notification id must be a positive integer',
+    })
+  }
+  return notificationId
+}
+
+/**
  * Core notifications API (tenant-scoped).
  */
 export default class NotificationsController {
   /**
    * GET /api/v1/notifications
    */
-  async index({ request, response, auth, tenant, tenantDb }: HttpContext): Promise<void> {
-    const user = auth.user
-    if (!user) {
-      return response.unauthorized({
-        error: 'Unauthorized',
-        message: 'Authentication required',
-      })
-    }
-
-    if (!tenant) {
-      return response.forbidden({
-        error: 'Forbidden',
-        message: 'Tenant membership required',
-      })
+  async index(ctx: HttpContext): Promise<void> {
+    const { request, response, tenantDb } = ctx
+    const scope = getRecipientScope(ctx)
+    if (!scope) {
+      return
     }
 
     const unreadOnly = parseBooleanQuery(request.input('unreadOnly'))
@@ -106,8 +141,7 @@ export default class NotificationsController {
 
     const notifications = await notificationService.listForRecipient(
       {
-        tenantId: tenant.id,
-        recipientId: user.id,
+        ...scope,
         unreadOnly,
         limit,
         beforeId,
@@ -123,38 +157,19 @@ export default class NotificationsController {
   /**
    * GET /api/v1/notifications/:id
    */
-  async show({ params, response, auth, tenant, tenantDb }: HttpContext): Promise<void> {
-    const user = auth.user
-    if (!user) {
-      return response.unauthorized({
-        error: 'Unauthorized',
-        message: 'Authentication required',
-      })
+  async show(ctx: HttpContext): Promise<void> {
+    const { response, tenantDb } = ctx
+    const scope = getRecipientScope(ctx)
+    if (!scope) {
+      return
     }
 
-    if (!tenant) {
-      return response.forbidden({
-        error: 'Forbidden',
-        message: 'Tenant membership required',
-      })
-    }
-
-    const notificationId = parsePositiveInteger(params.id)
+    const notificationId = getNotificationId(ctx)
     if (notificationId === null) {
-      return response.badRequest({
-        error: 'ValidationError',
-        message: 'Notification id must be a positive integer',
-      })
+      return
     }
 
-    const notification = await notificationService.findForRecipient(
-      notificationId,
-      {
-        tenantId: tenant.id,
-        recipientId: user.id,
-      },
-      tenantDb
-    )
+    const notification = await notificationService.findForRecipient(notificationId, scope, tenantDb)
 
     if (!notification) {
       return response.notFound({
@@ -171,38 +186,19 @@ export default class NotificationsController {
   /**
    * POST /api/v1/notifications/:id/read
    */
-  async markRead({ params, response, auth, tenant, tenantDb }: HttpContext): Promise<void> {
-    const user = auth.user
-    if (!user) {
-      return response.unauthorized({
-        error: 'Unauthorized',
-        message: 'Authentication required',
-      })
+  async markRead(ctx: HttpContext): Promise<void> {
+    const { response, tenantDb } = ctx
+    const scope = getRecipientScope(ctx)
+    if (!scope) {
+      return
     }
 
-    if (!tenant) {
-      return response.forbidden({
-        error: 'Forbidden',
-        message: 'Tenant membership required',
-      })
-    }
-
-    const notificationId = parsePositiveInteger(params.id)
+    const notificationId = getNotificationId(ctx)
     if (notificationId === null) {
-      return response.badRequest({
-        error: 'ValidationError',
-        message: 'Notification id must be a positive integer',
-      })
+      return
     }
 
-    const notification = await notificationService.markAsRead(
-      notificationId,
-      {
-        tenantId: tenant.id,
-        recipientId: user.id,
-      },
-      tenantDb
-    )
+    const notification = await notificationService.markAsRead(notificationId, scope, tenantDb)
 
     if (!notification) {
       return response.notFound({
@@ -220,29 +216,14 @@ export default class NotificationsController {
   /**
    * POST /api/v1/notifications/read-all
    */
-  async markAllRead({ response, auth, tenant, tenantDb }: HttpContext): Promise<void> {
-    const user = auth.user
-    if (!user) {
-      return response.unauthorized({
-        error: 'Unauthorized',
-        message: 'Authentication required',
-      })
+  async markAllRead(ctx: HttpContext): Promise<void> {
+    const { response, tenantDb } = ctx
+    const scope = getRecipientScope(ctx)
+    if (!scope) {
+      return
     }
 
-    if (!tenant) {
-      return response.forbidden({
-        error: 'Forbidden',
-        message: 'Tenant membership required',
-      })
-    }
-
-    const updatedCount = await notificationService.markAllAsRead(
-      {
-        tenantId: tenant.id,
-        recipientId: user.id,
-      },
-      tenantDb
-    )
+    const updatedCount = await notificationService.markAllAsRead(scope, tenantDb)
 
     response.json({
       data: { updatedCount },
@@ -253,29 +234,14 @@ export default class NotificationsController {
   /**
    * GET /api/v1/notifications/unread-count
    */
-  async unreadCount({ response, auth, tenant, tenantDb }: HttpContext): Promise<void> {
-    const user = auth.user
-    if (!user) {
-      return response.unauthorized({
-        error: 'Unauthorized',
-        message: 'Authentication required',
-      })
+  async unreadCount(ctx: HttpContext): Promise<void> {
+    const { response, tenantDb } = ctx
+    const scope = getRecipientScope(ctx)
+    if (!scope) {
+      return
     }
 
-    if (!tenant) {
-      return response.forbidden({
-        error: 'Forbidden',
-        message: 'Tenant membership required',
-      })
-    }
-
-    const unreadCount = await notificationService.countUnreadForRecipient(
-      {
-        tenantId: tenant.id,
-        recipientId: user.id,
-      },
-      tenantDb
-    )
+    const unreadCount = await notificationService.countUnreadForRecipient(scope, tenantDb)
 
     response.json({
       data: { unreadCount },

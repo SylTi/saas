@@ -1,5 +1,6 @@
 import type { HttpContext } from '@adonisjs/core/http'
 import { verifyMfaValidator, enableMfaValidator } from '#validators/auth'
+import type User from '#models/user'
 import MfaService from '#services/mfa_service'
 import { hasRecentSignIn, PENDING_CHANGE_LIFETIME_MS } from '#services/session_user_provider'
 import { AuditContext } from '#services/audit_context'
@@ -20,6 +21,34 @@ interface PendingMfaSetup {
 
 export default class MfaController {
   private mfaService = new MfaService()
+
+  /**
+   * Checks that MFA is enabled and that the code is valid.
+   * Returns false once the error response is sent.
+   */
+  private async verifyEnabledMfa(
+    user: User,
+    code: string,
+    response: HttpContext['response']
+  ): Promise<boolean> {
+    if (!user.mfaEnabled) {
+      response.badRequest({
+        error: 'MfaNotEnabled',
+        message: 'MFA is not enabled for this account',
+      })
+      return false
+    }
+
+    if (!(await this.mfaService.verifyUserMfa(user, code))) {
+      response.badRequest({
+        error: 'InvalidCode',
+        message: 'Invalid verification code',
+      })
+      return false
+    }
+
+    return true
+  }
 
   /**
    * Get MFA setup data (secret, QR code, backup codes)
@@ -136,22 +165,7 @@ export default class MfaController {
     const user = auth.user!
     const { code } = await request.validateUsing(verifyMfaValidator)
 
-    if (!user.mfaEnabled) {
-      response.badRequest({
-        error: 'MfaNotEnabled',
-        message: 'MFA is not enabled for this account',
-      })
-      return
-    }
-
-    // Verify MFA code before disabling
-    const isValid = await this.mfaService.verifyUserMfa(user, code)
-
-    if (!isValid) {
-      response.badRequest({
-        error: 'InvalidCode',
-        message: 'Invalid verification code',
-      })
+    if (!(await this.verifyEnabledMfa(user, code, response))) {
       return
     }
 
@@ -192,22 +206,7 @@ export default class MfaController {
     const user = auth.user!
     const { code } = await request.validateUsing(verifyMfaValidator)
 
-    if (!user.mfaEnabled) {
-      response.badRequest({
-        error: 'MfaNotEnabled',
-        message: 'MFA is not enabled for this account',
-      })
-      return
-    }
-
-    // Verify MFA code before regenerating
-    const isValid = await this.mfaService.verifyUserMfa(user, code)
-
-    if (!isValid) {
-      response.badRequest({
-        error: 'InvalidCode',
-        message: 'Invalid verification code',
-      })
+    if (!(await this.verifyEnabledMfa(user, code, response))) {
       return
     }
 
