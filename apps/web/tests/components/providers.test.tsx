@@ -58,7 +58,7 @@ function MountCounter(): React.ReactElement {
 
 function renderProviders(serverSafeMode = false) {
   return (
-    <Providers siteTitle="Test" serverSafeMode={serverSafeMode}>
+    <Providers siteTitle="Test" homePath="/dashboard" serverSafeMode={serverSafeMode}>
       <MountCounter />
     </Providers>
   );
