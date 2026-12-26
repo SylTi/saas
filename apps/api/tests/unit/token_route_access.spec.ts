@@ -69,7 +69,10 @@ test.group('CSRF of token requests', () => {
   function exempt(authorization?: string): boolean {
     const ctx = {
       route: { pattern: '/api/v1/notifications/read-all' },
-      request: { header: (name: string) => (name === 'authorization' ? authorization : undefined) },
+      request: {
+        method: () => 'POST',
+        header: (name: string) => (name === 'authorization' ? authorization : undefined),
+      },
     } as unknown as HttpContext
     const exceptRoutes = shieldConfig.csrf.exceptRoutes as (ctx: HttpContext) => boolean
     return exceptRoutes(ctx)
