@@ -9,7 +9,7 @@ import { Providers } from '@/components/providers'
 import { Toaster } from '@/components/ui/sonner'
 import { verifyUserCookie } from '@/lib/cookie-signing'
 import { type Theme, THEME_COOKIE_NAME, DEFAULT_THEME } from '@/lib/theme-config'
-import { getServerLocale, getSkeletonTranslationOverrides } from '@/lib/i18n/server'
+import { getAppDefaultLocale, getServerLocale, getSkeletonTranslationOverrides } from '@/lib/i18n/server'
 import { isSafeMode } from '@/lib/server/safe-mode'
 import { getMainAppPublicPaths } from '@/lib/server/main-app-public-paths'
 import { getHomePath } from '@/lib/server/home-path'
@@ -76,6 +76,7 @@ export default async function RootLayout({
     ? themeCookie.value
     : DEFAULT_THEME
   const initialLocale = await getServerLocale()
+  const defaultLocale = await getAppDefaultLocale()
   const skeletonTranslations = await getSkeletonTranslationOverrides()
   const { fullPagePaths, headerlessPaths } = await loadPageChromePaths()
 
@@ -97,6 +98,7 @@ export default async function RootLayout({
           initialHasUserInfoCookie={hasVerifiedUserCookie}
           initialUserRole={initialUserRole}
           initialLocale={initialLocale}
+          defaultLocale={defaultLocale}
           skeletonTranslations={skeletonTranslations}
           serverSafeMode={serverSafeMode}
           initialTheme={initialTheme}

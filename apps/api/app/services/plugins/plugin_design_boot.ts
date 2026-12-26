@@ -10,6 +10,8 @@ import {
   designRegistry,
   isAppDesign,
   validateThemeTokens,
+  resolveDesignDefaultLocale,
+  setDefaultLocale,
   assertNoIdCollisions,
   buildNavModel,
 } from '@saas/plugins-core'
@@ -72,6 +74,13 @@ export async function registerMainAppDesign(manifest: PluginManifest): Promise<v
     throw new Error(
       `Main-app plugin "${manifest.pluginId}" appTokens() invalid: ${tokenValidation.errors.join('; ')}`
     )
+  }
+
+  // Validate and apply the design's default locale (boot-fatal when unsupported)
+  try {
+    setDefaultLocale(resolveDesignDefaultLocale(design))
+  } catch (error) {
+    throw new Error(`Main-app plugin "${manifest.pluginId}" ${(error as Error).message}`)
   }
 
   // Validate baseline nav for collisions (spec §5.3 - boot-fatal)

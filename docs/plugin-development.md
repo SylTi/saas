@@ -905,6 +905,8 @@ function MyComponent() {
 
 `setActiveLocale(locale)` from `@saas/plugins-core` also works and is saved the same way. Avoid reading `getActiveLocale()` during render: the host sets it in an effect, so on the server and on the first client render it is still the default locale.
 
+The main-app design chooses the app's default language with `AppDesign.defaultLocale` (one of `SUPPORTED_LOCALES`, default `en`). Code that needs the default language reads `getDefaultLocale()` from `@saas/plugins-core` instead of hard-coding `'en'`.
+
 Optional language packs can be delivered as separate Tier A plugins that add or override locales for one or many plugins (for example, `@plugins/lang-fr`).
 
 ### Changing the wording of the skeleton pages (main-app design)

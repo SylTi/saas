@@ -1,34 +1,18 @@
 import { cookies, headers } from 'next/headers'
-import { translatePlugin, type PluginTranslations } from '@saas/plugins-core'
+import { cache } from 'react'
+import {
+  getDefaultLocale,
+  resolveLocale,
+  translatePlugin,
+  type PluginTranslations,
+  type SupportedLocale,
+} from '@saas/plugins-core'
 import { loadMainAppDesign } from '@saas/config/main-app'
-import { DEFAULT_LOCALE, LOCALE_COOKIE_NAME } from '@/lib/i18n/constants'
+import { LOCALE_COOKIE_NAME } from '@/lib/i18n/constants'
 import { registerSkeletonTranslations } from '@/lib/i18n/skeleton-catalog'
 import { isSafeMode } from '@/lib/server/safe-mode'
 
 let skeletonRegistration: Promise<void> | null = null
-
-function normalizeLocale(value: string | undefined): string {
-  const normalized = (value ?? '').trim().toLowerCase()
-  return normalized.length > 0 ? normalized : DEFAULT_LOCALE
-}
-
-function resolveAcceptLanguageLocale(value: string | null): string | null {
-  if (!value) {
-    return null
-  }
-
-  const first = value
-    .split(',')
-    .map((chunk) => chunk.trim())
-    .find((chunk) => chunk.length > 0)
-
-  if (!first) {
-    return null
-  }
-
-  const language = first.split(';')[0]?.trim()
-  return language ? normalizeLocale(language) : null
-}
 
 /**
  * Skeleton wording overrides of the main-app design.
@@ -45,16 +29,27 @@ export async function getSkeletonTranslationOverrides(): Promise<PluginTranslati
   }
 }
 
-export async function getServerLocale(): Promise<string> {
-  const cookieStore = await cookies()
-  const cookieLocale = cookieStore.get(LOCALE_COOKIE_NAME)?.value
-  if (cookieLocale) {
-    return normalizeLocale(cookieLocale)
+/**
+ * App default locale. Loading the main-app design applies its `defaultLocale`;
+ * when the design fails to load, the default locale stays the base locale.
+ */
+export const getAppDefaultLocale = cache(async (): Promise<SupportedLocale> => {
+  try {
+    await loadMainAppDesign()
+  } catch (error) {
+    console.error('[i18n] Failed to load the main-app design, using the base default locale:', error)
   }
+  return getDefaultLocale()
+})
 
+export async function getServerLocale(): Promise<SupportedLocale> {
+  await getAppDefaultLocale()
+  const cookieStore = await cookies()
   const headerStore = await headers()
-  const acceptLanguage = headerStore.get('accept-language')
-  return resolveAcceptLanguageLocale(acceptLanguage) ?? DEFAULT_LOCALE
+  return resolveLocale({
+    cookie: cookieStore.get(LOCALE_COOKIE_NAME)?.value,
+    acceptLanguage: headerStore.get('accept-language'),
+  })
 }
 
 export async function getServerI18n(

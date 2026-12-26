@@ -11,31 +11,23 @@ import {
   type ReactNode,
 } from 'react'
 import {
+  getDefaultLocale,
+  matchSupportedLocale,
   registerPluginTranslations,
   setActiveLocale,
+  setDefaultLocale,
   subscribeToLocale,
   translatePlugin,
   type PluginTranslations,
+  type SupportedLocale,
 } from '@saas/plugins-core'
 import { clientPluginLoaders } from '@saas/config/plugins/client'
 import { registerSkeletonTranslations } from '@/lib/i18n/skeleton-catalog'
-import { DEFAULT_LOCALE, LOCALE_COOKIE_NAME } from '@/lib/i18n/constants'
+import { LOCALE_COOKIE_NAME } from '@/lib/i18n/constants'
 const registeredNamespaces = new Set<string>()
 
-function normalizeLocale(locale: string | null | undefined): string {
-  const normalized = (locale ?? '').trim().toLowerCase()
-  return normalized.length > 0 ? normalized : DEFAULT_LOCALE
-}
-
-function readLocaleCookie(): string | null {
-  if (typeof document === 'undefined') {
-    return null
-  }
-
-  const match = document.cookie.match(
-    new RegExp(`(?:^|; )${LOCALE_COOKIE_NAME.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}=([^;]+)`)
-  )
-  return match ? decodeURIComponent(match[1]) : null
+function normalizeLocale(locale: string | null | undefined): SupportedLocale {
+  return matchSupportedLocale(locale) ?? getDefaultLocale()
 }
 
 function writeLocaleCookie(locale: string): void {
@@ -43,13 +35,6 @@ function writeLocaleCookie(locale: string): void {
     return
   }
   document.cookie = `${LOCALE_COOKIE_NAME}=${encodeURIComponent(locale)};path=/;max-age=31536000;SameSite=Lax`
-}
-
-function detectNavigatorLocale(): string {
-  if (typeof navigator === 'undefined') {
-    return DEFAULT_LOCALE
-  }
-  return normalizeLocale(navigator.language)
 }
 
 function ensureRegisteredNamespace(namespace: string, translations: PluginTranslations): void {
@@ -71,19 +56,29 @@ const I18nContext = createContext<I18nContextValue | undefined>(undefined)
 
 interface I18nProviderProps {
   children: ReactNode
+  /** Locale the server resolved for this request (cookie, Accept-Language, app default). */
   initialLocale?: string
   /** Main-app design overrides of the skeleton catalog, resolved on the server. */
   skeletonTranslations?: PluginTranslations
+  /** App default locale from the main-app design, applied before the first render. */
+  defaultLocale?: SupportedLocale
 }
 
 export function I18nProvider({
   children,
   initialLocale,
   skeletonTranslations,
+  defaultLocale,
 }: I18nProviderProps): React.ReactElement {
   // Built-in strings are needed during server rendering and the first client render.
   useState(() => registerSkeletonTranslations(skeletonTranslations))
-  const [locale, setLocaleState] = useState<string>(() => normalizeLocale(initialLocale ?? DEFAULT_LOCALE))
+  // The server already resolved the locale: adopt it so that hydration renders the same language.
+  const [locale, setLocaleState] = useState<string>(() => {
+    if (defaultLocale) {
+      setDefaultLocale(defaultLocale)
+    }
+    return normalizeLocale(initialLocale)
+  })
   const [catalogRevision, setCatalogRevision] = useState(0)
 
   useEffect(() => {
@@ -120,7 +115,7 @@ export function I18nProvider({
     }
   }, [])
 
-  // True while the saved (or browser) locale is adopted, which is not a choice to save
+  // True while the locale the server resolved is adopted, which is not a choice to save
   const adoptingLocale = useRef(false)
 
   // Every locale change, the host's setLocale or a plugin's setActiveLocale, is saved here
@@ -138,16 +133,10 @@ export function I18nProvider({
   }, [])
 
   useEffect(() => {
-    const persisted = readLocaleCookie()
-    const detected = persisted ?? detectNavigatorLocale()
-    const resolved = normalizeLocale(detected)
     adoptingLocale.current = true
-    setActiveLocale(resolved)
+    setActiveLocale(normalizeLocale(initialLocale))
     adoptingLocale.current = false
-    if (typeof document !== 'undefined') {
-      document.documentElement.lang = resolved
-    }
-  }, [])
+  }, [initialLocale])
 
   const setLocale = useCallback((nextLocale: string) => {
     setActiveLocale(normalizeLocale(nextLocale))

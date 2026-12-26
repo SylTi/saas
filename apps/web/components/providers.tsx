@@ -3,7 +3,7 @@
 import { useState, type ReactNode, type ComponentType } from 'react'
 import { usePathname } from 'next/navigation'
 import type { UserDTO } from '@saas/shared'
-import type { AppDesign, PluginTranslations } from '@saas/plugins-core'
+import type { AppDesign, PluginTranslations, SupportedLocale } from '@saas/plugins-core'
 import { AuthProvider } from '@/contexts/auth-context'
 import { DesignProvider } from '@/contexts/design-context'
 import { NavigationProvider } from '@/contexts/navigation-context'
@@ -50,9 +50,13 @@ interface ProvidersProps {
    */
   initialTheme?: Theme
   /**
-   * Initial locale from cookie.
+   * Locale resolved by the server for this request.
    */
-  initialLocale?: string
+  initialLocale?: SupportedLocale
+  /**
+   * App default locale chosen by the main-app design.
+   */
+  defaultLocale?: SupportedLocale
   /**
    * Skeleton wording overrides of the main-app design, resolved on the server.
    */
@@ -93,6 +97,7 @@ export function Providers(props: ProvidersProps): React.ReactElement {
     initialHasUserInfoCookie = false,
     initialUserRole = null,
     initialLocale,
+    defaultLocale,
     serverSafeMode,
     skeletonTranslations,
     fullPagePaths = [],
@@ -138,7 +143,11 @@ export function Providers(props: ProvidersProps): React.ReactElement {
   )
 
   return (
-    <I18nProvider initialLocale={initialLocale} skeletonTranslations={skeletonTranslations}>
+    <I18nProvider
+      initialLocale={initialLocale}
+      defaultLocale={defaultLocale}
+      skeletonTranslations={skeletonTranslations}
+    >
       <DocumentTitle siteTitle={props.siteTitle} pagesWithOwnTitle={props.mainAppPublicPaths} />
       <HomePathProvider value={props.homePath}>
         <FrameworkProvider>

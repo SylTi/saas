@@ -11,9 +11,9 @@ function wrapper({ children }: { children: ReactNode }): React.ReactElement {
 }
 
 describe('I18nProvider locale persistence', () => {
-  it('saves a locale a plugin sets with setActiveLocale, and not the detected one', async () => {
+  it('saves a locale a plugin sets with setActiveLocale, and not the adopted one', async () => {
     const { result } = renderHook(() => useLocale(), { wrapper })
-    await waitFor(() => expect(result.current.locale).toBe('en-us'))
+    await waitFor(() => expect(result.current.locale).toBe('en'))
     expect(document.cookie).not.toContain('saas-locale=')
 
     act(() => {

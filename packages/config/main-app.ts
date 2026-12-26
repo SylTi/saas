@@ -5,7 +5,7 @@
  * This avoids hardcoding a specific package such as @plugins/main-app.
  */
 
-import { isAppDesign, type AppDesign } from '@saas/plugins-core'
+import { isAppDesign, resolveDesignDefaultLocale, setDefaultLocale, type AppDesign } from '@saas/plugins-core'
 import { getMainAppPluginId, importMainAppServer } from './plugins.config.js'
 
 let cachedDesignPromise: Promise<AppDesign> | null = null
@@ -16,6 +16,7 @@ async function resolveMainAppDesign(): Promise<AppDesign> {
     throw new Error(`Main-app plugin "${getMainAppPluginId()}" does not export a valid "design" object`)
   }
 
+  setDefaultLocale(resolveDesignDefaultLocale(module.design))
   return module.design
 }
 

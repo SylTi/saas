@@ -11,7 +11,7 @@ vi.mock('@saas/config/plugins/client', () => ({ clientPluginLoaders: {} }))
 
 function PluginText(): React.ReactElement {
   const { locale, setLocale } = usePluginLocale()
-  return <button onClick={() => setLocale('de')}>{`plugin locale ${locale}`}</button>
+  return <button onClick={() => setLocale('en')}>{`plugin locale ${locale}`}</button>
 }
 
 function Tree({ children }: { children: ReactNode }): React.ReactElement {
@@ -38,7 +38,7 @@ describe('FrameworkProvider locale bridge', () => {
 
     fireEvent.click(screen.getByText('plugin locale fr'))
 
-    expect(screen.getByText('plugin locale de')).toBeInTheDocument()
-    expect(document.cookie).toContain('saas-locale=de')
+    expect(screen.getByText('plugin locale en')).toBeInTheDocument()
+    expect(document.cookie).toContain('saas-locale=en')
   })
 })
