@@ -15,7 +15,9 @@ test.group('Payment webhook bodies', () => {
     })
   }
 
-  test('exempts exactly the registered payment paths from browser CSRF', ({ assert }) => {
+  test('exempts from browser CSRF only the payment paths and the public plugin routes', ({
+    assert,
+  }) => {
     const exceptRoutes = shield.csrf.exceptRoutes
     if (typeof exceptRoutes !== 'function') {
       return assert.fail('Expected exceptRoutes to be a function')
@@ -23,18 +25,31 @@ test.group('Payment webhook bodies', () => {
 
     const exemptPaths = Object.values(router.toJSON())
       .flat()
-      .filter((route) => route.methods.some((method) => shield.csrf.methods?.includes(method)))
-      .map((route) => route.pattern)
-      .filter((pattern) =>
+      .flatMap(({ pattern, methods }) =>
+        methods
+          .filter((method) => shield.csrf.methods?.includes(method))
+          .map((method) => ({
+            pattern,
+            method,
+          }))
+      )
+      .filter(({ pattern, method }) =>
         exceptRoutes({
           route: { pattern },
-          request: { header: () => undefined },
+          request: { method: () => method, header: () => undefined },
         } as unknown as HttpContext)
       )
+      .map(({ pattern }) => pattern)
 
-    assert.sameMembers(
-      exemptPaths,
-      providers.map((name) => '/api/v1/webhooks/' + name)
+    const payments = providers.map((name) => '/api/v1/webhooks/' + name)
+    const publicPluginRoute = /^\/api\/v1\/apps\/[^/]+\/public\//
+    assert.includeMembers(exemptPaths, payments)
+    assert.includeMembers(exemptPaths, ['/api/v1/apps/mcp/public/oauth/token'])
+    assert.deepEqual(
+      exemptPaths.filter(
+        (pattern) => !payments.includes(pattern) && !publicPluginRoute.test(pattern)
+      ),
+      []
     )
   })
 

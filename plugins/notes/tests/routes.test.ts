@@ -56,6 +56,7 @@ beforeAll(async () => {
       onPurchaseCompleted: vi.fn(),
       onPurchaseRefunded: vi.fn(),
     } as unknown as PluginBillingService,
+    hooks: { registerAction: vi.fn(), registerFilter: vi.fn() },
   })
 })
 

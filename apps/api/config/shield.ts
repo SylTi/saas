@@ -28,10 +28,11 @@ const shieldConfig = defineConfig({
    */
   csrf: {
     enabled: env.get('NODE_ENV') !== 'test',
-    // Payment webhooks, plus routes added with registerCsrfExemptRoute().
+    // Payment webhooks, plus routes added with registerCsrfExemptRoute(), such as the public
+    // plugin routes, which never act as the signed-in user.
     // A token request is authenticated by its token only, never by cookies.
     exceptRoutes: (ctx) =>
-      isCsrfExemptRoute(ctx.route?.pattern) ||
+      isCsrfExemptRoute(ctx.route?.pattern, ctx.request.method()) ||
       isTokenAuthorization(ctx.request.header('authorization')),
     enableXsrfCookie: true, // Enable for SPA frontend to read CSRF token
     methods: ['POST', 'PUT', 'PATCH', 'DELETE'],

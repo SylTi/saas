@@ -4,6 +4,7 @@ import {
   AuthTokenPolicyViolationError,
 } from '#services/auth_tokens/auth_token_service'
 import { createAuthTokenValidator } from '#validators/auth_tokens'
+import { isOAuthKind } from '#services/auth_tokens/oauth_token_issuer'
 import { loadPluginManifest } from '@saas/config/plugins/server'
 import type { PluginAuthTokenKind } from '@saas/plugins-core'
 import { TENANT_ROLES } from '#constants/roles'
@@ -184,6 +185,12 @@ export default class AuthTokensController {
     const config = await resolveAuthTokenConfig(payload.pluginId, payload.kind, response)
     if (!config || !config.kindConfig) {
       return
+    }
+    if (isOAuthKind(config.kindConfig)) {
+      return response.badRequest({
+        error: 'ValidationError',
+        message: `Tokens of kind "${payload.kind}" are only issued by OAuth sign-in`,
+      })
     }
 
     const tenantModel = await Tenant.find(tenant!.id)

@@ -61,6 +61,12 @@ export type RouteFeatureOptions = {
   public?: boolean
   /** Public route that serves no tenant: the handler gets neither a tenant nor a tenantDb */
   tenantless?: boolean
+  /**
+   * Private routes only: the `WWW-Authenticate` header of the route's `401` answers, such as
+   * `Bearer resource_metadata="https://app.example.com/.well-known/oauth-protected-resource/..."`.
+   * A function is called for each `401` answer; it returns null to send no header.
+   */
+  challenge?: string | (() => string | null)
 }
 
 /**
@@ -92,6 +98,12 @@ export interface RoutesRegistrar {
     handler: (ctx: PluginHttpContext) => Promise<void> | void,
     options?: RouteFeatureOptions
   ): Promise<void>
+  /**
+   * Tier C: answer `GET /.well-known/{name}` and every path below it at the site root, for a
+   * name the manifest declares in `wellKnown`. The route is public and tenantless. The path
+   * below the name is in `ctx.params['*']`, as segments.
+   */
+  wellKnown(name: string, handler: (ctx: PluginHttpContext) => Promise<void> | void): Promise<void>
 }
 
 export interface PluginLogMethod {
@@ -550,6 +562,55 @@ export interface PluginAuthTokensService {
     ctx: PluginHttpContext,
     input: { tokenValue: string; kind?: string; requiredScopes?: string[] }
   ): Promise<PluginAuthTokenValidation>
+  /**
+   * Tier C, with "core:auth-tokens:issue": issue a token of an `issuer: "oauth"` kind to a
+   * member of a tenant. Needs no route context, so it also works on tenantless routes.
+   * Throws a PluginAuthTokenIssueError when the kind, the scopes or the user are refused.
+   */
+  issue(input: PluginOAuthTokenIssueInput): Promise<{ token: PluginAuthTokenDTO; tokenValue: string }>
+  /**
+   * Same capability: revoke a token of an `issuer: "oauth"` kind. False when it does not exist.
+   */
+  revokeIssued(input: { tenantId: number; tokenId: string }): Promise<boolean>
+}
+
+export type PluginOAuthTokenIssueInput = {
+  /** Plugin that declares the kind */
+  pluginId: string
+  kind: string
+  tenantId: number
+  /** Must be a member of the tenant */
+  userId: number
+  /** Scopes of the kind; its required scopes must be included */
+  scopes: string[]
+  /** ISO 8601, in the future */
+  expiresAt: string
+  /** Shown wherever the tokens are listed, e.g. the name of the OAuth client */
+  name: string
+  metadata?: Record<string, unknown> | null
+}
+
+export type PluginAuthTokenIssueErrorCode =
+  /** Unknown kind, a kind without `issuer: "oauth"`, or one whose routes the caller does not serve */
+  | 'E_TOKEN_KIND'
+  /** A scope outside the kind, or a required scope missing */
+  | 'E_TOKEN_SCOPES'
+  /** The user is not a member of the tenant */
+  | 'E_TOKEN_OWNER'
+  /** A quota or an issuance policy of the tenant refuses the token */
+  | 'E_TOKEN_POLICY'
+
+/**
+ * Refusal of `authTokens.issue()`.
+ */
+export class PluginAuthTokenIssueError extends Error {
+  readonly code: PluginAuthTokenIssueErrorCode
+
+  constructor(code: PluginAuthTokenIssueErrorCode, message: string) {
+    super(message)
+    this.name = 'PluginAuthTokenIssueError'
+    this.code = code
+  }
 }
 
 /**
@@ -571,6 +632,37 @@ export interface PluginPlatformDb {
    * short, do not nest calls, and await nothing but its queries.
    */
   transaction<T>(callback: (trx: PlatformDbClient) => Promise<T>): Promise<T>
+  /**
+   * Run the callback in a transaction bound to one tenant, with no acting user, like the
+   * `tenantDb` of a job: for tenantless code that finds its tenant in the request, such as the
+   * token endpoint of an OAuth server. Needs "app:db:read" or "app:db:write" too.
+   *
+   * Rejects with PluginTenantDisabledError, without calling it, when the plugin is not enabled
+   * for the tenant. The core services the callback calls use the same transaction. `ctx`
+   * works with `audit.record()`. Same pool and rules as `transaction()`: do not nest calls,
+   * and use `ctx.tenantDb` instead on a route that already has one.
+   */
+  tenantTransaction<T>(
+    tenantId: number,
+    callback: (tenantDb: TenantScopedDbClient, ctx: PluginHttpContext) => Promise<T>
+  ): Promise<T>
+}
+
+/**
+ * Refusal of `platformDb.tenantTransaction()`: the plugin is not enabled for the tenant, or
+ * the tenant does not exist.
+ */
+export class PluginTenantDisabledError extends Error {
+  readonly code = 'E_PLUGIN_TENANT_DISABLED' as const
+  readonly pluginId: string
+  readonly tenantId: number
+
+  constructor(pluginId: string, tenantId: number) {
+    super(`Plugin "${pluginId}" is not enabled for tenant ${tenantId}`)
+    this.name = 'PluginTenantDisabledError'
+    this.pluginId = pluginId
+    this.tenantId = tenantId
+  }
 }
 
 /**

@@ -46,6 +46,11 @@ import {
   type AuthTokenRecordDTO,
   type ValidateAuthTokenResult,
 } from '#services/auth_tokens/auth_token_service'
+import {
+  isOAuthKind,
+  issueOAuthToken,
+  revokeOAuthToken,
+} from '#services/auth_tokens/oauth_token_issuer'
 import { AUDIT_EVENT_TYPES } from '@saas/shared'
 
 /**
@@ -206,6 +211,12 @@ function createAuthTokensAdapter(pluginId: string): PluginAuthTokensService {
       const scope = requireActorScope(pluginId, ctx)
       const tokenOwnerUserId = input.userId ?? scope.actorUserId
       assertTargetUserAccess(scope.actorUserId, tokenOwnerUserId, scope.actorRole)
+      const kind = pluginRegistry
+        .get(pluginId)
+        ?.manifest.authTokens?.kinds.find(({ id }) => id === input.kind)
+      if (isOAuthKind(kind)) {
+        throw new Error(`Tokens of kind "${input.kind}" are only issued by OAuth sign-in`)
+      }
 
       return authTokenService.createToken({
         tenantId: scope.tenantId,
@@ -254,6 +265,8 @@ function createAuthTokensAdapter(pluginId: string): PluginAuthTokensService {
         requestUserAgent: scope.requestUserAgent,
       })
     },
+    issue: (input) => issueOAuthToken(pluginId, input),
+    revokeIssued: (input) => revokeOAuthToken(pluginId, input),
   }
 }
 

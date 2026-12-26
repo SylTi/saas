@@ -12,22 +12,30 @@ import { paymentWebhooks } from '#constants/payment_webhooks'
  */
 
 const registeredPatterns = new Set<string>()
+const registeredRoutes = new Set<string>()
 
 /**
- * Exempt one exact route pattern from CSRF validation.
+ * Exempt one exact route pattern from CSRF validation, for every method, or only for
+ * `method` when given.
  *
  * @returns Function that removes the exemption
  */
-export function registerCsrfExemptRoute(pattern: string): () => void {
-  registeredPatterns.add(pattern)
+export function registerCsrfExemptRoute(pattern: string, method?: string): () => void {
+  const entries = method ? registeredRoutes : registeredPatterns
+  const key = method ? `${method.toUpperCase()} ${pattern}` : pattern
+  entries.add(key)
   return () => {
-    registeredPatterns.delete(pattern)
+    entries.delete(key)
   }
 }
 
-export function isCsrfExemptRoute(pattern: string | undefined): boolean {
+export function isCsrfExemptRoute(pattern: string | undefined, method?: string): boolean {
   if (!pattern) {
     return false
   }
-  return Object.hasOwn(paymentWebhooks, pattern) || registeredPatterns.has(pattern)
+  return (
+    Object.hasOwn(paymentWebhooks, pattern) ||
+    registeredPatterns.has(pattern) ||
+    (method !== undefined && registeredRoutes.has(`${method.toUpperCase()} ${pattern}`))
+  )
 }

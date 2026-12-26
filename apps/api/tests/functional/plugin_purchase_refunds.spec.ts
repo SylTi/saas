@@ -224,6 +224,7 @@ async function registerNotesPlugin(): Promise<void> {
     manifest,
     routes: { get: noRoute, post: noRoute, put: noRoute, delete: noRoute },
     billing: createPluginBillingService({ pluginId: 'notes', manifest }),
+    hooks: { registerFilter: () => {} },
   })
 }
 

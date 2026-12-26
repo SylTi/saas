@@ -177,6 +177,42 @@ routes.get('/items', async (ctx) => {
 
 Tokens issued before the `<tenantId>.` prefix existed cannot authenticate API requests: issue new ones.
 
+#### OAuth token kinds
+
+A kind with `"issuer": "oauth"` holds the access tokens of an OAuth sign-in that a Tier C
+plugin runs, such as the [MCP plugin](./mcp.md). It requires `routes`, which may then also list
+routes of that Tier C plugin, such as `POST /api/v1/apps/mcp/mcp`. Admin routes stay refused.
+
+- `POST /api/v1/auth-tokens` answers `400` for the kind, and Profile → Integrations does not
+  list it: only the sign-in issues its tokens.
+- On API routes its tokens work like any token with `routes`.
+
+The Tier C plugin issues them with the `core:auth-tokens:issue` capability:
+
+```typescript
+// authTokens comes from register(); call it in the transaction of the token request,
+// such as platformDb.tenantTransaction()
+const { token, tokenValue } = await authTokens.issue({
+  pluginId: 'main-app', // The plugin that declares the kind
+  kind: 'assistant',
+  tenantId,
+  userId, // Must be a member of the tenant
+  scopes: ['notes:read'], // Scopes of the kind, its required ones included
+  expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+  name: 'Claude',
+})
+
+// Later: false when it no longer exists
+await authTokens.revokeIssued({ tenantId, tokenId: token.id })
+```
+
+A plugin may issue the tokens of a kind whose routes of other plugins are all its own. `issue()`
+rejects with `PluginAuthTokenIssueError`, whose `code` is `E_TOKEN_KIND` (no such active oauth
+kind, or the caller may not issue it), `E_TOKEN_SCOPES`, `E_TOKEN_OWNER` (not a member) or
+`E_TOKEN_POLICY` (token limits or an installed policy). Without the capability, both methods
+throw. The tokens count towards the token limits of the tenant and of the user: revoke the ones
+you replace.
+
 ## Plugin Capabilities
 
 Plugins are trusted code: they run in the API process and can reach anything it can. Capabilities are guard rails that catch mistakes, not a sandbox. Review the code of a plugin before you install it.
@@ -369,6 +405,28 @@ request or anything else than its queries in it.
 As everywhere, plugins are trusted code and this is a guard rail, not a sandbox: do not set
 `app.platform_plugin` yourself, as you do not set `app.user_id`.
 
+#### Tenant transactions
+
+Tenantless code sometimes finds its tenant in the request, like the token endpoint of an OAuth
+server that reads it in the code it exchanges. `platformDb.tenantTransaction()` opens a
+transaction bound to that tenant, with no acting user, like the `tenantDb` of a job. It also
+needs `app:db:read` or `app:db:write`:
+
+```typescript
+const outcome = await platformDb!.tenantTransaction(tenantId, async (tenantDb, ctx) => {
+  const db = tenantDb as TransactionClientContract
+  // Tenant tables of the plugin, then core services in the same transaction
+  await audit.record(ctx, { action: 'grant.created', resourceType: 'grant', resourceId: 1 })
+  return 'done'
+})
+```
+
+- It rejects with `PluginTenantDisabledError` (`E_PLUGIN_TENANT_DISABLED`), without calling the
+  callback, when the tenant does not exist or has not enabled the plugin.
+- The core services the callback calls (`authTokens.issue()`, `audit.record(ctx, ...)`) use the
+  same transaction: everything commits or rolls back together.
+- Same pool and rules as `transaction()`. On a route that has a `tenantDb`, use it instead.
+
 ### Schema Versioning
 
 Each plugin tracks its schema version in `plugin_db_state`. The final migration of each release must bump the version using the core helper:
@@ -428,8 +486,32 @@ The third argument of `routes.get()` and the other methods accepts:
 | `roles: ('owner' \| 'admin' \| 'member' \| 'viewer')[]` | Private routes only. The caller's role in the tenant must be one of these, or the route answers `403` `RoleRequired`. Registering it on a `public` route fails |
 | `public: true` | Reachable without signing in. The request must name a valid tenant, or it gets `400` `TenantRequired`. If that tenant has not enabled the plugin, it gets `403` `PluginDisabled`. The checked tenant is `ctx.plugin.tenantId`. See [Public Tenant Routes](#public-tenant-routes) |
 | `public: true, tenantless: true` | Public route that serves no tenant. The handler gets neither a tenant nor a `tenantDb`, and must check by itself any tenant it looks up, with [`pluginState.isEnabledForTenant()`](#tenantless-listeners) |
+| `challenge: string \| (() => string \| null)` | Private routes only. The `WWW-Authenticate` header of the route's `401` answers, those of the authentication included, e.g. `Bearer resource_metadata="..."` (RFC 9728). A function is called at each `401`; `null` sends no header |
 
 Private routes accept 300 requests per minute per user, and public routes 20 per minute per IP address. Above that the caller gets `429`.
+
+### Well-known Documents (Tier C)
+
+A Tier C plugin can serve documents at the site root, under `/.well-known/`, such as OAuth
+metadata. Declare their names in the manifest, then register a handler for each:
+
+```json
+{ "wellKnown": ["oauth-authorization-server"] }
+```
+
+```typescript
+await routes.wellKnown('oauth-authorization-server', (ctx) => {
+  // ctx.params['*']: the path segments below the name, for /.well-known/<name>/...
+  ctx.response.ok({ issuer: 'https://app.example.com' })
+})
+```
+
+- The routes answer `GET /.well-known/<name>` and every path below it. They are public and
+  tenantless.
+- A name is lowercase letters and digits, with `.` or `-` between them. A name is served by one
+  plugin; one that is not declared, or already taken, fails the registration.
+- When the web app and the API share the public host, the web app forwards the declared names
+  to the API.
 
 ### Uploaded Files
 
@@ -438,6 +520,8 @@ A `multipart/form-data` request is read before your handler runs, and before the
 ### Public Tenant Routes
 
 A `public: true` route runs like a private one, in a transaction bound to the tenant that is rolled back when the handler throws. The visitor is unknown, even when signed in: `ctx.tenant` is absent and there is no acting user.
+
+Public routes, tenantless ones included, need no CSRF token: other servers, OAuth clients and embedded forms call them, and no session user reaches them, so a token would protect nothing. Never read the session or `ctx.auth` in a public handler; use a private route for anything that acts as the signed-in user.
 
 Without a user, `tenantDb` only reaches rows that belong to the tenant. In the core tables this also hides the rows that depend on who is asking: `tenants`, the tenant's own row included, and `login_history`. Use `app_get_tenant_public(id)` to read the name and slug of a tenant. The same applies to the `tenantDb` of [background jobs](#background-jobs-appjobs). Do not set `app.user_id` to `0` yourself: that is the identity of the system, and it opens these tables for every tenant.
 
@@ -860,6 +944,9 @@ Rules:
 - Without `'/'` in the list, the host keeps its own home page.
 - In safe mode, no main-app public page is served and `/` shows the host home page.
 - The pages render inside the main-app `AppShell` (area `app`), like the host home page. Use its `pathname` prop to lay them out differently.
+
+The connect page of the [MCP plugin](./mcp.md) follows the same path rules at
+`oauthConnectPath` (default `/oauth/authorize`), but requires a session.
 
 ## Page Chrome (Main-App Design)
 

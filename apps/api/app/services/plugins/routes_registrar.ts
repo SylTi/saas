@@ -8,12 +8,14 @@
  */
 
 import logger from '@adonisjs/core/services/logger'
+import { errors as authErrors } from '@adonisjs/auth'
 import type { HttpContext } from '@adonisjs/core/http'
 import type router from '@adonisjs/core/services/router'
 import type { MiddlewareFn } from '@adonisjs/core/types/http'
 import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
 import type { PluginManifest } from '@saas/plugins-core'
 import { followNestedTransactions, settleDispatches } from '#utils/rls_transaction'
+import { registerCsrfExemptRoute } from '#utils/csrf_exempt_routes'
 import { TENANT_ROLES, type TenantRole } from '#constants/roles'
 import { pluginCapabilityService } from './plugin_capability_service.js'
 
@@ -184,6 +186,8 @@ export type RouteOptions = {
    * gets no plugin state and must check any tenant it derives itself.
    */
   tenantless?: boolean
+  /** Private routes only: `WWW-Authenticate` header of the route's 401 answers, or its source */
+  challenge?: string | (() => string | null)
 }
 
 type RouteRegistrationOptions = RouteOptions | RouteMiddleware[]
@@ -216,6 +220,36 @@ type PreparedRoute = {
   options: RouteOptions
 }
 
+/** Document names under /.well-known and the plugin that serves each */
+const wellKnownOwners = new Map<string, string>()
+
+const ONE_LINE = /^[^\r\n]+$/
+
+/**
+ * Add `WWW-Authenticate` to the 401 answers of a route, those of the auth middleware included.
+ */
+function challengeUnauthorized(challenge: NonNullable<RouteOptions['challenge']>): MiddlewareFn {
+  const setHeader = (response: HttpContext['response']): void => {
+    const value = typeof challenge === 'function' ? challenge() : challenge
+    if (typeof value === 'string' && ONE_LINE.test(value)) {
+      response.header('WWW-Authenticate', value)
+    }
+  }
+  return async (ctx, next) => {
+    try {
+      await next()
+    } catch (error) {
+      if (error instanceof authErrors.E_UNAUTHORIZED_ACCESS) {
+        setHeader(ctx.response)
+      }
+      throw error
+    }
+    if (ctx.response.getStatus() === 401) {
+      setHeader(ctx.response)
+    }
+  }
+}
+
 /**
  * Routes Registrar for plugin route registration.
  *
@@ -227,6 +261,7 @@ export class RoutesRegistrar {
   private router: typeof router
   private prefix: string
   private declaredFeatures: ReadonlySet<string>
+  private declaredWellKnown: ReadonlySet<string>
   private registeredRoutes: RegisteredRoute[] = []
   private pendingRoutes: Promise<PreparedRoute>[] = []
   private committed = false
@@ -241,6 +276,7 @@ export class RoutesRegistrar {
     this.router = routerInstance
     this.prefix = prefix || `/api/v1/apps/${pluginId}`
     this.declaredFeatures = new Set(Object.keys(manifest?.features ?? {}))
+    this.declaredWellKnown = new Set(manifest?.tier === 'C' ? (manifest.wellKnown ?? []) : [])
   }
 
   /**
@@ -276,6 +312,36 @@ export class RoutesRegistrar {
    */
   delete(path: string, handler: RouteHandler, options?: RouteRegistrationOptions): Promise<void> {
     return this.registerRoute('delete', path, handler, options)
+  }
+
+  /**
+   * Serve a document declared in the manifest's `wellKnown` at `/.well-known/{name}` and below.
+   */
+  wellKnown(name: string, handler: RouteHandler): Promise<void> {
+    const prepare = async (fullPath: string): Promise<PreparedRoute> => {
+      if (this.committed) {
+        throw new Error(
+          `Plugin "${this.pluginId}" registered /.well-known/${name} after register() completed`
+        )
+      }
+      if (!this.declaredWellKnown.has(name)) {
+        throw new Error(
+          `Plugin "${this.pluginId}" serves /.well-known/${name} without declaring it in wellKnown`
+        )
+      }
+      const owner = wellKnownOwners.get(name)
+      if (owner !== undefined && owner !== this.pluginId) {
+        throw new Error(`/.well-known/${name} is already served by plugin "${owner}"`)
+      }
+      return { method: 'get', fullPath, handler, options: { public: true, tenantless: true } }
+    }
+    const registration = Promise.all([
+      this.enqueue(prepare(`/.well-known/${name}`)),
+      this.enqueue(prepare(`/.well-known/${name}/*`)),
+    ]).then(() => {})
+    // Reported by commit(), like the other registrations
+    registration.catch(() => {})
+    return registration
   }
 
   /**
@@ -321,7 +387,10 @@ export class RoutesRegistrar {
     handler: RouteHandler,
     options?: RouteRegistrationOptions
   ): Promise<void> {
-    const preparation = this.prepareRoute(method, path, handler, options)
+    return this.enqueue(this.prepareRoute(method, path, handler, options))
+  }
+
+  private enqueue(preparation: Promise<PreparedRoute>): Promise<void> {
     // Plugins may not await registrations, so a failure must never be an unhandled
     // rejection. commit() reports it; after commit() nobody would, so log it.
     const registration = preparation.then(() => {})
@@ -369,6 +438,19 @@ export class RoutesRegistrar {
       throw new Error(
         `Plugin "${this.pluginId}" public route "${normalizedPath}" cannot require roles`
       )
+    }
+    if (normalizedOptions.challenge !== undefined) {
+      const { challenge } = normalizedOptions
+      if (
+        normalizedOptions.public ||
+        (typeof challenge !== 'function' &&
+          (typeof challenge !== 'string' || !ONE_LINE.test(challenge)))
+      ) {
+        throw new Error(
+          `Plugin "${this.pluginId}" route "${normalizedPath}": challenge must be a one-line ` +
+            `header value or a function, on a private route`
+        )
+      }
     }
 
     return {
@@ -420,7 +502,16 @@ export class RoutesRegistrar {
             roles: options.roles,
           }),
         ]
-    route.use([...defaultMiddleware, ...(options.middleware || [])])
+    const challenge = options.challenge ? [challengeUnauthorized(options.challenge)] : []
+    route.use([...challenge, ...defaultMiddleware, ...(options.middleware || [])])
+    if (options.public) {
+      // No session user reaches a public route, so a CSRF token protects nothing there, and
+      // the callers (other servers, OAuth clients, embedded forms) cannot send one
+      registerCsrfExemptRoute(fullPath, method)
+    }
+    if (fullPath.startsWith('/.well-known/')) {
+      wellKnownOwners.set(fullPath.split('/')[2], pluginId)
+    }
 
     // Track registered route
     this.registeredRoutes.push({
@@ -467,6 +558,7 @@ export class RoutesRegistrar {
       roles,
       public: options?.public ?? false,
       tenantless: options?.tenantless ?? false,
+      challenge: options?.challenge,
     }
   }
 }

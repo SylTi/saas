@@ -65,5 +65,70 @@
       "description": "Demo one-off purchase: adds 100 credits to the workspace balance"
     }
   ],
+  "authTokens": {
+    "kinds": [
+      {
+        "id": "assistant",
+        "title": "AI assistants",
+        "description": "Assistants such as Claude or ChatGPT that you connected to your notes through the MCP server",
+        "page": "/apps/mcp",
+        "issuer": "oauth",
+        "scopes": [
+          {
+            "id": "notes:read",
+            "label": "Read your notes",
+            "defaultChecked": true
+          },
+          {
+            "id": "notes:write",
+            "label": "Create, edit and delete your notes",
+            "defaultChecked": true
+          }
+        ],
+        "routes": [
+          {
+            "method": "POST",
+            "pattern": "/api/v1/apps/mcp/mcp",
+            "scope": null
+          },
+          {
+            "method": "GET",
+            "pattern": "/api/v1/apps/mcp/mcp",
+            "scope": null
+          },
+          {
+            "method": "DELETE",
+            "pattern": "/api/v1/apps/mcp/mcp",
+            "scope": null
+          },
+          {
+            "method": "GET",
+            "pattern": "/api/v1/apps/notes/notes",
+            "scope": "notes:read"
+          },
+          {
+            "method": "GET",
+            "pattern": "/api/v1/apps/notes/notes/:id",
+            "scope": "notes:read"
+          },
+          {
+            "method": "POST",
+            "pattern": "/api/v1/apps/notes/notes",
+            "scope": "notes:write"
+          },
+          {
+            "method": "PUT",
+            "pattern": "/api/v1/apps/notes/notes/:id",
+            "scope": "notes:write"
+          },
+          {
+            "method": "DELETE",
+            "pattern": "/api/v1/apps/notes/notes/:id",
+            "scope": "notes:write"
+          }
+        ]
+      }
+    ]
+  },
   "routePrefix": "/api/v1/apps/notes"
 }

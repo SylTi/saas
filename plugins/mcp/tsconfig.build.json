@@ -1,0 +1,19 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "paths": {
+      "@saas/plugins-core": [
+        "../../packages/plugins-core/dist/index.d.ts",
+        "../../packages/plugins-core/src/index.ts"
+      ],
+      "@saas/shared": [
+        "../../packages/shared/dist/index.d.ts",
+        "../../packages/shared/src/index.ts"
+      ],
+      "@saas/shared/*": [
+        "../../packages/shared/dist/*",
+        "../../packages/shared/src/*"
+      ]
+    }
+  }
+}

@@ -2900,7 +2900,7 @@ POST /api/v1/auth-tokens
 **Response (201):** `{ "data": { "token": { ... }, "tokenValue": "..." } }`, where `token` is the token as in the list. `tokenValue` (`<tenantId>.<secret>`) is returned only here: it is stored hashed and cannot be shown again.
 
 **Errors:**
-- `400` `ValidationError` - Also for an unknown scope or an invalid expiration
+- `400` `ValidationError` - Also for an unknown scope or an invalid expiration, or a kind with `issuer: "oauth"`, whose tokens only OAuth sign-in issues (see [Plugin: MCP server](#plugin-mcp-server))
 - `400` `LimitReached` - The token limit of the tenant or of the user is reached
 - `403` `PolicyViolation` - An installed policy refuses the token; `errors` lists each `rule` and `message`
 
@@ -3491,6 +3491,228 @@ POST /api/v1/apps/notes/credits/checkout
 - `403` `E_BILLING_FORBIDDEN` - Caller cannot manage billing
 - `404` `E_PURCHASABLE_UNKNOWN` - SKU not sold by the plugin
 - `409` `E_PURCHASABLE_UNAVAILABLE` - No active price for the configured provider
+
+---
+
+## Plugin: MCP server
+
+Lets AI assistants (Claude, ChatGPT and other MCP clients) use the tools the main app declares, after the user signs in with OAuth 2.1. The plugin is off until the main app declares an auth token kind with `issuer: "oauth"` and `APP_URL` is set: see [the MCP guide](./mcp.md).
+
+**Base URL:** `/api/v1/apps/mcp`
+
+While the server is not configured (no `APP_URL`, or no valid tool catalogue), the well-known documents answer `404`, the OAuth endpoints `503` `temporarily_unavailable`, and the MCP endpoint `503` `McpUnavailable`. The API logs say why at startup.
+
+The OAuth endpoints answer errors as RFC 6749 describes: `{ "error": "invalid_request", "error_description": "..." }`.
+
+### Discovery
+
+```
+GET /.well-known/oauth-protected-resource
+GET /.well-known/oauth-protected-resource/api/v1/apps/mcp/mcp
+GET /.well-known/oauth-authorization-server
+```
+
+**Authentication:** None. These are at the site root, outside `/api/v1`.
+
+The protected resource metadata (RFC 9728) gives `resource` (the MCP endpoint URL), `authorization_servers`, `scopes_supported` (the scopes of the kind), `bearer_methods_supported` and `resource_name`. The authorization server metadata (RFC 8414) gives the issuer (the origin of `APP_URL`), the endpoints below, `code_challenge_methods_supported: ["S256"]`, `token_endpoint_auth_methods_supported: ["none"]`, `authorization_response_iss_parameter_supported` and `client_id_metadata_document_supported`.
+
+**Errors:** `404` for any other path below these names.
+
+### Register a Client
+
+```
+POST /api/v1/apps/mcp/public/oauth/register
+```
+
+**Authentication:** None (RFC 7591 dynamic registration)
+
+**Request Body:**
+```json
+{
+  "client_name": "My Assistant",                         // Optional
+  "client_uri": "https://assistant.example.com",         // Optional
+  "redirect_uris": ["https://assistant.example.com/cb"]  // 1 to 10
+}
+```
+
+A redirect URI uses `https`, `http` on a loopback address (any port matches later), or a private-use scheme such as `com.example.app:/cb`. Every client is public: `token_endpoint_auth_method` is always `none`.
+
+**Response (201):** the client, with `client_id`, `client_id_issued_at`, `client_name`, `redirect_uris`, `grant_types`, `response_types` and `token_endpoint_auth_method`.
+
+A client can also skip registration and use the HTTPS URL of its client metadata document as `client_id`.
+
+**Errors:**
+- `400` `invalid_redirect_uri` or `invalid_client_metadata`
+- `429` `invalid_request` - 10 registrations per hour per IPv4 address, or per IPv6 /64
+
+### Authorize
+
+```
+GET /api/v1/apps/mcp/public/oauth/authorize?response_type=code&client_id=...&redirect_uri=...&code_challenge=...&code_challenge_method=S256&state=...&scope=...&resource=...
+```
+
+**Authentication:** None. The browser of the user opens it.
+
+Always redirects to the connect page of the web app with the same parameters, invalid requests included: it never redirects to the client, since a client metadata document can list any redirect URI. The connect page shows the error, and for a known client and redirect URI a link back to the client with `error`, `state` and `iss`. `scope` is optional: unknown scopes are ignored, and without a known one the connect page offers every scope of the kind. `resource`, when present, must be the MCP endpoint URL.
+
+### Check an Authorization Request
+
+```
+GET /api/v1/apps/mcp/public/oauth/authorize/check?<the parameters of Authorize>
+```
+
+**Authentication:** None. The connect page calls it.
+
+**Response:**
+```json
+{
+  "data": {
+    "client": {
+      "clientId": "...",
+      "clientName": "My Assistant",
+      "clientUri": "https://assistant.example.com",
+      "metadataHost": null,
+      "redirectOrigin": "https://assistant.example.com",
+      "redirectScheme": "https"
+    },
+    "kind": { "title": "AI assistant", "description": "..." },
+    "scopes": [
+      { "id": "notes:read", "label": "Read notes", "description": null, "required": false, "defaultChecked": true }
+    ]
+  }
+}
+```
+
+`clientName` is chosen by the client. `metadataHost` is the host of the `client_id` of a client metadata document, and `null` for a registered client. `redirectOrigin` is `null` when the redirect URI uses the private-use scheme of a native app (`cursor://...`): show `redirectScheme` instead.
+
+**Errors:** `400` with the OAuth error; `redirectTo` is added when the error can be sent back to the client.
+
+### Approve or Deny
+
+```
+POST /api/v1/apps/mcp/oauth/approve
+```
+
+**Authentication:** Required, signed in (an auth token is refused with `403`)
+**Headers:**
+- `X-Tenant-ID`: The workspace the assistant gets access to
+
+**Request Body:** the parameters of Authorize, plus:
+```json
+{
+  "approved": true,
+  "scopes": ["notes:read"]   // Chosen among those offered; required scopes are always added
+}
+```
+
+**Response:** `{ "data": { "redirectTo": "https://assistant.example.com/cb?code=...&state=...&iss=..." } }`. With `"approved": false`, `redirectTo` carries `error=access_denied` instead of a code. The code is valid for 5 minutes, once.
+
+**Errors:**
+- `400` - Invalid authorization request, as for Check
+- `422` `ValidationError` - A scope that was not offered, or no scope at all
+
+### Token
+
+```
+POST /api/v1/apps/mcp/public/oauth/token
+```
+
+**Authentication:** None (public clients)
+
+**Request Body** (JSON or `application/x-www-form-urlencoded`):
+- Authorization code: `grant_type=authorization_code`, `code`, `client_id`, `redirect_uri`, `code_verifier`, and `resource` if the authorization request had one
+- Refresh: `grant_type=refresh_token`, `refresh_token`, `client_id`, and optionally `scope` to narrow the scopes of the new access token
+
+**Response:**
+```json
+{
+  "access_token": "12.…",
+  "token_type": "Bearer",
+  "expires_in": 3600,
+  "refresh_token": "12.…",
+  "scope": "notes:read"
+}
+```
+
+The access token lasts 1 hour. The refresh token lasts 30 days and is replaced at each use; the previous access token is revoked. A grant unused for 90 days expires. Using a code or a refresh token twice revokes the whole grant.
+
+**Errors:**
+- `400` `invalid_request` - A required parameter is missing
+- `400` `invalid_grant` - Unknown, expired or used code or refresh token, wrong client, redirect URI or PKCE verifier, or the user no longer has access
+- `400` `invalid_scope` - `scope` asks for more than the grant has
+- `400` `invalid_target` - `resource` differs from the authorization request
+- `400` `unsupported_grant_type`
+
+### Revoke
+
+```
+POST /api/v1/apps/mcp/public/oauth/revoke
+```
+
+**Authentication:** None (RFC 7009)
+
+**Request Body:** `token` (an access or refresh token) and `client_id`.
+
+**Response:** `200` with an empty body, whether the token was found or not. Revoking either token revokes the whole grant.
+
+**Errors:** `400` `invalid_request` - `token` or `client_id` missing
+
+### List Connected Assistants
+
+```
+GET /api/v1/apps/mcp/grants
+```
+
+**Authentication:** Required
+**Headers:**
+- `X-Tenant-ID`: Required tenant ID
+
+**Response:** the active grants of the signed-in user in the workspace.
+```json
+{
+  "data": [
+    {
+      "id": 1,
+      "clientId": "...",
+      "clientName": "My Assistant",
+      "scopes": ["notes:read"],
+      "createdAt": "2026-01-01T00:00:00.000Z",
+      "lastUsedAt": "2026-01-02T00:00:00.000Z"
+    }
+  ]
+}
+```
+
+### Disconnect an Assistant
+
+```
+DELETE /api/v1/apps/mcp/grants/:id
+```
+
+**Authentication:** Required
+**Headers:**
+- `X-Tenant-ID`: Required tenant ID
+
+**Response:** `204` without a body. The grant and its tokens are revoked.
+
+**Errors:** `404` `NotFound` - Unknown grant, or the grant of another user
+
+### MCP Endpoint
+
+```
+POST /api/v1/apps/mcp/mcp
+```
+
+**Authentication:** `Authorization: Bearer <access token>`, issued by the token endpoint for this endpoint
+
+MCP Streamable HTTP, stateless, with JSON answers: one JSON-RPC message per request, no session. `tools/list` returns only the tools the scopes of the token allow; `tools/call` runs the tool as the user who approved, in their workspace.
+
+`GET` and `DELETE` answer `405` with `Allow: POST`.
+
+**Errors:**
+- `401` `Unauthorized` - Missing, invalid or expired token, or a token for another resource. `WWW-Authenticate: Bearer resource_metadata="<protected resource metadata URL>"` tells the client where to start signing in.
+- `400` - A JSON-RPC batch
+- `503` `McpUnavailable` - The server is not configured
 
 ---
 

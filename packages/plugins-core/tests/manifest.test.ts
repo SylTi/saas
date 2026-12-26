@@ -404,6 +404,48 @@ describe('validatePluginManifest', () => {
         'authTokens.kinds["integration"].routes must be a non-empty array if provided',
       ])
     })
+
+    it('accepts wellKnown names on Tier C only, valid and unique', () => {
+      const tierC = (wellKnown: unknown) =>
+        validatePluginManifest(
+          createBaseManifest({ tier: 'C', wellKnown } as Partial<PluginManifest>)
+        ).errors
+
+      expect(tierC(['oauth-protected-resource', 'security.txt'])).toEqual([])
+      expect(tierC(['../etc', 'a', 'a'])).toEqual([
+        'wellKnown name "../etc" is invalid. Expected lowercase letters/numbers with . or - separators',
+        'wellKnown contains duplicate name "a"',
+      ])
+      expect(
+        validatePluginManifest(createBaseManifest({ tier: 'B', wellKnown: ['doc'] })).errors
+      ).toContain('Tier B plugins cannot declare wellKnown (Tier C only)')
+    })
+
+    it('lets an OAuth kind list the routes of another plugin, still not admin routes', () => {
+      const result = withRoutes({
+        issuer: 'oauth',
+        routes: [
+          { method: 'POST', pattern: '/api/v1/apps/mcp/mcp', scope: null },
+          { method: 'GET', pattern: '/api/v1/admin/users', scope: null },
+        ],
+      })
+
+      expect(result.errors).toEqual([
+        'authTokens.kinds["integration"].routes pattern "/api/v1/admin/users" is an admin route',
+      ])
+    })
+
+    it('rejects an OAuth kind without routes and an unknown issuer', () => {
+      expect(withRoutes({ issuer: 'oauth' }).errors).toEqual([
+        'authTokens.kinds["integration"].issuer "oauth" requires routes',
+      ])
+      expect(
+        withRoutes({
+          issuer: 'saml' as 'oauth',
+          routes: [{ method: 'GET', pattern: '/api/v1/notifications', scope: null }],
+        }).errors
+      ).toEqual(['authTokens.kinds["integration"].issuer must be "oauth" if provided'])
+    })
   })
 
   describe('tier A restrictions', () => {
