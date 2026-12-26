@@ -121,6 +121,7 @@ The skeleton will use:
 - `adminOverride` and `authOverride` only if provided and valid
 - `headerOverride` only if provided and valid
 - `homePath` if provided and a safe same-site path: where signed-in users land (default `/dashboard`, see `docs/plugin-development.md`)
+- `skeletonTranslations` if provided, except in safe mode (wording of the skeleton's own pages, per locale, merged key by key over the core catalogs; see docs/plugin-development.md)
 
 Rules:
 - `appTokens()` and `navBaseline()` must be **pure**
