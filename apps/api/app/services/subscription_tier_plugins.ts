@@ -30,15 +30,20 @@ export function includablePlugins(): TierPluginOptionDTO[] {
 
 /**
  * The plugins of each tier, by tier ID. An inherited plugin names the lowest tier that includes
- * it.
+ * it. Only plugins that a tier can include are listed: one that left the deployment would make
+ * the tier impossible to save, and saving the tier without it removes it.
  *
  * @param tiers - Every tier, ordered by level
  */
 export async function describeTierPlugins(
   tiers: SubscriptionTier[]
 ): Promise<Map<number, TierPlugins>> {
+  const includable = new Set(includablePlugins().map(({ pluginId }) => pluginId))
   const rows = await SubscriptionTierPlugin.query().orderBy('plugin_id')
-  const pluginsByTier = Map.groupBy(rows, (row) => row.tierId)
+  const pluginsByTier = Map.groupBy(
+    rows.filter(({ pluginId }) => includable.has(pluginId)),
+    (row) => row.tierId
+  )
 
   return new Map(
     tiers.map((tier) => {

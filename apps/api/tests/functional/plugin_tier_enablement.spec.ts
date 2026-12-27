@@ -166,6 +166,7 @@ test.group('Tier-gated plugins', (group) => {
     assert.equal(route.body.error, 'PluginDisabled')
     const status = await send('get', `/api/v1/plugins/${GATED}/status`).expect(200)
     assert.isFalse(status.body.data.enabled)
+    assert.isTrue(status.body.data.managedByPlan)
   })
 
   test('a plugin that no tier includes is enabled by its state, on any tier', async ({
@@ -305,5 +306,71 @@ test.group('Tier-gated plugins', (group) => {
       { id: withoutState.id, config: null },
       { id: configured.id, config: { days: 3 } },
     ])
+  })
+
+  test('tiers of the same level do not inherit from each other', async ({ assert }) => {
+    const sameLevel = await SubscriptionTier.create({
+      slug: 'tier2-alt',
+      name: 'Tier 2 alt',
+      level: 2,
+    })
+    try {
+      await includeIn('tier2-alt')
+      const onTier2 = await tenantOn('tier2')
+      const onSameLevel = await tenantOn('tier2-alt')
+
+      assert.isFalse(await isEnabled(onTier2))
+      assert.isTrue(await isEnabled(onSameLevel))
+    } finally {
+      await adminDb().from('subscriptions').where('tier_id', sameLevel.id).delete()
+      await sameLevel.delete()
+    }
+  })
+
+  test('a deactivated tier still passes its plugins to the tiers above it', async ({ assert }) => {
+    await includeIn('tier1')
+    const tier1 = await SubscriptionTier.findBySlugOrFail('tier1')
+    await tier1.merge({ isActive: false }).save()
+    try {
+      assert.isTrue(await isEnabled(await tenantOn('tier2')))
+      assert.isFalse(await isEnabled(await tenantOn(null)))
+    } finally {
+      await tier1.merge({ isActive: true }).save()
+    }
+  })
+
+  test('concurrent config updates of a plugin that the tier enables create one state', async ({
+    assert,
+  }) => {
+    await includeIn('tier2')
+    const { tenant, owner } = await createTenant()
+    const tier2 = await SubscriptionTier.findBySlugOrFail('tier2')
+    await adminDb().table('subscriptions').insert({
+      tenant_id: tenant.id,
+      tier_id: tier2.id,
+      status: 'active',
+      starts_at: new Date(),
+      created_at: new Date(),
+    })
+    const cookies = await loginAndGetCookie(owner.email)
+    const putConfig = (region: string): request.Test =>
+      request(BASE_URL)
+        .put(`/api/v1/plugins/${GATED}/config`)
+        .set('Cookie', cookies)
+        .set('X-Tenant-ID', String(tenant.id))
+        .send({ region })
+
+    const responses = await Promise.all([putConfig('eu'), putConfig('us')])
+
+    assert.deepEqual(
+      responses.map(({ status }) => status),
+      [200, 200]
+    )
+    const rows = await adminDb()
+      .from('plugin_states')
+      .where({ tenant_id: tenant.id, plugin_id: GATED })
+    assert.lengthOf(rows, 1)
+    assert.isFalse(rows[0].enabled)
+    assert.oneOf(rows[0].config.region, ['eu', 'us'])
   })
 })

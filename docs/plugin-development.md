@@ -742,7 +742,7 @@ An administrator can include a plugin in a subscription tier, on the Tiers page 
 A plugin that at least one tier includes is **tier-gated**. The current tier of the workspace (the tier of its active subscription, else the free tier) decides whether it is enabled:
 
 - On that tier or a higher one, the plugin is enabled, without a manual enable and without a `plugin_states` row.
-- Below it, the plugin is off, even if the workspace enabled it before. `POST /api/v1/plugins/:pluginId/enable` and `/disable` answer `409 PluginManagedByPlan`.
+- Below it, the plugin is off, even if the workspace enabled it before. `POST /api/v1/plugins/:pluginId/enable` and `/disable` answer `409 PluginManagedByPlan`, and `GET /api/v1/plugins/:pluginId/status` reports `managedByPlan: true`: a client page should not offer to enable it (see `canEnableManually()` in `plugins/notes/src/client/api.ts`).
 - A downgrade turns it off and an upgrade turns it back on, at the next check. Its data and its config stay.
 
 A plugin that no tier includes keeps the per-workspace behaviour: it is enabled by its `plugin_states` row, through the enable endpoint.

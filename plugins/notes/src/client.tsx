@@ -10,7 +10,8 @@ import { useCallback, useEffect, useState } from 'react'
 import type { NoteDTO } from './types'
 import { notesText, translations } from './translations'
 import { useNotesI18n } from './use_notes_i18n'
-import { notesApi, type PluginStatusDTO } from './client/api'
+import type { PluginStatusDTO } from '@saas/shared'
+import { canEnableManually, notesApi } from './client/api'
 import { NotesListPage } from './client/pages/notes-list-page'
 import { NoteNewPage } from './client/pages/note-new-page'
 import { NoteEditPage } from './client/pages/note-edit-page'
@@ -169,23 +170,31 @@ export default function NotesPluginApp({ path }: { path: string }): React.ReactE
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
-            <p className="text-sm text-muted-foreground">
-              {t('ui.layout.notEnabledDescription')}
-            </p>
-            <Button
-              onClick={handleEnablePlugin}
-              disabled={isEnabling}
-              data-testid="enable-plugin-button"
-            >
-              {isEnabling ? (
-                <>
-                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                  {t('ui.layout.enabling')}
-                </>
-              ) : (
-                t('ui.layout.enablePlugin')
-              )}
-            </Button>
+            {pluginStatus && !canEnableManually(pluginStatus) ? (
+              <p className="text-sm text-muted-foreground">
+                {t('ui.layout.notInPlanDescription')}
+              </p>
+            ) : (
+              <>
+                <p className="text-sm text-muted-foreground">
+                  {t('ui.layout.notEnabledDescription')}
+                </p>
+                <Button
+                  onClick={handleEnablePlugin}
+                  disabled={isEnabling}
+                  data-testid="enable-plugin-button"
+                >
+                  {isEnabling ? (
+                    <>
+                      <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                      {t('ui.layout.enabling')}
+                    </>
+                  ) : (
+                    t('ui.layout.enablePlugin')
+                  )}
+                </Button>
+              </>
+            )}
           </CardContent>
         </Card>
       </div>

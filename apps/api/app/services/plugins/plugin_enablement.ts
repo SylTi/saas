@@ -49,24 +49,25 @@ function accessQuery(tenants: string): string {
     FROM (${tenants}) t
     CROSS JOIN jsonb_array_elements_text(?::jsonb) AS p(plugin_id)
     LEFT JOIN plugin_states ps ON ps.tenant_id = t.tenant_id AND ps.plugin_id = p.plugin_id
-    LEFT JOIN subscription_tiers current_tier ON current_tier.id = COALESCE(
-      (
-        SELECT CASE
-          WHEN s.expires_at IS NULL OR COALESCE(s.provider_subscription_id, '') <> ''
-            OR s.expires_at > now() THEN s.tier_id
-        END
-        FROM subscriptions s
-        WHERE s.tenant_id = t.tenant_id AND s.status = 'active'
-        ORDER BY s.created_at DESC
-        LIMIT 1
-      ),
-      (SELECT id FROM subscription_tiers WHERE slug = '${FREE_TIER_SLUG}' AND is_active)
-    )
     LEFT JOIN LATERAL (
+      -- No row when no tier includes the plugin: the current tier is then not looked up
       SELECT tp.plugin_id,
         bool_or(tier.id = current_tier.id OR tier.level < current_tier.level) AS included
       FROM subscription_tier_plugins tp
       JOIN subscription_tiers tier ON tier.id = tp.tier_id
+      LEFT JOIN subscription_tiers current_tier ON current_tier.id = COALESCE(
+        (
+          SELECT CASE
+            WHEN s.expires_at IS NULL OR COALESCE(s.provider_subscription_id, '') <> ''
+              OR s.expires_at > now() THEN s.tier_id
+          END
+          FROM subscriptions s
+          WHERE s.tenant_id = t.tenant_id AND s.status = 'active'
+          ORDER BY s.created_at DESC
+          LIMIT 1
+        ),
+        (SELECT id FROM subscription_tiers WHERE slug = '${FREE_TIER_SLUG}' AND is_active)
+      )
       WHERE tp.plugin_id = p.plugin_id
       GROUP BY tp.plugin_id
     ) gate ON true
@@ -112,10 +113,15 @@ export const pluginEnablement = {
    * @param client - Bound to the system: it reads every tenant
    */
   async listEnabledTenants(client: TransactionClientContract, pluginId: string): Promise<number[]> {
+    // Every tenant may have a plugin that a tier includes, only those it enabled have another one
+    const tenants = `
+      SELECT id AS tenant_id FROM tenants
+      WHERE EXISTS (SELECT 1 FROM subscription_tier_plugins WHERE plugin_id = ?)
+        OR id IN (SELECT tenant_id FROM plugin_states WHERE plugin_id = ? AND enabled)
+    `
     const { rows } = await client.rawQuery<{ rows: AccessRow[] }>(
-      `SELECT tenant_id FROM (${accessQuery('SELECT id AS tenant_id FROM tenants')}) access
-        WHERE enabled ORDER BY random()`,
-      [JSON.stringify([pluginId])]
+      `SELECT tenant_id FROM (${accessQuery(tenants)}) access WHERE enabled ORDER BY random()`,
+      [pluginId, pluginId, JSON.stringify([pluginId])]
     )
     return rows.map((row) => row.tenant_id)
   },

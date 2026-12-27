@@ -125,6 +125,7 @@ test.group('PluginsController', (group) => {
             data: {
               pluginId: 'wiki',
               enabled: true,
+              managedByPlan: false,
               version: '1.2.0',
               installedAt: 'then',
               config,
@@ -252,7 +253,9 @@ test.group('PluginsController', (group) => {
     await new PluginsController().status(ctx)
 
     assert.deepEqual(readAccess.firstCall.args, [ctx.tenantDb, 7, 'wiki'])
-    assert.isFalse((replies[0].body as { data: { enabled: boolean } }).data.enabled)
+    const { data } = replies[0].body as { data: { enabled: boolean; managedByPlan: boolean } }
+    assert.isFalse(data.enabled)
+    assert.isTrue(data.managedByPlan)
   })
 
   test('{action} is refused for a plugin that a tier includes')
@@ -282,22 +285,26 @@ test.group('PluginsController', (group) => {
 
   test('updateConfig creates the state of a plugin that the tier enables', async ({ assert }) => {
     stubPlugin('active')
-    stubState(null)
+    const save = sandbox.stub().resolves()
+    const created = { config: null, useTransaction: sandbox.stub().returns({ save }) }
+    const first = sandbox.stub()
+    first.onFirstCall().resolves(null)
+    first.onSecondCall().resolves(created)
+    const lock = {
+      where: sandbox.stub().returnsThis(),
+      forUpdate: sandbox.stub().returnsThis(),
+      first,
+    }
+    sandbox.stub(PluginState, 'query').returns(lock as never)
     stubAccess({ enabled: true, tierGated: true, config: null })
-    sandbox.stub(PluginState.prototype, 'useTransaction').returnsThis()
-    const save = sandbox.stub(PluginState.prototype, 'save').resolves()
-    const { ctx, replies } = createCtx('owner', { region: 'eu' })
+    const { ctx, replies, rawQuery } = createCtx('owner', { region: 'eu' })
 
     await new PluginsController().updateConfig(ctx)
 
-    const state = save.firstCall.thisValue as PluginState
-    assert.deepInclude(state.$attributes, {
-      tenantId: 7,
-      pluginId: 'wiki',
-      version: '1.2.0',
-      enabled: false,
-      config: { region: 'eu' },
-    })
+    assert.match(rawQuery.firstCall.args[0], /ON CONFLICT \(tenant_id, plugin_id\) DO NOTHING/)
+    assert.deepEqual(rawQuery.firstCall.args[1], [7, 'wiki', '1.2.0'])
+    assert.isTrue(save.calledOnce)
+    assert.deepEqual(created.config, { region: 'eu' })
     assert.equal(replies[0].status, 200)
   })
 

@@ -1081,7 +1081,7 @@ GET /api/v1/admin/tiers
 }
 ```
 
-`plugins` are the plugins the tier includes itself. `inheritedPlugins` are those it includes through a tier of a lower `level`, each with the lowest tier that includes it. A workspace whose current tier includes a plugin, either way, has it enabled; below that tier the plugin is off. A plugin that no tier includes is enabled per workspace (`POST /api/v1/plugins/:pluginId/enable`). See "Plugins Included in Subscription Tiers" in [plugin-development.md](plugin-development.md).
+`plugins` are the plugins the tier includes itself. `inheritedPlugins` are those it includes through a tier of a lower `level` (not one of the same level), each with the lowest tier that includes it; a deactivated tier still passes its plugins up. A plugin that is no longer registered is left out of both, and saving the tier's `plugins` removes it. A workspace whose current tier includes a plugin, either way, has it enabled; below that tier the plugin is off. A plugin that no tier includes is enabled per workspace (`POST /api/v1/plugins/:pluginId/enable`). See "Plugins Included in Subscription Tiers" in [plugin-development.md](plugin-development.md).
 
 ### List the Plugins a Tier Can Include
 
@@ -3249,6 +3249,7 @@ GET /api/v1/plugins/:pluginId/status
   "data": {
     "pluginId": "notes",
     "enabled": true,
+    "managedByPlan": false,
     "version": "1.0.0",
     "installedAt": "2024-01-15T10:30:00Z",
     "config": {}
@@ -3256,7 +3257,7 @@ GET /api/v1/plugins/:pluginId/status
 }
 ```
 
-`config` is returned only to an owner or admin, with its secret values redacted. `enabled` is decided by the tier of the workspace when a subscription tier includes the plugin (see [Admin - Subscription Tiers](#admin---subscription-tiers)).
+`config` is returned only to an owner or admin, with its secret values redacted. `managedByPlan` is true when a subscription tier includes the plugin: the tier of the workspace then decides `enabled`, and the plugin cannot be enabled or disabled by hand (see [Admin - Subscription Tiers](#admin---subscription-tiers)). Do not offer an enable button for it.
 
 **Errors:** `404` `PluginNotFound`
 

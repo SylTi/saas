@@ -75,28 +75,40 @@ async function refuseIfTierGated(
 }
 
 /**
- * The row to keep the config of a plugin in, when a tier enables the plugin for the tenant
- * without one. Its enabled column only counts if no tier includes the plugin anymore.
+ * The state of a plugin for the tenant, locked: the whole config is written back, and a key
+ * rotation in between would be undone. A tier enables a plugin without a state: one is created
+ * then, to keep its config. Its enabled column only counts if no tier includes the plugin anymore.
  */
-async function newTierGatedState(
+async function lockConfigState(
   { tenant, tenantDb }: HttpContext,
   pluginId: string
 ): Promise<PluginState | null> {
+  const lock = () =>
+    PluginState.query({ client: tenantDb })
+      .where('tenant_id', tenant!.id)
+      .where('plugin_id', pluginId)
+      .forUpdate()
+      .first()
+
+  const state = await lock()
   const plugin = pluginRegistry.get(pluginId)
-  if (!plugin) {
-    return null
+  if (state || !plugin) {
+    return state
   }
   const { enabled } = await pluginEnablement.readOne(tenantDb!, tenant!.id, pluginId)
   if (!enabled) {
     return null
   }
-  return new PluginState().fill({
-    tenantId: tenant!.id,
-    pluginId,
-    version: plugin.manifest.version,
-    enabled: false,
-    config: null,
-  })
+  // A concurrent request may create it first
+  await tenantDb!.rawQuery(
+    `
+    INSERT INTO plugin_states (tenant_id, plugin_id, version, enabled)
+    VALUES (?, ?, ?, false)
+    ON CONFLICT (tenant_id, plugin_id) DO NOTHING
+    `,
+    [tenant!.id, pluginId, plugin.manifest.version]
+  )
+  return lock()
 }
 
 /**
@@ -139,13 +151,14 @@ export default class PluginsController {
       .where('tenant_id', tenant!.id)
       .where('plugin_id', pluginId)
       .first()
-    const { enabled } = await pluginEnablement.readOne(tenantDb!, tenant!.id, pluginId)
+    const { enabled, tierGated } = await pluginEnablement.readOne(tenantDb!, tenant!.id, pluginId)
 
     const canViewConfig = canManagePlugins(tenant!.membership.role)
     return response.json({
       data: {
         pluginId,
         enabled,
+        managedByPlan: tierGated,
         version: plugin.manifest.version,
         installedAt: state?.installedAt,
         config: canViewConfig ? redactSensitiveConfig(state?.config) : undefined,
@@ -265,14 +278,7 @@ export default class PluginsController {
       data: request.body(),
     })
 
-    // Check if plugin exists and is enabled. Locked: the whole config is written back, and a
-    // key rotation in between would be undone
-    const state =
-      (await PluginState.query({ client: tenantDb })
-        .where('tenant_id', tenant!.id)
-        .where('plugin_id', pluginId)
-        .forUpdate()
-        .first()) ?? (await newTierGatedState(ctx, pluginId))
+    const state = await lockConfigState(ctx, pluginId)
 
     if (!state) {
       return response.notFound({
