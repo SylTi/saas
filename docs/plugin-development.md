@@ -487,6 +487,7 @@ The third argument of `routes.get()` and the other methods accepts:
 | `public: true` | Reachable without signing in. The request must name a valid tenant, or it gets `400` `TenantRequired`. If that tenant has not enabled the plugin, it gets `403` `PluginDisabled`. The checked tenant is `ctx.plugin.tenantId`. See [Public Tenant Routes](#public-tenant-routes) |
 | `public: true, tenantless: true` | Public route that serves no tenant. The handler gets neither a tenant nor a `tenantDb`, and must check by itself any tenant it looks up, with [`pluginState.isEnabledForTenant()`](#tenantless-listeners) |
 | `challenge: string \| (() => string \| null)` | Private routes only. The `WWW-Authenticate` header of the route's `401` answers, those of the authentication included, e.g. `Bearer resource_metadata="..."` (RFC 9728). A function is called at each `401`; `null` sends no header |
+| `tokenOnly: true` | Private routes only. The route serves [auth-token](#auth-tokens-integrations) requests only: a request without a token, a signed-in session included, gets `401` before the handler. Since no session reaches it, the route needs no CSRF token, so clients such as OAuth or MCP clients get the `401` (and its `challenge`) instead of a CSRF failure |
 
 Private routes accept 300 requests per minute per user, and public routes 20 per minute per IP address. Above that the caller gets `429`.
 

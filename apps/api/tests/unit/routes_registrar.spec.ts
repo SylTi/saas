@@ -10,6 +10,7 @@ import {
   resolveHostContext,
   type RouteHandler,
 } from '#services/plugins/routes_registrar'
+import { isCsrfExemptRoute } from '#utils/csrf_exempt_routes'
 
 type MountedRoute = { path: string; handler: RouteHandler; middleware: unknown[] }
 
@@ -113,6 +114,44 @@ test.group('RoutesRegistrar', (group) => {
     await registrar.commit()
 
     assert.lengthOf(mounted, 2)
+  })
+
+  test('a token-only route refuses requests without a token before auth, and skips CSRF', async ({
+    assert,
+  }) => {
+    const { router: fakeRouter, mounted } = createFakeRouter()
+    const registrar = createRoutesRegistrar('demo', fakeRouter)
+    await registrar.post('/token-only', () => {}, { tokenOnly: true })
+    await registrar.commit()
+
+    const [requireToken, ...rest] = mounted[0].middleware
+    assert.deepEqual(rest.map(describe), ['auth', pluginThrottle, 'tenant', 'pluginEnforcement'])
+    assert.isTrue(isCsrfExemptRoute('/api/v1/apps/demo/token-only', 'POST'))
+    assert.isFalse(isCsrfExemptRoute('/api/v1/apps/demo/token-only', 'DELETE'))
+
+    const run = async (authorization?: string): Promise<{ status?: number; next: boolean }> => {
+      const sent: { status?: number; next: boolean } = { next: false }
+      const ctx = {
+        request: { header: () => authorization },
+        response: { unauthorized: () => void (sent.status = 401) },
+      } as unknown as HttpContext
+      await (requireToken as (ctx: HttpContext, next: () => Promise<void>) => Promise<void>)(
+        ctx,
+        async () => void (sent.next = true)
+      )
+      return sent
+    }
+    assert.deepEqual(await run(), { status: 401, next: false })
+    assert.deepEqual(await run('Digest abc'), { status: 401, next: false })
+    assert.deepEqual(await run('Bearer token'), { next: true })
+  })
+
+  test('refuses a public route that is token-only', async ({ assert }) => {
+    const registrar = createRoutesRegistrar('demo', createFakeRouter().router)
+    await assert.rejects(
+      () => registrar.post('/public/hook', () => {}, { public: true, tokenOnly: true }),
+      /cannot be tokenOnly/
+    )
   })
 
   test('refuses a tenantless route that is private or requires features', async ({ assert }) => {

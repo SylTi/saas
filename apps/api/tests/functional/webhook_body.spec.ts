@@ -15,7 +15,7 @@ test.group('Payment webhook bodies', () => {
     })
   }
 
-  test('exempts from browser CSRF only the payment paths and the public plugin routes', ({
+  test('exempts from browser CSRF only the payment paths, the public and the token-only plugin routes', ({
     assert,
   }) => {
     const exceptRoutes = shield.csrf.exceptRoutes
@@ -43,11 +43,16 @@ test.group('Payment webhook bodies', () => {
 
     const payments = providers.map((name) => '/api/v1/webhooks/' + name)
     const publicPluginRoute = /^\/api\/v1\/apps\/[^/]+\/public\//
+    // Token-only routes refuse every request without a token, so no session reaches them
+    const tokenOnly = ['/api/v1/apps/mcp/mcp']
     assert.includeMembers(exemptPaths, payments)
-    assert.includeMembers(exemptPaths, ['/api/v1/apps/mcp/public/oauth/token'])
+    assert.includeMembers(exemptPaths, ['/api/v1/apps/mcp/public/oauth/token', ...tokenOnly])
     assert.deepEqual(
       exemptPaths.filter(
-        (pattern) => !payments.includes(pattern) && !publicPluginRoute.test(pattern)
+        (pattern) =>
+          !payments.includes(pattern) &&
+          !publicPluginRoute.test(pattern) &&
+          !tokenOnly.includes(pattern)
       ),
       []
     )

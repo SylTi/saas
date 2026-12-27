@@ -98,10 +98,14 @@ export async function register(context: ServerPluginContext): Promise<void> {
       }
       await handleMcp(server.catalogue, http)
     },
-    { challenge }
+    { challenge, tokenOnly: true }
   )
-  await routes.get('/mcp', (ctx) => mcpNotAllowed(ctx as unknown as McpHttpContext), { challenge })
+  await routes.get('/mcp', (ctx) => mcpNotAllowed(ctx as unknown as McpHttpContext), {
+    challenge,
+    tokenOnly: true,
+  })
   await routes.delete('/mcp', (ctx) => mcpNotAllowed(ctx as unknown as McpHttpContext), {
     challenge,
+    tokenOnly: true,
   })
 }

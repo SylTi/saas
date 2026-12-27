@@ -16,6 +16,7 @@ import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
 import type { PluginManifest } from '@saas/plugins-core'
 import { followNestedTransactions, settleDispatches } from '#utils/rls_transaction'
 import { registerCsrfExemptRoute } from '#utils/csrf_exempt_routes'
+import { isTokenAuthorization, tokenRequired } from '#services/auth_tokens/token_route_access'
 import { TENANT_ROLES, type TenantRole } from '#constants/roles'
 import { pluginCapabilityService } from './plugin_capability_service.js'
 
@@ -188,6 +189,8 @@ export type RouteOptions = {
   tenantless?: boolean
   /** Private routes only: `WWW-Authenticate` header of the route's 401 answers, or its source */
   challenge?: string | (() => string | null)
+  /** Private routes only: refuse every request without an auth token, sessions included */
+  tokenOnly?: boolean
 }
 
 type RouteRegistrationOptions = RouteOptions | RouteMiddleware[]
@@ -248,6 +251,17 @@ function challengeUnauthorized(challenge: NonNullable<RouteOptions['challenge']>
       setHeader(ctx.response)
     }
   }
+}
+
+/**
+ * Refuse a request without an auth token before the auth middleware, so a session cookie never
+ * authenticates the route. That is what makes the route safe to exempt from CSRF.
+ */
+const requireToken: MiddlewareFn = async (ctx, next) => {
+  if (!isTokenAuthorization(ctx.request.header('authorization'))) {
+    return ctx.response.unauthorized(tokenRequired)
+  }
+  await next()
 }
 
 /**
@@ -453,6 +467,12 @@ export class RoutesRegistrar {
       }
     }
 
+    if (normalizedOptions.tokenOnly && normalizedOptions.public) {
+      throw new Error(
+        `Plugin "${this.pluginId}" public route "${normalizedPath}" cannot be tokenOnly`
+      )
+    }
+
     return {
       method,
       fullPath: `${this.prefix}${normalizedPath}`,
@@ -503,10 +523,11 @@ export class RoutesRegistrar {
           }),
         ]
     const challenge = options.challenge ? [challengeUnauthorized(options.challenge)] : []
-    route.use([...challenge, ...defaultMiddleware, ...(options.middleware || [])])
-    if (options.public) {
-      // No session user reaches a public route, so a CSRF token protects nothing there, and
-      // the callers (other servers, OAuth clients, embedded forms) cannot send one
+    const tokenOnly = options.tokenOnly ? [requireToken] : []
+    route.use([...challenge, ...tokenOnly, ...defaultMiddleware, ...(options.middleware || [])])
+    if (options.public || options.tokenOnly) {
+      // No session user reaches a public or token-only route, so a CSRF token protects nothing
+      // there, and the callers (other servers, OAuth clients, embedded forms) cannot send one
       registerCsrfExemptRoute(fullPath, method)
     }
     if (fullPath.startsWith('/.well-known/')) {
@@ -559,6 +580,7 @@ export class RoutesRegistrar {
       public: options?.public ?? false,
       tenantless: options?.tenantless ?? false,
       challenge: options?.challenge,
+      tokenOnly: options?.tokenOnly ?? false,
     }
   }
 }

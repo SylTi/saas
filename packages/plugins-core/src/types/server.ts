@@ -67,6 +67,11 @@ export type RouteFeatureOptions = {
    * A function is called for each `401` answer; it returns null to send no header.
    */
   challenge?: string | (() => string | null)
+  /**
+   * Private routes only: the route serves auth-token requests only. A request without a token,
+   * a session one included, gets `401` before the handler, and the route needs no CSRF token.
+   */
+  tokenOnly?: boolean
 }
 
 /**
