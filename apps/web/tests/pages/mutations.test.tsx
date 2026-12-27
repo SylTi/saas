@@ -18,6 +18,7 @@ const { api, auth, billing, codes, coupons, i18n, router, tenants, toast, users 
     listProducts: vi.fn(),
     listPrices: vi.fn(),
     listTiers: vi.fn(),
+    listTierPlugins: vi.fn(),
     createProduct: vi.fn(),
     updateProduct: vi.fn(),
     deleteProduct: vi.fn(),
@@ -207,7 +208,7 @@ const changes: [string, Change][] = [
       press('adminTiers.saveTier')
     },
     request: billing.createTier,
-    args: [{ slug: 'max', name: 'Max', level: 3, isActive: true }],
+    args: [{ slug: 'max', name: 'Max', level: 3, isActive: true, plugins: [] }],
     success: 'adminTiers.createSuccess',
   }],
   ['tier update', {
@@ -408,10 +409,11 @@ beforeEach(() => {
   coupons.list.mockResolvedValue(list)
   codes.list.mockResolvedValue(list)
   billing.listTiers.mockResolvedValue([
-    { id: 1, slug: 'basic', name: 'Basic', level: 1, isActive: true },
-    { id: 2, slug: 'pro', name: 'Pro', level: 2, isActive: true },
-    { id: 3, slug: 'max', name: 'Max', level: 3, isActive: true },
+    { id: 1, slug: 'basic', name: 'Basic', level: 1, isActive: true, plugins: [], inheritedPlugins: [] },
+    { id: 2, slug: 'pro', name: 'Pro', level: 2, isActive: true, plugins: [], inheritedPlugins: [] },
+    { id: 3, slug: 'max', name: 'Max', level: 3, isActive: true, plugins: [], inheritedPlugins: [] },
   ])
+  billing.listTierPlugins.mockResolvedValue([])
   billing.listProducts.mockResolvedValue([
     { id: 11, tierId: 1, provider: 'stripe', providerProductId: 'prod_11' },
     { id: 12, tierId: 2, provider: 'paddle', providerProductId: 'prod_12' },

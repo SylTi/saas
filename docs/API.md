@@ -1070,10 +1070,31 @@ GET /api/v1/admin/tiers
       "yearlyDiscountPercent": 20,
       "features": { "support": "email" },
       "isActive": true,
+      "plugins": ["mcp"],
+      "inheritedPlugins": [
+        { "pluginId": "notes", "fromTier": { "id": 1, "slug": "free", "name": "Free" } }
+      ],
       "createdAt": "2024-01-01T00:00:00.000Z",
       "updatedAt": "2024-01-01T00:00:00.000Z"
     }
   ]
+}
+```
+
+`plugins` are the plugins the tier includes itself. `inheritedPlugins` are those it includes through a tier of a lower `level` (not one of the same level), each with the lowest tier that includes it; a deactivated tier still passes its plugins up. A plugin that is no longer registered is left out of both, and saving the tier's `plugins` removes it. A workspace whose current tier includes a plugin, either way, has it enabled; below that tier the plugin is off. A plugin that no tier includes is enabled per workspace (`POST /api/v1/plugins/:pluginId/enable`). See "Plugins Included in Subscription Tiers" in [plugin-development.md](plugin-development.md).
+
+### List the Plugins a Tier Can Include
+
+```
+GET /api/v1/admin/tiers/plugins
+```
+
+**Authentication:** Admin required
+
+**Response:** every registered plugin except the main-app plugin.
+```json
+{
+  "data": [{ "pluginId": "mcp", "displayName": "MCP" }]
 }
 ```
 
@@ -1095,17 +1116,19 @@ POST /api/v1/admin/tiers
   "priceMonthly": 999,
   "yearlyDiscountPercent": 20,
   "features": { "support": "email" },
-  "isActive": true
+  "isActive": true,
+  "plugins": ["mcp"]
 }
 ```
 
-`slug` (1 to 20 characters, stored in lower case), `name` (1 to 50 characters) and `level` (0 or more) are required. Level 0 means that the tenant does not pay, so a tier with a `priceMonthly` above 0 needs a level of 1 or more.
+`slug` (1 to 20 characters, stored in lower case), `name` (1 to 50 characters) and `level` (0 or more) are required. `plugins` lists the plugins the tier includes itself: IDs from `GET /api/v1/admin/tiers/plugins`, each once. Level 0 means that the tenant does not pay, so a tier with a `priceMonthly` above 0 needs a level of 1 or more.
 
-**Response (201):** the tier without its dates, and a `message`.
+**Response (201):** the tier without its dates, with `plugins` and `inheritedPlugins`, and a `message`.
 
 **Errors:**
 - `400` `ValidationError` - A tier with a price has level 0
 - `409` `ConflictError` - The slug is already used
+- `422` - A plugin is not registered, is the main-app plugin, or is listed twice
 
 ### Update Subscription Tier
 
@@ -1115,11 +1138,13 @@ PUT /api/v1/admin/tiers/:id
 
 **Authentication:** Admin required
 
-**Request Body:** the fields of creation except `slug`, all optional. `null` clears `maxTeamMembers`, `priceMonthly`, `yearlyDiscountPercent` and `features`.
+**Request Body:** the fields of creation except `slug`, all optional. `null` clears `maxTeamMembers`, `priceMonthly`, `yearlyDiscountPercent` and `features`. `plugins` replaces the plugins the tier includes itself (`[]` removes them all); without it they stay. The change applies to the workspaces of the tier and of the higher tiers at their next request.
 
-**Response:** the tier without its dates, and a `message`.
+**Response:** the tier without its dates, with `plugins` and `inheritedPlugins`, and a `message`.
 
-**Errors:** `400` `ValidationError` - The request changes the level or the price, and the tier would have a price and level 0
+**Errors:**
+- `400` `ValidationError` - The request changes the level or the price, and the tier would have a price and level 0
+- `422` - A plugin is not registered, is the main-app plugin, or is listed twice
 
 ### Delete Subscription Tier
 
@@ -3224,6 +3249,7 @@ GET /api/v1/plugins/:pluginId/status
   "data": {
     "pluginId": "notes",
     "enabled": true,
+    "managedByPlan": false,
     "version": "1.0.0",
     "installedAt": "2024-01-15T10:30:00Z",
     "config": {}
@@ -3231,7 +3257,7 @@ GET /api/v1/plugins/:pluginId/status
 }
 ```
 
-`config` is returned only to an owner or admin, with its secret values redacted.
+`config` is returned only to an owner or admin, with its secret values redacted. `managedByPlan` is true when a subscription tier includes the plugin: the tier of the workspace then decides `enabled`, and the plugin cannot be enabled or disabled by hand (see [Admin - Subscription Tiers](#admin---subscription-tiers)). Do not offer an enable button for it.
 
 **Errors:** `404` `PluginNotFound`
 
@@ -3256,7 +3282,7 @@ POST /api/v1/plugins/:pluginId/enable
 }
 ```
 
-**Errors:** `403` `Forbidden` (other roles), `404` `PluginNotFound`, `400` `PluginNotActive`
+**Errors:** `403` `Forbidden` (other roles), `404` `PluginNotFound`, `400` `PluginNotActive`, `409` `PluginManagedByPlan` (a subscription tier includes the plugin: the tier of the workspace decides)
 
 ### Disable Plugin
 
@@ -3279,7 +3305,7 @@ POST /api/v1/plugins/:pluginId/disable
 }
 ```
 
-**Errors:** `403` `Forbidden` (other roles), `404` `PluginNotFound`
+**Errors:** `403` `Forbidden` (other roles), `404` `PluginNotFound`, `409` `PluginManagedByPlan`
 
 ### Update Plugin Config
 
@@ -3315,7 +3341,9 @@ PUT /api/v1/plugins/:pluginId/config
 
 Secret values are returned as `[REDACTED]`. Sending `[REDACTED]` back keeps the stored value; it returns `422` when no value is stored for that key.
 
-**Errors:** `403` `Forbidden` (other roles), `404` `PluginNotInstalled`, `422` `ValidationError` (also for a config over 64 KB)
+A plugin that the tier of the workspace includes gets its config row on the first update, without being enabled first.
+
+**Errors:** `403` `Forbidden` (other roles), `404` `PluginNotInstalled` (never enabled, and not included in the tier of the workspace), `422` `ValidationError` (also for a config over 64 KB)
 
 ---
 

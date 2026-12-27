@@ -1,5 +1,6 @@
 import vine from '@vinejs/vine'
 import { MAX_TRIAL_DAYS } from '@saas/shared'
+import { includablePlugins } from '#services/subscription_tier_plugins'
 import { MAX_DATABASE_ID } from '#utils/route_id'
 
 const paymentProviders = ['stripe', 'paddle', 'lemonsqueezy', 'polar'] as const
@@ -9,6 +10,11 @@ const databaseId = vine.number().withoutDecimals().positive().max(MAX_DATABASE_I
 // Longest values that the columns hold
 const tierName = vine.string().trim().minLength(1).maxLength(50)
 const providerId = vine.string().minLength(1).maxLength(255)
+// Plugins that a tier includes itself, read from the registry when a request is validated
+const tierPlugins = vine
+  .array(vine.enum(() => includablePlugins().map(({ pluginId }) => pluginId)))
+  .distinct()
+  .optional()
 // Free trial in days; null for none
 const trialDays = vine.number().withoutDecimals().min(1).max(MAX_TRIAL_DAYS).nullable().optional()
 
@@ -67,6 +73,7 @@ export const createTierValidator = vine.compile(
     yearlyDiscountPercent: vine.number().min(0).max(100).optional(),
     features: vine.object({}).allowUnknownProperties().optional(),
     isActive: vine.boolean().optional(),
+    plugins: tierPlugins,
   })
 )
 
@@ -82,6 +89,7 @@ export const updateTierValidator = vine.compile(
     yearlyDiscountPercent: vine.number().min(0).max(100).nullable().optional(),
     features: vine.object({}).allowUnknownProperties().nullable().optional(),
     isActive: vine.boolean().optional(),
+    plugins: tierPlugins,
   })
 )
 

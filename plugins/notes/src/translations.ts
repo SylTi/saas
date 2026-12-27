@@ -27,6 +27,8 @@ const NOTES_EN_CATALOG = {
     'The Notes plugin allows you to create and manage notes for your team.',
   'ui.layout.notEnabledDescription':
     'This plugin is not enabled for your tenant. Enable it to start taking notes.',
+  'ui.layout.notInPlanDescription':
+    'Notes is not included in the plan of your workspace. Upgrade the plan to use it.',
   'ui.layout.enabling': 'Enabling...',
   'ui.layout.enablePlugin': 'Enable Notes Plugin',
   'ui.list.loadErrorToast': 'Failed to load notes',
@@ -111,6 +113,8 @@ export const translations: PluginTranslations = {
       'Le plugin Notes vous permet de créer et de gérer des notes pour votre équipe.',
     'ui.layout.notEnabledDescription':
       "Ce plugin n'est pas activé pour votre espace de travail. Activez-le pour commencer à prendre des notes.",
+    'ui.layout.notInPlanDescription':
+      "Notes n'est pas inclus dans la formule de votre espace de travail. Passez à une formule supérieure pour l'utiliser.",
     'ui.layout.enabling': 'Activation...',
     'ui.layout.enablePlugin': 'Activer le plugin Notes',
     'ui.list.loadErrorToast': 'Impossible de charger les notes',

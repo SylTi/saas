@@ -13,7 +13,7 @@
 
 import type { HttpContext } from '@adonisjs/core/http'
 import type { NextFn } from '@adonisjs/core/types/http'
-import PluginState from '#models/plugin_state'
+import { pluginEnablement } from '#services/plugins/plugin_enablement'
 import {
   checkRequiredFeatures,
   checkRequiredRoles,
@@ -55,7 +55,6 @@ export default class PluginEnforcementMiddleware {
       })
     }
 
-    // Query plugin state for this tenant
     const tenantDb = ctx.tenantDb
     if (!tenantDb) {
       return ctx.response.internalServerError({
@@ -65,17 +64,13 @@ export default class PluginEnforcementMiddleware {
     }
 
     try {
-      const pluginState = await PluginState.query({ client: tenantDb })
-        .where('tenant_id', tenantId)
-        .where('plugin_id', plugin.id)
-        .first()
-
-      if (!pluginState || !pluginState.enabled) {
+      const { enabled, config } = await pluginEnablement.readOne(tenantDb, tenantId, plugin.id)
+      if (!enabled) {
         return refuseDisabledPlugin(ctx, plugin.id)
       }
 
       // 4. Attach plugin context to request
-      ctx.plugin = { ...plugin, state: pluginState }
+      ctx.plugin = { ...plugin, state: { config } }
 
       if (!checkRequiredRoles(ctx, options.roles ?? [])) {
         return
@@ -105,7 +100,7 @@ declare module '@adonisjs/core/http' {
       id: string
       manifest: import('@saas/plugins-core').PluginManifest
       /** Absent on tenantless public routes: no tenant was checked */
-      state?: InstanceType<typeof PluginState>
+      state?: { config: Record<string, unknown> | null }
       /** Public routes: the tenant this plugin was verified to be enabled for */
       tenantId?: number
       grantedCapabilities: string[]

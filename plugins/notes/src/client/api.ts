@@ -5,7 +5,7 @@
  * Uses inline helpers instead of importing from apps/web/lib/api.
  */
 
-import type { PaginatedResponse } from '@saas/shared'
+import type { PaginatedResponse, PluginStatusDTO } from '@saas/shared'
 import type { NoteDTO, NoteListItemDTO } from '../types'
 
 type ApiResponse<T> = {
@@ -14,12 +14,9 @@ type ApiResponse<T> = {
   error?: string
 }
 
-export type PluginStatusDTO = {
-  pluginId: string
-  enabled: boolean
-  version: string
-  installedAt?: string
-  config?: Record<string, unknown>
+/** Whether the workspace can enable the plugin itself: not when its plan decides */
+export function canEnableManually(status: PluginStatusDTO): boolean {
+  return !status.enabled && !status.managedByPlan
 }
 
 function getApiUrl(): string {

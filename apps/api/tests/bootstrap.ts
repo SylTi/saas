@@ -197,6 +197,7 @@ export async function truncateAllTables(): Promise<void> {
     'plugin_purchasable_prices',
     'prices',
     'products',
+    'subscription_tier_plugins',
     'payment_customers',
     'subscriptions',
     'auth_tokens',

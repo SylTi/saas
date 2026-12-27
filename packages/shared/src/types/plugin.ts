@@ -40,6 +40,20 @@ export interface PluginStateDTO {
 }
 
 /**
+ * The state of a plugin for the tenant of the request: GET /api/v1/plugins/:pluginId/status.
+ */
+export interface PluginStatusDTO {
+  pluginId: string
+  enabled: boolean
+  /** A subscription tier includes the plugin: the plan decides, it cannot be enabled by hand */
+  managedByPlan: boolean
+  version: string
+  installedAt?: string
+  /** Only for owners and admins, with its secrets redacted */
+  config?: Record<string, unknown>
+}
+
+/**
  * Plugin state create/update request.
  */
 export interface PluginStateUpdateDTO {

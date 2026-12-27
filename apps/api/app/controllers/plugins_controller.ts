@@ -5,6 +5,7 @@ import PluginState from '#models/plugin_state'
 import { updatePluginConfigValidator, validatePluginConfigSize } from '#validators/plugin'
 import { TENANT_ROLES } from '#constants/roles'
 import { redactSensitiveConfig, restoreRedactedConfig } from '#services/plugins/config_redaction'
+import { pluginEnablement } from '#services/plugins/plugin_enablement'
 import { AuditContext } from '#services/audit_context'
 import { AUDIT_EVENT_TYPES } from '@saas/shared'
 
@@ -52,6 +53,65 @@ function findPlugin(
 }
 
 /**
+ * Refuse to enable or disable a plugin that a subscription tier includes: the tier of the tenant
+ * decides whether it is enabled.
+ *
+ * @returns true once the request is refused
+ */
+async function refuseIfTierGated(
+  { tenant, tenantDb, response }: HttpContext,
+  pluginId: string
+): Promise<boolean> {
+  const { tierGated } = await pluginEnablement.readOne(tenantDb!, tenant!.id, pluginId)
+  if (!tierGated) {
+    return false
+  }
+
+  response.conflict({
+    error: 'PluginManagedByPlan',
+    message: `Plugin "${pluginId}" comes with subscription plans: the plan of this workspace decides whether it is enabled`,
+  })
+  return true
+}
+
+/**
+ * The state of a plugin for the tenant, locked: the whole config is written back, and a key
+ * rotation in between would be undone. A tier enables a plugin without a state: one is created
+ * then, to keep its config. Its enabled column only counts if no tier includes the plugin anymore.
+ */
+async function lockConfigState(
+  { tenant, tenantDb }: HttpContext,
+  pluginId: string
+): Promise<PluginState | null> {
+  const lock = () =>
+    PluginState.query({ client: tenantDb })
+      .where('tenant_id', tenant!.id)
+      .where('plugin_id', pluginId)
+      .forUpdate()
+      .first()
+
+  const state = await lock()
+  const plugin = pluginRegistry.get(pluginId)
+  if (state || !plugin) {
+    return state
+  }
+  const { enabled } = await pluginEnablement.readOne(tenantDb!, tenant!.id, pluginId)
+  if (!enabled) {
+    return null
+  }
+  // A concurrent request may create it first
+  await tenantDb!.rawQuery(
+    `
+    INSERT INTO plugin_states (tenant_id, plugin_id, version, enabled)
+    VALUES (?, ?, ?, false)
+    ON CONFLICT (tenant_id, plugin_id) DO NOTHING
+    `,
+    [tenant!.id, pluginId, plugin.manifest.version]
+  )
+  return lock()
+}
+
+/**
  * Top-level config keys whose value changed. Values stay out of the audit log.
  */
 function getChangedKeys(before: Record<string, unknown>, after: Record<string, unknown>): string[] {
@@ -91,12 +151,14 @@ export default class PluginsController {
       .where('tenant_id', tenant!.id)
       .where('plugin_id', pluginId)
       .first()
+    const { enabled, tierGated } = await pluginEnablement.readOne(tenantDb!, tenant!.id, pluginId)
 
     const canViewConfig = canManagePlugins(tenant!.membership.role)
     return response.json({
       data: {
         pluginId,
-        enabled: state?.enabled ?? false,
+        enabled,
+        managedByPlan: tierGated,
         version: plugin.manifest.version,
         installedAt: state?.installedAt,
         config: canViewConfig ? redactSensitiveConfig(state?.config) : undefined,
@@ -125,6 +187,10 @@ export default class PluginsController {
         error: 'PluginNotActive',
         message: `Plugin "${pluginId}" is not active (status: ${plugin.status})`,
       })
+    }
+
+    if (await refuseIfTierGated(ctx, pluginId)) {
+      return
     }
 
     // Upsert plugin state
@@ -171,6 +237,10 @@ export default class PluginsController {
       return
     }
 
+    if (await refuseIfTierGated(ctx, pluginId)) {
+      return
+    }
+
     // Update plugin state
     const [disabledCount] = await PluginState.query({ client: tenantDb })
       .where('tenant_id', tenant!.id)
@@ -208,13 +278,7 @@ export default class PluginsController {
       data: request.body(),
     })
 
-    // Check if plugin exists and is enabled. Locked: the whole config is written back, and a
-    // key rotation in between would be undone
-    const state = await PluginState.query({ client: tenantDb })
-      .where('tenant_id', tenant!.id)
-      .where('plugin_id', pluginId)
-      .forUpdate()
-      .first()
+    const state = await lockConfigState(ctx, pluginId)
 
     if (!state) {
       return response.notFound({

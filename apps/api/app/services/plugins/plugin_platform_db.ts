@@ -21,7 +21,6 @@ import {
   type PluginHttpContext,
   type PluginPlatformDb,
 } from '@saas/plugins-core'
-import PluginState from '#models/plugin_state'
 import { setTenantOnlyRlsContext } from '#utils/rls_context'
 import {
   followNestedTransactions,
@@ -30,6 +29,7 @@ import {
   settleDispatches,
 } from '#utils/rls_transaction'
 import { pluginCapabilityService } from './plugin_capability_service.js'
+import { pluginEnablement } from './plugin_enablement.js'
 import { trustPluginJobContext } from './routes_registrar.js'
 
 const PLATFORM_CONNECTION = 'plugin_platform_db'
@@ -51,20 +51,16 @@ function platformConnection(): ReturnType<typeof db.connection> {
   return db.connection(PLATFORM_CONNECTION)
 }
 
-async function findEnabledState(
+async function readEnabledConfig(
   trx: TransactionClientContract,
   pluginId: string,
   tenantId: number
-): Promise<PluginState> {
-  const state = await PluginState.query({ client: trx })
-    .where('tenant_id', tenantId)
-    .where('plugin_id', pluginId)
-    .where('enabled', true)
-    .first()
-  if (!state) {
+): Promise<Record<string, unknown> | null> {
+  const { enabled, config } = await pluginEnablement.readOne(trx, tenantId, pluginId)
+  if (!enabled) {
     throw new PluginTenantDisabledError(pluginId, tenantId)
   }
-  return state
+  return config
 }
 
 function tenantTransaction<T>(
@@ -84,14 +80,14 @@ function tenantTransaction<T>(
   return runDetachedFromRequest(() =>
     platformConnection().transaction(async (trx) => {
       await setTenantOnlyRlsContext(trx, tenantId)
-      const state = await findEnabledState(trx, pluginId, tenantId)
+      const config = await readEnabledConfig(trx, pluginId, tenantId)
       const ctx: PluginHttpContext = {
         tenantDb: trx,
         plugin: {
           id: pluginId,
           tenantId,
           grantedCapabilities: pluginRegistry.get(pluginId)?.grantedCapabilities ?? [],
-          state: { config: state.config },
+          state: { config },
         },
       }
       trustPluginJobContext(ctx, tenantId)

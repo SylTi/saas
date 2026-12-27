@@ -3,7 +3,7 @@ import type { Assert } from '@japa/assert'
 import sinon from 'sinon'
 import { HttpContext } from '@adonisjs/core/http'
 import db from '@adonisjs/lucid/services/db'
-import PluginState from '#models/plugin_state'
+import { pluginEnablement } from '#services/plugins/plugin_enablement'
 import { allowEnabledPlugins } from '#services/plugins/plugin_hook_tenant_gate'
 import { createPluginStateService } from '#services/plugins/plugin_state_service'
 
@@ -13,13 +13,17 @@ test.group('allowEnabledPlugins', (group) => {
   const sandbox = sinon.createSandbox()
   group.each.teardown(() => sandbox.restore())
 
-  function stubEnabledPlugins(...pluginIds: string[]): sinon.SinonStub {
-    const query = {
-      select: sandbox.stub().returnsThis(),
-      where: sandbox.stub().returnsThis(),
-      whereIn: sandbox.stub().resolves(pluginIds.map((pluginId) => ({ pluginId }))),
-    }
-    return sandbox.stub(PluginState, 'query').returns(query as never)
+  function stubEnabledPlugins(...enabledIds: string[]): sinon.SinonStub {
+    return sandbox
+      .stub(pluginEnablement, 'read')
+      .callsFake(async (_client, _tenantId, pluginIds) => {
+        const access = (pluginId: string) => ({
+          enabled: enabledIds.includes(pluginId),
+          tierGated: false,
+          config: null,
+        })
+        return new Map(pluginIds.map((pluginId) => [pluginId, access(pluginId)]))
+      })
   }
 
   /** The pool for other tenants. Returns the client that its transactions get */
@@ -66,7 +70,8 @@ test.group('allowEnabledPlugins', (group) => {
 
     assert.deepEqual([...allowed!], ['crm'])
     assert.isTrue(query.calledOnce)
-    assert.strictEqual(query.firstCall.args[0].client, tenantDb)
+    assert.strictEqual(query.firstCall.args[0], tenantDb)
+    assert.deepEqual(query.firstCall.args.slice(1), [7, PLUGIN_IDS])
     assert.isFalse(lookup.connection.called)
   })
 
@@ -78,7 +83,7 @@ test.group('allowEnabledPlugins', (group) => {
     await allowEnabledPlugins({ hookName: 'chat:escalated', tenantId: 8, pluginIds: PLUGIN_IDS })
 
     assertBoundTo(assert, lookup.rawQuery, 8)
-    assert.strictEqual(query.firstCall.args[0].client, lookup)
+    assert.strictEqual(query.firstCall.args[0], lookup)
   })
 
   test('a core action is checked once the request commits', async ({ assert }) => {
@@ -134,7 +139,7 @@ test.group('allowEnabledPlugins', (group) => {
     assert.isTrue(await createPluginStateService('shop').isEnabledForTenant(8))
     assertBoundTo(assert, lookup.rawQuery, 8)
     assert.isFalse(await createPluginStateService('crm').isEnabledForTenant(8))
-    assert.deepEqual(query.firstCall.returnValue.whereIn.firstCall.args, ['plugin_id', ['shop']])
+    assert.deepEqual(query.firstCall.args.slice(1), [8, ['shop']])
   })
 
   test('a plugin is enabled for no invalid tenant', async ({ assert }) => {

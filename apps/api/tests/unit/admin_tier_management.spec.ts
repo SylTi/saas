@@ -5,6 +5,7 @@ import AdminTiersController from '#controllers/admin_tiers_controller'
 import Product from '#models/product'
 import Subscription from '#models/subscription'
 import SubscriptionTier from '#models/subscription_tier'
+import SubscriptionTierPlugin from '#models/subscription_tier_plugin'
 import { systemOps } from '#services/system_operation_service'
 import { createTierValidator, updateTierValidator } from '#validators/admin'
 
@@ -256,6 +257,7 @@ test.group('AdminTiersController responses', (group) => {
     sinon.stub(SubscriptionTier, 'findForUpdateOrFail').resolves(tier)
     sinon.stub(systemOps, 'withSystemContext').callsFake((callback) => callback({} as never))
     sinon.stub(SubscriptionTier, 'query').returns({ orderBy: async () => [tier] } as never)
+    sinon.stub(SubscriptionTierPlugin, 'query').returns({ orderBy: async () => [] } as never)
     const response = { json: sinon.stub(), created: sinon.stub() }
     const request = { validateUsing: async () => ({ slug: 'pro', name: 'Pro' }) }
     const ctx = { params: { id: 2 }, request, response } as never
@@ -266,9 +268,10 @@ test.group('AdminTiersController responses', (group) => {
     await controller.store(ctx)
 
     // Compared as text, so that the order of the keys counts
-    const listed = { ...fields, createdAt: createdAt.toISO(), updatedAt: null }
+    const described = { ...fields, plugins: [], inheritedPlugins: [] }
+    const listed = { ...described, createdAt: createdAt.toISO(), updatedAt: null }
     assert.equal(JSON.stringify(response.json.args[0][0].data), JSON.stringify([listed]))
-    assert.equal(JSON.stringify(response.json.args[1][0].data), JSON.stringify(fields))
-    assert.equal(JSON.stringify(response.created.args[0][0].data), JSON.stringify(fields))
+    assert.equal(JSON.stringify(response.json.args[1][0].data), JSON.stringify(described))
+    assert.equal(JSON.stringify(response.created.args[0][0].data), JSON.stringify(described))
   })
 })

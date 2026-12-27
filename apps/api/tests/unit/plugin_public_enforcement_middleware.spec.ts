@@ -3,7 +3,7 @@ import sinon from 'sinon'
 import type { HttpContext } from '@adonisjs/core/http'
 import db from '@adonisjs/lucid/services/db'
 import { pluginRegistry, type PluginManifest } from '@saas/plugins-core'
-import PluginState from '#models/plugin_state'
+import { pluginEnablement } from '#services/plugins/plugin_enablement'
 import PluginPublicEnforcementMiddleware from '#middleware/plugin_public_enforcement_middleware'
 
 function createManifest(): PluginManifest {
@@ -89,14 +89,11 @@ test.group('PluginPublicEnforcementMiddleware', (group) => {
       grantedCapabilities: ['app:routes'],
     } as never)
 
-    const queryBuilder = {
-      where: sandbox.stub().returnsThis(),
-      first: sandbox.stub().resolves({
-        enabled: true,
-        config: { features: { booking: true } },
-      }),
-    }
-    sandbox.stub(PluginState, 'query').returns(queryBuilder as never)
+    sandbox.stub(pluginEnablement, 'readOne').resolves({
+      enabled: true,
+      tierGated: false,
+      config: { features: { booking: true } },
+    })
     sandbox.stub(db, 'transaction').callsFake(async (callback: any) => {
       const trx = {
         rawQuery: sandbox.stub().resolves({ rows: [] }),
@@ -124,14 +121,10 @@ test.group('PluginPublicEnforcementMiddleware', (group) => {
   }
 
   function stubPluginState(
-    state: { enabled: boolean; config: null } | null,
+    state: { enabled: boolean; config: null; tierGated?: boolean },
     rawQuery = sandbox.stub().resolves({ rows: [] })
   ): sinon.SinonStub {
-    const queryBuilder = {
-      where: sandbox.stub().returnsThis(),
-      first: sandbox.stub().resolves(state),
-    }
-    sandbox.stub(PluginState, 'query').returns(queryBuilder as never)
+    sandbox.stub(pluginEnablement, 'readOne').resolves({ tierGated: false, ...state })
     return sandbox
       .stub(db, 'transaction')
       .callsFake((async (callback: (trx: unknown) => Promise<unknown>) =>
@@ -263,17 +256,19 @@ test.group('PluginPublicEnforcementMiddleware', (group) => {
     assert.equal(transaction.callCount, 7)
   })
 
-  test('refuses a tenant that disabled the plugin', async ({ assert }) => {
-    stubActivePlugin()
-    stubPluginState({ enabled: false, config: null })
-    const ctx = createCtx({ tenantIdParam: '42' })
-    const next = sandbox.stub().resolves()
+  test('refuses a tenant that disabled the plugin, or whose tier does not include it ({tierGated})')
+    .with([{ tierGated: false }, { tierGated: true }])
+    .run(async ({ assert }, { tierGated }) => {
+      stubActivePlugin()
+      stubPluginState({ enabled: false, config: null, tierGated })
+      const ctx = createCtx({ tenantIdParam: '42' })
+      const next = sandbox.stub().resolves()
 
-    await new PluginPublicEnforcementMiddleware().handle(ctx as never, next as never, {
-      guards: ['calendar'],
+      await new PluginPublicEnforcementMiddleware().handle(ctx as never, next as never, {
+        guards: ['calendar'],
+      })
+
+      assert.equal(ctx.response.forbidden.firstCall.args[0].error, 'PluginDisabled')
+      assert.isFalse(next.called)
     })
-
-    assert.equal(ctx.response.forbidden.firstCall.args[0].error, 'PluginDisabled')
-    assert.isFalse(next.called)
-  })
 })

@@ -9,7 +9,7 @@ import { EmptyTableRow } from "@/components/empty-table-row"
 import { LoadError } from "@/components/load-error"
 import { PageSpinner } from "@/components/page-spinner"
 import { useI18n } from "@/contexts/i18n-context"
-import type { SubscriptionTierDTO } from "@saas/shared"
+import type { AdminSubscriptionTierDTO } from "@saas/shared"
 import {
   Table,
   TableBody,
@@ -46,6 +46,8 @@ type TierFormState = {
   quotas: Record<string, string>;
   features: string;
   isActive: boolean;
+  /** Plugins the tier includes itself */
+  plugins: string[];
 };
 
 const defaultFormState: TierFormState = {
@@ -58,6 +60,7 @@ const defaultFormState: TierFormState = {
   quotas: {},
   features: "",
   isActive: true,
+  plugins: [],
 }
 
 const quotaFields = [
@@ -117,10 +120,11 @@ export default function AdminTiersPage(): React.ReactElement {
   const { data: tiers, error: loadError, isLoading, reload } = useLoad("tiers", () =>
     adminBillingApi.listTiers(),
   )
+  const { data: tierPlugins } = useLoad("tier-plugins", () => adminBillingApi.listTierPlugins())
   const { pending, mutate } = useMutation<number>(reload)
   const isSaving = pending !== null
   const [isDialogOpen, setIsDialogOpen] = useState(false)
-  const [editingTier, setEditingTier] = useState<SubscriptionTierDTO | null>(null)
+  const [editingTier, setEditingTier] = useState<AdminSubscriptionTierDTO | null>(null)
   const [formData, setFormData] = useState<TierFormState>(defaultFormState)
 
   const resetForm = (): void => {
@@ -133,7 +137,7 @@ export default function AdminTiersPage(): React.ReactElement {
     setIsDialogOpen(true)
   }
 
-  const openEditDialog = (tier: SubscriptionTierDTO): void => {
+  const openEditDialog = (tier: AdminSubscriptionTierDTO): void => {
     const quotaSource =
       tier.features &&
       typeof tier.features === "object" &&
@@ -157,6 +161,7 @@ export default function AdminTiersPage(): React.ReactElement {
       ),
       features: tier.features ? JSON.stringify(tier.features, null, 2) : "",
       isActive: tier.isActive,
+      plugins: tier.plugins,
     })
     setIsDialogOpen(true)
   }
@@ -170,6 +175,7 @@ export default function AdminTiersPage(): React.ReactElement {
     yearlyDiscountPercent?: number | null;
     features?: Record<string, unknown> | null;
     isActive?: boolean;
+    plugins: string[];
   } | null => {
     // Number("") is 0, the level of tenants that do not pay
     if (!formData.level.trim()) {
@@ -228,6 +234,7 @@ export default function AdminTiersPage(): React.ReactElement {
         : null,
       features,
       isActive: formData.isActive,
+      plugins: formData.plugins,
     }
   }
 
@@ -256,6 +263,7 @@ export default function AdminTiersPage(): React.ReactElement {
           yearlyDiscountPercent: payload.yearlyDiscountPercent ?? undefined,
           features: payload.features ?? undefined,
           isActive: payload.isActive ?? true,
+          plugins: payload.plugins,
         })
     }
 
@@ -270,7 +278,7 @@ export default function AdminTiersPage(): React.ReactElement {
     })
   }
 
-  const handleToggleActive = async (tier: SubscriptionTierDTO): Promise<void> => {
+  const handleToggleActive = async (tier: AdminSubscriptionTierDTO): Promise<void> => {
     await mutate(tier.id, {
       request: () => adminBillingApi.updateTier(tier.id, { isActive: !tier.isActive }),
       success: t(tier.isActive ? "adminTiers.disabledSuccess" : "adminTiers.enabledSuccess"),
@@ -278,7 +286,7 @@ export default function AdminTiersPage(): React.ReactElement {
     })
   }
 
-  const handleDelete = async (tier: SubscriptionTierDTO): Promise<void> => {
+  const handleDelete = async (tier: AdminSubscriptionTierDTO): Promise<void> => {
     if (!confirm(t("adminTiers.confirmDelete", { name: tier.name }))) {
       return
     }
@@ -288,6 +296,20 @@ export default function AdminTiersPage(): React.ReactElement {
       success: t("adminTiers.deleteSuccess"),
       error: t("adminTiers.deleteError"),
     })
+  }
+
+  // Plugins that the edited tier includes through a tier of a lower level
+  const inheritedFrom = new Map(
+    (editingTier?.inheritedPlugins ?? []).map(({ pluginId, fromTier }) => [pluginId, fromTier.name]),
+  )
+
+  const togglePlugin = (pluginId: string, checked: boolean): void => {
+    setFormData((prev) => ({
+      ...prev,
+      plugins: checked
+        ? [...prev.plugins, pluginId]
+        : prev.plugins.filter((id) => id !== pluginId),
+    }))
   }
 
   if (isLoading) {
@@ -525,6 +547,35 @@ export default function AdminTiersPage(): React.ReactElement {
                 placeholder={t("adminTiers.featuresPlaceholder")}
               />
             </div>
+            <fieldset className="grid gap-2">
+              <legend className="text-sm font-medium">{t("adminTiers.fieldPlugins")}</legend>
+              <p className="text-xs text-muted-foreground">{t("adminTiers.pluginsHint")}</p>
+              {!tierPlugins?.length ? (
+                <p className="text-sm text-muted-foreground">{t("adminTiers.noPlugins")}</p>
+              ) : (
+                tierPlugins.map(({ pluginId, displayName }) => {
+                  const inheritedTier = inheritedFrom.get(pluginId)
+                  const inputId = `tier-plugin-${pluginId}`
+                  return (
+                    <div key={pluginId} className="flex items-center gap-2">
+                      <input
+                        id={inputId}
+                        type="checkbox"
+                        checked={inheritedTier !== undefined || formData.plugins.includes(pluginId)}
+                        disabled={inheritedTier !== undefined}
+                        onChange={(event) => togglePlugin(pluginId, event.target.checked)}
+                      />
+                      <Label htmlFor={inputId}>{displayName}</Label>
+                      {inheritedTier !== undefined && (
+                        <span className="text-xs text-muted-foreground">
+                          {t("adminTiers.pluginInherited", { tier: inheritedTier })}
+                        </span>
+                      )}
+                    </div>
+                  )
+                })
+              )}
+            </fieldset>
           </div>
           <DialogFooter>
             <Button
