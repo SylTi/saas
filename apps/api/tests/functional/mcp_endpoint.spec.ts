@@ -3,6 +3,7 @@ import request from 'supertest'
 import type Tenant from '#models/tenant'
 import type User from '#models/user'
 import { authTokenService } from '#services/auth_tokens/auth_token_service'
+import { isCsrfExemptRoute } from '#utils/csrf_exempt_routes'
 import { truncateAllTables } from '../bootstrap.js'
 import { MCP_ENDPOINT as ENDPOINT, connectAssistant, rpc, useAppUrl } from './helpers/mcp_oauth.js'
 import { setPluginEnabled } from './helpers/plugin_fixtures.js'
@@ -130,6 +131,16 @@ test.group('MCP endpoint', (group) => {
       .set('X-Tenant-ID', String(tenant.id))
       .send({ jsonrpc: '2.0', id: 1, method: 'tools/list' })
     assert.equal(session.status, 401)
+    assert.include(session.headers['www-authenticate'], 'resource_metadata=')
+  })
+
+  test('the endpoint skips CSRF, so a client without a token gets the 401 challenge', ({
+    assert,
+  }) => {
+    // CSRF is off in tests: check the exemption the production shield applies
+    for (const method of ['POST', 'GET', 'DELETE']) {
+      assert.isTrue(isCsrfExemptRoute(ENDPOINT, method), method)
+    }
   })
 
   test('batches, GET and DELETE are refused', async ({ assert }) => {
