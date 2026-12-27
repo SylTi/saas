@@ -412,14 +412,15 @@ export default function AdminTiersPage(): React.ReactElement {
       </Card>
 
       <Dialog open={isDialogOpen} onOpenChange={setIsDialogOpen}>
-        <DialogContent className="max-w-2xl">
+        <DialogContent className="max-w-2xl grid-rows-[auto_minmax(0,1fr)_auto] overflow-hidden">
           <DialogHeader>
             <DialogTitle>{editingTier ? t("adminTiers.editTier") : t("adminTiers.createTier")}</DialogTitle>
             <DialogDescription>
               {t("adminTiers.dialogDescription")}
             </DialogDescription>
           </DialogHeader>
-          <div className="grid gap-4">
+          {/* The fields scroll between the header and the footer, which stay on screen */}
+          <div className="-mx-6 -my-1 grid gap-4 overflow-y-auto px-6 py-1">
             <div className="grid gap-2">
               <Label htmlFor="tier-name">{t("adminTiers.fieldName")}</Label>
               <Input

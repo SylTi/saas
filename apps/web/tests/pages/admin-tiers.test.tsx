@@ -247,6 +247,18 @@ describe('admin tiers', () => {
     )
   })
 
+  it('scrolls the fields between a title and buttons that stay on screen', async () => {
+    render(<AdminTiersPage />)
+    fireEvent.click(await screen.findByRole('button', { name: 'adminTiers.newTier' }))
+    const dialog = screen.getByRole('dialog')
+    const fields = screen.getByLabelText('AI assistants').closest('.overflow-y-auto')
+
+    expect(dialog).toHaveClass('max-h-[calc(100%-2rem)]', 'grid-rows-[auto_minmax(0,1fr)_auto]')
+    expect(fields?.parentElement).toBe(dialog)
+    expect(fields).not.toContainElement(screen.getByText('adminTiers.createTier'))
+    expect(fields).not.toContainElement(screen.getByRole('button', { name: 'adminTiers.saveTier' }))
+  })
+
   it('says when no plugin can be included', async () => {
     billing.listTierPlugins.mockResolvedValue([])
     render(<AdminTiersPage />)
