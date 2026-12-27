@@ -9,12 +9,12 @@ import db from '@adonisjs/lucid/services/db'
 import logger from '@adonisjs/core/services/logger'
 import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
 import { hookRegistry, pluginRegistry, type PluginJobContext } from '@saas/plugins-core'
-import PluginState from '#models/plugin_state'
 import { systemOps } from '#services/system_operation_service'
 import { trackBackgroundWork, waitForBackgroundWork } from '#utils/background_work'
 import { createConcurrencyLimit } from '#utils/concurrency_limit'
 import { setTenantOnlyRlsContext } from '#utils/rls_context'
 import { runInRlsTransaction } from '#utils/rls_transaction'
+import { pluginEnablement } from './plugin_enablement.js'
 import type { PluginJob } from './plugin_job_registry.js'
 import { createPluginContext, trustPluginJobContext } from './routes_registrar.js'
 
@@ -207,13 +207,7 @@ async function tryTenant(job: PluginJob, tenantId: number, timeLimitMs: number):
  * must not be left out every time.
  */
 async function listEnabledTenants(pluginId: string): Promise<number[]> {
-  return systemOps.withSystemContext(async (trx) => {
-    const states = await PluginState.query({ client: trx })
-      .where('plugin_id', pluginId)
-      .where('enabled', true)
-      .orderByRaw('random()')
-    return states.map((state) => state.tenantId)
-  })
+  return systemOps.withSystemContext((trx) => pluginEnablement.listEnabledTenants(trx, pluginId))
 }
 
 async function runForTenant(
@@ -224,20 +218,16 @@ async function runForTenant(
 ): Promise<void> {
   // The handler may wait for an outbound request. The time limit bounds it instead.
   await allowIdleTransaction(trx)
-  // Read again: the tenant may have disabled the plugin since the run started
-  const state = await PluginState.query({ client: trx })
-    .where('tenant_id', tenantId)
-    .where('plugin_id', job.pluginId)
-    .where('enabled', true)
-    .first()
-  if (!state) {
+  // Read again: the tenant may have disabled the plugin, or changed tier, since the run started
+  const { enabled, config } = await pluginEnablement.readOne(trx, tenantId, job.pluginId)
+  if (!enabled) {
     return
   }
   const { rows } = await trx.rawQuery<{ rows: Array<{ pid: number }> }>(
     'SELECT pg_backend_pid() AS pid'
   )
   try {
-    await Promise.race([job.handler(createJobContext(job, state, trx)), limit.expired])
+    await Promise.race([job.handler(createJobContext(job, tenantId, config, trx)), limit.expired])
   } catch (error) {
     if (limit.passed) {
       await endConnection(rows[0].pid)
@@ -263,7 +253,8 @@ async function endConnection(pid: number): Promise<void> {
 
 function createJobContext(
   { pluginId, name }: PluginJob,
-  { tenantId, config }: PluginState,
+  tenantId: number,
+  config: Record<string, unknown> | null,
   tenantDb: TransactionClientContract
 ): PluginJobContext {
   const context: PluginJobContext = {

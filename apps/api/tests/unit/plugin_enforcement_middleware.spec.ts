@@ -2,7 +2,7 @@ import { test } from '@japa/runner'
 import sinon from 'sinon'
 import { pluginRegistry, type PluginManifest } from '@saas/plugins-core'
 import PluginEnforcementMiddleware from '#middleware/plugin_enforcement_middleware'
-import PluginState from '#models/plugin_state'
+import { pluginEnablement } from '#services/plugins/plugin_enablement'
 
 function createManifest(): PluginManifest {
   return {
@@ -43,12 +43,8 @@ function createCtx(config: Record<string, unknown> | null) {
 function stubPluginStateQuery(
   sandbox: sinon.SinonSandbox,
   pluginState: { enabled: boolean; config: Record<string, unknown> | null }
-): void {
-  const queryBuilder = {
-    where: sandbox.stub().returnsThis(),
-    first: sandbox.stub().resolves(pluginState),
-  }
-  sandbox.stub(PluginState, 'query').returns(queryBuilder as never)
+): sinon.SinonStub {
+  return sandbox.stub(pluginEnablement, 'readOne').resolves({ ...pluginState, tierGated: false })
 }
 
 test.group('PluginEnforcementMiddleware feature gates', (group) => {
@@ -109,6 +105,60 @@ test.group('PluginEnforcementMiddleware feature gates', (group) => {
     assert.isTrue(next.calledOnce)
     assert.exists((ctx as { plugin?: { id: string } }).plugin)
     assert.equal((ctx as { plugin?: { id: string } }).plugin?.id, 'collab')
+  })
+})
+
+test.group('PluginEnforcementMiddleware tenant enablement', (group) => {
+  const sandbox = sinon.createSandbox()
+
+  group.each.teardown(() => {
+    sandbox.restore()
+  })
+
+  function stubActivePlugin(): void {
+    sandbox.stub(pluginRegistry, 'get').returns({
+      manifest: createManifest(),
+      status: 'active',
+      grantedCapabilities: [],
+    } as never)
+  }
+
+  test('asks the plugin enablement, in the transaction of the request', async ({ assert }) => {
+    const ctx = createCtx({ region: 'eu' })
+    stubActivePlugin()
+    const readOne = stubPluginStateQuery(sandbox, ctx.pluginState)
+    const next = sandbox.stub().resolves()
+
+    await new PluginEnforcementMiddleware().handle(ctx as never, next as never, {
+      guards: ['collab'],
+    })
+
+    assert.deepEqual(readOne.firstCall.args, [ctx.tenantDb, 7, 'collab'])
+    assert.isTrue(next.calledOnce)
+    assert.deepEqual((ctx as { plugin?: { state?: unknown } }).plugin?.state, {
+      config: { region: 'eu' },
+    })
+  })
+
+  test('refuses a plugin that is not enabled for the tenant, by its tier or its state', async ({
+    assert,
+  }) => {
+    const ctx = createCtx(null)
+    stubActivePlugin()
+    sandbox
+      .stub(pluginEnablement, 'readOne')
+      .resolves({ enabled: false, tierGated: true, config: { region: 'eu' } })
+    const next = sandbox.stub().resolves()
+
+    await new PluginEnforcementMiddleware().handle(ctx as never, next as never, {
+      guards: ['collab'],
+    })
+
+    assert.deepEqual(ctx.response.forbidden.firstCall.args[0], {
+      error: 'PluginDisabled',
+      message: 'Plugin "collab" is not enabled for this tenant',
+    })
+    assert.isFalse(next.called)
   })
 })
 

@@ -142,6 +142,7 @@ router
 
         // Subscription Tiers Management
         router.get('/tiers', [AdminTiersController, 'index'])
+        router.get('/tiers/plugins', [AdminTiersController, 'plugins'])
         router.post('/tiers', [AdminTiersController, 'store'])
         router.put('/tiers/:id', [AdminTiersController, 'update'])
         router.delete('/tiers/:id', [AdminTiersController, 'destroy'])

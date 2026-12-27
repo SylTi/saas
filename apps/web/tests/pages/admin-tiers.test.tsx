@@ -8,11 +8,16 @@ import { SKELETON_TRANSLATIONS } from '@/lib/i18n/skeleton-translations'
 const { billing, i18n } = vi.hoisted(() => ({
   billing: {
     listTiers: vi.fn(),
+    listTierPlugins: vi.fn(),
     createTier: vi.fn(),
     updateTier: vi.fn(),
     deleteTier: vi.fn(),
   },
-  i18n: { locale: 'en-US', t: (key: string): string => key },
+  i18n: {
+    locale: 'en-US',
+    t: (key: string, values?: Record<string, unknown>): string =>
+      values ? `${key}(${Object.values(values).join(',')})` : key,
+  },
 }))
 
 vi.mock('@/lib/api', async (importOriginal) => ({
@@ -23,7 +28,7 @@ vi.mock('@/contexts/i18n-context', () => ({ useI18n: () => i18n }))
 vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }))
 
 function tier(id: number, name: string, isActive = true): Record<string, unknown> {
-  return { id, name, slug: name.toLowerCase(), level: id, isActive }
+  return { id, name, slug: name.toLowerCase(), level: id, isActive, plugins: [], inheritedPlugins: [] }
 }
 
 async function tierRow(name: string): Promise<HTMLElement> {
@@ -38,6 +43,10 @@ describe('admin tiers', () => {
   beforeEach(() => {
     vi.resetAllMocks()
     billing.listTiers.mockResolvedValue([tier(1, 'Basic'), tier(2, 'Pro')])
+    billing.listTierPlugins.mockResolvedValue([
+      { pluginId: 'mcp', displayName: 'AI assistants' },
+      { pluginId: 'notes', displayName: 'Notes' },
+    ])
     billing.updateTier.mockResolvedValue(undefined)
     billing.deleteTier.mockResolvedValue(undefined)
   })
@@ -178,5 +187,71 @@ describe('admin tiers', () => {
 
     await waitFor(() => expect(toast.error).toHaveBeenCalledExactlyOnceWith(reason))
     expect(billing.updateTier).toHaveBeenCalledWith(2, expect.objectContaining({ level: 0 }))
+  })
+
+  it('shows the plugins inherited from a lower tier as included and locked, and saves only its own', async () => {
+    billing.listTiers.mockResolvedValue([
+      { ...tier(1, 'Basic'), plugins: ['mcp'] },
+      {
+        ...tier(2, 'Pro'),
+        inheritedPlugins: [{ pluginId: 'mcp', fromTier: { id: 1, slug: 'basic', name: 'Basic' } }],
+      },
+    ])
+    render(<AdminTiersPage />)
+    fireEvent.click(within(await tierRow('Pro')).getByRole('button', { name: 'adminTiers.edit' }))
+
+    const inherited = screen.getByLabelText('AI assistants')
+    expect(inherited).toBeChecked()
+    expect(inherited).toBeDisabled()
+    expect(screen.getByText('adminTiers.pluginInherited(Basic)')).toBeInTheDocument()
+    const own = screen.getByLabelText('Notes')
+    expect(own).not.toBeChecked()
+    expect(own).toBeEnabled()
+
+    fireEvent.click(own)
+    fireEvent.click(screen.getByRole('button', { name: 'adminTiers.saveTier' }))
+
+    await waitFor(() => expect(billing.updateTier).toHaveBeenCalledTimes(1))
+    expect(billing.updateTier.mock.calls[0][1].plugins).toEqual(['notes'])
+  })
+
+  it('a tier that inherits nothing can drop the plugins it includes', async () => {
+    billing.listTiers.mockResolvedValue([{ ...tier(1, 'Basic'), plugins: ['mcp'] }])
+    render(<AdminTiersPage />)
+    fireEvent.click(within(await tierRow('Basic')).getByRole('button', { name: 'adminTiers.edit' }))
+
+    const included = screen.getByLabelText('AI assistants')
+    expect(included).toBeChecked()
+    expect(included).toBeEnabled()
+    expect(screen.queryByText(/adminTiers.pluginInherited/)).not.toBeInTheDocument()
+
+    fireEvent.click(included)
+    fireEvent.click(screen.getByRole('button', { name: 'adminTiers.saveTier' }))
+
+    await waitFor(() => expect(billing.updateTier).toHaveBeenCalledTimes(1))
+    expect(billing.updateTier.mock.calls[0][1].plugins).toEqual([])
+  })
+
+  it('creates a tier with the plugins it includes', async () => {
+    billing.createTier.mockResolvedValue(undefined)
+    render(<AdminTiersPage />)
+    fireEvent.click(await screen.findByRole('button', { name: 'adminTiers.newTier' }))
+    enter('adminTiers.fieldName', 'Max')
+    enter('adminTiers.fieldSlug', 'max')
+    enter('adminTiers.fieldLevel', '3')
+    fireEvent.click(screen.getByLabelText('AI assistants'))
+    fireEvent.click(screen.getByRole('button', { name: 'adminTiers.saveTier' }))
+
+    await waitFor(() =>
+      expect(billing.createTier).toHaveBeenCalledWith(expect.objectContaining({ plugins: ['mcp'] })),
+    )
+  })
+
+  it('says when no plugin can be included', async () => {
+    billing.listTierPlugins.mockResolvedValue([])
+    render(<AdminTiersPage />)
+    fireEvent.click(await screen.findByRole('button', { name: 'adminTiers.newTier' }))
+
+    expect(screen.getByText('adminTiers.noPlugins')).toBeInTheDocument()
   })
 })

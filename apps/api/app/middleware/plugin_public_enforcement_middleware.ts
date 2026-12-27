@@ -1,13 +1,13 @@
 import type { HttpContext } from '@adonisjs/core/http'
 import type { NextFn } from '@adonisjs/core/types/http'
 import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
-import PluginState from '#models/plugin_state'
 import {
   checkRequiredFeatures,
   isMissingPluginStatesTable,
   refuseDisabledPlugin,
   resolveActivePlugin,
 } from '#services/plugins/plugin_request_gate'
+import { pluginEnablement, type PluginAccess } from '#services/plugins/plugin_enablement'
 import { createConcurrencyLimit } from '#utils/concurrency_limit'
 import { runRequestTransaction } from '#utils/request_transaction'
 import { setTenantOnlyRlsContext } from '#utils/rls_context'
@@ -34,16 +34,13 @@ function resolveTenantIdHint(ctx: HttpContext): number | null {
   return parseDatabaseId(ctx.request.cookie('tenant_id'))
 }
 
-async function findPluginState(
+async function readAccess(
   trx: TransactionClientContract,
   tenantId: number,
   pluginId: string
-): Promise<PluginState | null> {
+): Promise<PluginAccess | null> {
   try {
-    return await PluginState.query({ client: trx })
-      .where('tenant_id', tenantId)
-      .where('plugin_id', pluginId)
-      .first()
+    return await pluginEnablement.readOne(trx, tenantId, pluginId)
   } catch (error) {
     if (isMissingPluginStatesTable(error)) {
       return null
@@ -85,12 +82,12 @@ export default class PluginPublicEnforcementMiddleware {
       runRequestTransaction(ctx, async (trx) => {
         await setTenantOnlyRlsContext(trx, tenantId)
 
-        const pluginState = await findPluginState(trx, tenantId, plugin.id)
-        if (!pluginState?.enabled) {
+        const access = await readAccess(trx, tenantId, plugin.id)
+        if (!access?.enabled) {
           return refuseDisabledPlugin(ctx, plugin.id)
         }
 
-        ctx.plugin = { ...plugin, state: pluginState, tenantId }
+        ctx.plugin = { ...plugin, state: { config: access.config }, tenantId }
         if (!(await checkRequiredFeatures(ctx, plugin, requiredFeatures))) {
           return
         }

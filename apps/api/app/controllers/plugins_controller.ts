@@ -5,6 +5,7 @@ import PluginState from '#models/plugin_state'
 import { updatePluginConfigValidator, validatePluginConfigSize } from '#validators/plugin'
 import { TENANT_ROLES } from '#constants/roles'
 import { redactSensitiveConfig, restoreRedactedConfig } from '#services/plugins/config_redaction'
+import { pluginEnablement } from '#services/plugins/plugin_enablement'
 import { AuditContext } from '#services/audit_context'
 import { AUDIT_EVENT_TYPES } from '@saas/shared'
 
@@ -52,6 +53,53 @@ function findPlugin(
 }
 
 /**
+ * Refuse to enable or disable a plugin that a subscription tier includes: the tier of the tenant
+ * decides whether it is enabled.
+ *
+ * @returns true once the request is refused
+ */
+async function refuseIfTierGated(
+  { tenant, tenantDb, response }: HttpContext,
+  pluginId: string
+): Promise<boolean> {
+  const { tierGated } = await pluginEnablement.readOne(tenantDb!, tenant!.id, pluginId)
+  if (!tierGated) {
+    return false
+  }
+
+  response.conflict({
+    error: 'PluginManagedByPlan',
+    message: `Plugin "${pluginId}" comes with subscription plans: the plan of this workspace decides whether it is enabled`,
+  })
+  return true
+}
+
+/**
+ * The row to keep the config of a plugin in, when a tier enables the plugin for the tenant
+ * without one. Its enabled column only counts if no tier includes the plugin anymore.
+ */
+async function newTierGatedState(
+  { tenant, tenantDb }: HttpContext,
+  pluginId: string
+): Promise<PluginState | null> {
+  const plugin = pluginRegistry.get(pluginId)
+  if (!plugin) {
+    return null
+  }
+  const { enabled } = await pluginEnablement.readOne(tenantDb!, tenant!.id, pluginId)
+  if (!enabled) {
+    return null
+  }
+  return new PluginState().fill({
+    tenantId: tenant!.id,
+    pluginId,
+    version: plugin.manifest.version,
+    enabled: false,
+    config: null,
+  })
+}
+
+/**
  * Top-level config keys whose value changed. Values stay out of the audit log.
  */
 function getChangedKeys(before: Record<string, unknown>, after: Record<string, unknown>): string[] {
@@ -91,12 +139,13 @@ export default class PluginsController {
       .where('tenant_id', tenant!.id)
       .where('plugin_id', pluginId)
       .first()
+    const { enabled } = await pluginEnablement.readOne(tenantDb!, tenant!.id, pluginId)
 
     const canViewConfig = canManagePlugins(tenant!.membership.role)
     return response.json({
       data: {
         pluginId,
-        enabled: state?.enabled ?? false,
+        enabled,
         version: plugin.manifest.version,
         installedAt: state?.installedAt,
         config: canViewConfig ? redactSensitiveConfig(state?.config) : undefined,
@@ -125,6 +174,10 @@ export default class PluginsController {
         error: 'PluginNotActive',
         message: `Plugin "${pluginId}" is not active (status: ${plugin.status})`,
       })
+    }
+
+    if (await refuseIfTierGated(ctx, pluginId)) {
+      return
     }
 
     // Upsert plugin state
@@ -171,6 +224,10 @@ export default class PluginsController {
       return
     }
 
+    if (await refuseIfTierGated(ctx, pluginId)) {
+      return
+    }
+
     // Update plugin state
     const [disabledCount] = await PluginState.query({ client: tenantDb })
       .where('tenant_id', tenant!.id)
@@ -210,11 +267,12 @@ export default class PluginsController {
 
     // Check if plugin exists and is enabled. Locked: the whole config is written back, and a
     // key rotation in between would be undone
-    const state = await PluginState.query({ client: tenantDb })
-      .where('tenant_id', tenant!.id)
-      .where('plugin_id', pluginId)
-      .forUpdate()
-      .first()
+    const state =
+      (await PluginState.query({ client: tenantDb })
+        .where('tenant_id', tenant!.id)
+        .where('plugin_id', pluginId)
+        .forUpdate()
+        .first()) ?? (await newTierGatedState(ctx, pluginId))
 
     if (!state) {
       return response.notFound({

@@ -610,7 +610,7 @@ export function register({ jobs }: ServerPluginContext): void {
 }
 ```
 
-A run calls the handler once for each tenant that has the plugin enabled, for up to 4 tenants at the same time. The handler receives a `PluginJobContext`:
+A run calls the handler once for each tenant that has the plugin enabled (by its tier for a [tier-gated plugin](#plugins-included-in-subscription-tiers)), for up to 4 tenants at the same time. The handler receives a `PluginJobContext`:
 
 | Property | Content |
 |----------|---------|
@@ -734,6 +734,22 @@ routes.get('/limits', async (ctx) => {
 
 The `notes` plugin is a working example: it sells `notes-credits-100`, credits it in `plugin_notes_credit_balances`, claws it back on refund (`plugins/notes/src/credits.ts`), and exposes `GET /credits` and `POST /credits/checkout`. The test seed maps the pack to a price on every provider and records one paid purchase for the `test-team` tenant.
 
+
+## Plugins Included in Subscription Tiers
+
+An administrator can include a plugin in a subscription tier, on the Tiers page of the admin area or with `PUT /api/v1/admin/tiers/:id` (`{ "plugins": ["my-plugin"] }`). Every tier of a higher `level` includes it too. Any registered plugin can be included, except the main-app plugin, which every workspace has.
+
+A plugin that at least one tier includes is **tier-gated**. The current tier of the workspace (the tier of its active subscription, else the free tier) decides whether it is enabled:
+
+- On that tier or a higher one, the plugin is enabled, without a manual enable and without a `plugin_states` row.
+- Below it, the plugin is off, even if the workspace enabled it before. `POST /api/v1/plugins/:pluginId/enable` and `/disable` answer `409 PluginManagedByPlan`.
+- A downgrade turns it off and an upgrade turns it back on, at the next check. Its data and its config stay.
+
+A plugin that no tier includes keeps the per-workspace behaviour: it is enabled by its `plugin_states` row, through the enable endpoint.
+
+Every check reads the rule from the same place (`apps/api/app/services/plugins/plugin_enablement.ts`): the route middlewares, the hooks, the background jobs, `pluginState.isEnabledForTenant()`, `platformDb.tenantTransaction()` and the status endpoint. Your plugin does not need to read the tier itself. Its config stays in `plugin_states`: `PUT /api/v1/plugins/:pluginId/config` creates the row of a tier-gated plugin the first time, and `plugin.state.config` is `null` until then.
+
+Including a plugin in a tier changes who can use it, not what it can do: its capabilities and `requiredFeatures` apply as before. To change what a plugin offers by plan, read the plan with [`billing.getSubscription()`](#reading-the-tenants-plan-appbillingread).
 ## Authorization
 
 ### Registering an Authz Resolver
@@ -1078,7 +1094,7 @@ A hook dispatched for a tenant only reaches the plugins enabled for that tenant.
 
 - Without a tenant (`app:*`, `auth:logged_out`, `auth:mfa_verified`, `auth:password_reset`, a `null` `tenantId`), every handler runs.
 - `team:deleted` reaches every plugin, because the plugin states are deleted with the tenant.
-- No plugin is enabled yet for a new tenant, so `team:created` and the `auth:registered` of its owner only reach [tenantless listeners](#tenantless-listeners).
+- A new tenant only has the plugins that its tier includes (see [Plugins Included in Subscription Tiers](#plugins-included-in-subscription-tiers)), so `team:created` and the `auth:registered` of its owner only reach those and [tenantless listeners](#tenantless-listeners).
 
 ### Tenantless listeners
 

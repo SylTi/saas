@@ -5,7 +5,7 @@ import db from '@adonisjs/lucid/services/db'
 import { pluginRegistry, type PluginManifest } from '@saas/plugins-core'
 import PluginEnforcementMiddleware from '#middleware/plugin_enforcement_middleware'
 import PluginPublicEnforcementMiddleware from '#middleware/plugin_public_enforcement_middleware'
-import PluginState from '#models/plugin_state'
+import { pluginEnablement } from '#services/plugins/plugin_enablement'
 
 const MANIFEST: PluginManifest = {
   pluginId: 'calendar',
@@ -63,9 +63,8 @@ for (const { name, Middleware } of MIDDLEWARES) {
       sandbox.stub(pluginRegistry, 'get').returns((plugin ?? undefined) as never)
     }
 
-    function stubState(first: sinon.SinonStub): void {
-      const query = { where: sandbox.stub().returnsThis(), first }
-      sandbox.stub(PluginState, 'query').returns(query as never)
+    function stubAccess(readOne: sinon.SinonStub): void {
+      sandbox.stub(pluginEnablement, 'readOne').callsFake(readOne)
       sandbox
         .stub(db, 'transaction')
         .callsFake((async (callback: (trx: unknown) => Promise<unknown>) =>
@@ -124,19 +123,25 @@ for (const { name, Middleware } of MIDDLEWARES) {
         assert.isUndefined(ctx.plugin)
       })
 
-    test('answers PluginDisabled when the state is {name}')
+    test('answers PluginDisabled when the plugin is {name}')
       .with([
-        { name: 'absent', load: () => sinon.stub().resolves(null) },
-        { name: 'off', load: () => sinon.stub().resolves({ enabled: false, config: null }) },
         {
-          name: 'in a table that does not exist yet',
+          name: 'disabled by its state',
+          load: () => sinon.stub().resolves({ enabled: false, tierGated: false, config: null }),
+        },
+        {
+          name: 'not included in the tier of the tenant',
+          load: () => sinon.stub().resolves({ enabled: false, tierGated: true, config: null }),
+        },
+        {
+          name: 'stored in a table that does not exist yet',
           load: () =>
             sinon.stub().rejects(new Error('x - relation "plugin_states" does not exist')),
         },
       ])
       .run(async ({ assert }, { load }) => {
         stubPlugin('active')
-        stubState(load())
+        stubAccess(load())
         const { ctx, replies } = createCtx(name)
         const next = sandbox.stub().resolves()
 
@@ -149,7 +154,7 @@ for (const { name, Middleware } of MIDDLEWARES) {
 
     test('lets other database errors through', async ({ assert }) => {
       stubPlugin('active')
-      stubState(sandbox.stub().rejects(new Error('connection lost')))
+      stubAccess(sandbox.stub().rejects(new Error('connection lost')))
       const { ctx, replies } = createCtx(name)
 
       await assert.rejects(
@@ -161,7 +166,7 @@ for (const { name, Middleware } of MIDDLEWARES) {
 
     test('names the first disabled feature', async ({ assert }) => {
       stubPlugin('active')
-      stubState(sandbox.stub().resolves({ enabled: true, config: null }))
+      stubAccess(sandbox.stub().resolves({ enabled: true, tierGated: false, config: null }))
       const { ctx, replies } = createCtx(name)
       const next = sandbox.stub().resolves()
 
@@ -183,9 +188,8 @@ for (const { name, Middleware } of MIDDLEWARES) {
     })
 
     test('admits an enabled plugin and exposes it to the handler', async ({ assert }) => {
-      const state = { enabled: true, config: null }
       stubPlugin('active')
-      stubState(sandbox.stub().resolves(state))
+      stubAccess(sandbox.stub().resolves({ enabled: true, tierGated: true, config: null }))
       const { ctx, replies } = createCtx(name)
       const next = sandbox.stub().resolves()
 
@@ -199,7 +203,7 @@ for (const { name, Middleware } of MIDDLEWARES) {
       assert.deepEqual(ctx.plugin as unknown, {
         id: 'calendar',
         manifest: MANIFEST,
-        state,
+        state: { config: null },
         grantedCapabilities: ['app:routes'],
         ...(name === 'public' ? { tenantId: 7 } : {}),
       })

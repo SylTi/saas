@@ -6,8 +6,8 @@
  */
 
 import { ACTION_HOOKS, type HookTenantGate } from '@saas/plugins-core'
-import PluginState from '#models/plugin_state'
 import { waitForCommit } from '#utils/rls_transaction'
+import { pluginEnablement } from './plugin_enablement.js'
 import { isDetachedAction } from './plugin_hook_capabilities.js'
 import { readPluginStates } from './plugin_state_lookup.js'
 
@@ -36,11 +36,7 @@ export async function findEnabledPlugins(
   pluginIds: string[]
 ): Promise<ReadonlySet<string>> {
   return readPluginStates(tenantId, async (client) => {
-    const states = await PluginState.query({ client })
-      .select('plugin_id')
-      .where('tenant_id', tenantId)
-      .where('enabled', true)
-      .whereIn('plugin_id', pluginIds)
-    return new Set(states.map((state) => state.pluginId))
+    const access = await pluginEnablement.read(client, tenantId, pluginIds)
+    return new Set(pluginIds.filter((pluginId) => access.get(pluginId)?.enabled))
   })
 }

@@ -1,9 +1,15 @@
 import type { HttpContext } from '@adonisjs/core/http'
 import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
+import type { AdminSubscriptionTierDTO } from '@saas/shared'
 import Product from '#models/product'
 import Subscription from '#models/subscription'
 import SubscriptionTier from '#models/subscription_tier'
 import { serializeTier } from '#services/subscription_tier_serializer'
+import {
+  describeTierPlugins,
+  includablePlugins,
+  replaceTierPlugins,
+} from '#services/subscription_tier_plugins'
 import { systemOps } from '#services/system_operation_service'
 import { isForeignKeyViolation } from '#utils/database_errors'
 import { createTierValidator, updateTierValidator } from '#validators/admin'
@@ -81,20 +87,36 @@ function isPricedAtLevel0(level: number, priceMonthly: number | null): boolean {
   return level === 0 && Number(priceMonthly) > 0
 }
 
+/** A tier with the plugins it includes, its own and the inherited ones */
+async function serializeWithPlugins(tier: SubscriptionTier): Promise<AdminSubscriptionTierDTO> {
+  const tiers = await SubscriptionTier.query().orderBy('level', 'asc')
+  const tierPlugins = await describeTierPlugins(tiers)
+  return { ...serializeTier(tier), ...tierPlugins.get(tier.id)! }
+}
+
 export default class AdminTiersController {
   /**
-   * List all available subscription tiers
+   * List all available subscription tiers, with the plugins they include
    */
   async index({ response }: HttpContext): Promise<void> {
     const tiers = await SubscriptionTier.query().orderBy('level', 'asc')
+    const tierPlugins = await describeTierPlugins(tiers)
 
     response.json({
       data: tiers.map((tier) => ({
         ...serializeTier(tier),
+        ...tierPlugins.get(tier.id)!,
         createdAt: tier.createdAt.toISO(),
         updatedAt: tier.updatedAt?.toISO() ?? null,
       })),
     })
+  }
+
+  /**
+   * List the plugins that a tier can include
+   */
+  async plugins({ response }: HttpContext): Promise<void> {
+    response.json({ data: includablePlugins() })
   }
 
   /**
@@ -117,19 +139,28 @@ export default class AdminTiersController {
       })
     }
 
-    const tier = await SubscriptionTier.create({
-      slug,
-      name: data.name,
-      level,
-      maxTeamMembers: data.maxTeamMembers ?? null,
-      priceMonthly,
-      yearlyDiscountPercent: data.yearlyDiscountPercent ?? null,
-      features: data.features ?? null,
-      isActive: data.isActive ?? true,
+    const tier = await systemOps.withSystemContext(async (trx) => {
+      const created = await SubscriptionTier.create(
+        {
+          slug,
+          name: data.name,
+          level,
+          maxTeamMembers: data.maxTeamMembers ?? null,
+          priceMonthly,
+          yearlyDiscountPercent: data.yearlyDiscountPercent ?? null,
+          features: data.features ?? null,
+          isActive: data.isActive ?? true,
+        },
+        { client: trx }
+      )
+      if (data.plugins) {
+        await replaceTierPlugins(created.id, data.plugins, trx)
+      }
+      return created
     })
 
     response.created({
-      data: serializeTier(tier),
+      data: await serializeWithPlugins(tier),
       message: 'Tier created successfully',
     })
   }
@@ -138,7 +169,7 @@ export default class AdminTiersController {
    * Update a subscription tier
    */
   async update({ params, request, response }: HttpContext): Promise<void> {
-    const data = await request.validateUsing(updateTierValidator)
+    const { plugins, ...data } = await request.validateUsing(updateTierValidator)
 
     const tier = await systemOps.withSystemContext(async (trx) => {
       const lockedTier = await SubscriptionTier.findForUpdateOrFail(params.id, trx)
@@ -148,6 +179,9 @@ export default class AdminTiersController {
       const isRepriced =
         lockedTier.level !== level || Number(lockedTier.priceMonthly) !== Number(priceMonthly)
       if (isRepriced && isPricedAtLevel0(lockedTier.level, lockedTier.priceMonthly)) return null
+      if (plugins) {
+        await replaceTierPlugins(lockedTier.id, plugins, trx)
+      }
       return lockedTier.save()
     })
     if (!tier) {
@@ -155,7 +189,7 @@ export default class AdminTiersController {
     }
 
     response.json({
-      data: serializeTier(tier),
+      data: await serializeWithPlugins(tier),
       message: 'Tier updated successfully',
     })
   }

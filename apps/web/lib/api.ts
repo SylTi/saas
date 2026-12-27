@@ -205,7 +205,8 @@ import type {
   CreatePortalRequest,
   CustomerPortalDTO,
   BillingSubscriptionDTO,
-  SubscriptionTierDTO,
+  AdminSubscriptionTierDTO,
+  TierPluginOptionDTO,
   PriceDTO,
   PaymentInterval,
   TaxBehavior,
@@ -521,10 +522,17 @@ export const billingApi = {
  */
 export const adminBillingApi = {
   /**
-   * List all subscription tiers
+   * List all subscription tiers, with the plugins they include
    */
-  async listTiers(): Promise<SubscriptionTierDTO[]> {
-    return getList<SubscriptionTierDTO>("/api/v1/admin/tiers")
+  async listTiers(): Promise<AdminSubscriptionTierDTO[]> {
+    return getList<AdminSubscriptionTierDTO>("/api/v1/admin/tiers")
+  },
+
+  /**
+   * List the plugins that a tier can include
+   */
+  async listTierPlugins(): Promise<TierPluginOptionDTO[]> {
+    return getList<TierPluginOptionDTO>("/api/v1/admin/tiers/plugins")
   },
 
   /**
@@ -539,9 +547,10 @@ export const adminBillingApi = {
     priceMonthly?: number;
     yearlyDiscountPercent?: number;
     isActive?: boolean;
-  }): Promise<SubscriptionTierDTO> {
+    plugins?: string[];
+  }): Promise<AdminSubscriptionTierDTO> {
     return requireData(
-      api.post<SubscriptionTierDTO>("/api/v1/admin/tiers", data),
+      api.post<AdminSubscriptionTierDTO>("/api/v1/admin/tiers", data),
       "Failed to create tier",
     )
   },
@@ -559,10 +568,11 @@ export const adminBillingApi = {
       priceMonthly?: number | null;
       yearlyDiscountPercent?: number | null;
       isActive?: boolean;
+      plugins?: string[];
     },
-  ): Promise<SubscriptionTierDTO> {
+  ): Promise<AdminSubscriptionTierDTO> {
     return requireData(
-      api.put<SubscriptionTierDTO>(`/api/v1/admin/tiers/${id}`, data),
+      api.put<AdminSubscriptionTierDTO>(`/api/v1/admin/tiers/${id}`, data),
       "Failed to update tier",
     )
   },

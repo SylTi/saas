@@ -6,6 +6,7 @@ import { AUDIT_EVENT_TYPES } from '@saas/shared'
 import PluginsController from '#controllers/plugins_controller'
 import PluginState from '#models/plugin_state'
 import { auditEventEmitter } from '#services/audit_event_emitter'
+import { pluginEnablement, type PluginAccess } from '#services/plugins/plugin_enablement'
 
 const MANIFEST: PluginManifest = {
   pluginId: 'wiki',
@@ -22,9 +23,12 @@ type Reply = { status: number; body: unknown }
 test.group('PluginsController', (group) => {
   const sandbox = sinon.createSandbox()
   let emit: sinon.SinonStub
+  let readAccess: sinon.SinonStub
 
   group.each.setup(() => {
     emit = sandbox.stub(auditEventEmitter, 'emit').resolves()
+    readAccess = sandbox.stub(pluginEnablement, 'readOne')
+    stubAccess({ enabled: true, tierGated: false, config: null })
   })
   group.each.teardown(() => sandbox.restore())
 
@@ -57,10 +61,15 @@ test.group('PluginsController', (group) => {
         badRequest: reply(400),
         forbidden: reply(403),
         notFound: reply(404),
+        conflict: reply(409),
         unprocessableEntity: reply(422),
       },
     }
     return { ctx: ctx as unknown as HttpContext, replies, rawQuery }
+  }
+
+  function stubAccess(access: PluginAccess): void {
+    readAccess.resolves(access)
   }
 
   function stubPlugin(status: PluginStatus | null): void {
@@ -232,8 +241,70 @@ test.group('PluginsController', (group) => {
       ])
     })
 
-  test('updateConfig answers 404 when the plugin is not installed', async ({ assert }) => {
+  test('status reports whether the plugin is enabled, which a tier may decide', async ({
+    assert,
+  }) => {
+    stubPlugin('active')
+    stubState({ enabled: true, installedAt: 'then', config: null })
+    stubAccess({ enabled: false, tierGated: true, config: null })
+    const { ctx, replies } = createCtx('member')
+
+    await new PluginsController().status(ctx)
+
+    assert.deepEqual(readAccess.firstCall.args, [ctx.tenantDb, 7, 'wiki'])
+    assert.isFalse((replies[0].body as { data: { enabled: boolean } }).data.enabled)
+  })
+
+  test('{action} is refused for a plugin that a tier includes')
+    .with([{ action: 'enable' as const }, { action: 'disable' as const }])
+    .run(async ({ assert }, { action }) => {
+      stubPlugin('active')
+      const query = stubState(null)
+      stubAccess({ enabled: false, tierGated: true, config: null })
+      const { ctx, replies, rawQuery } = createCtx('owner')
+
+      await new PluginsController()[action](ctx)
+
+      assert.deepEqual(replies, [
+        {
+          status: 409,
+          body: {
+            error: 'PluginManagedByPlan',
+            message:
+              'Plugin "wiki" comes with subscription plans: the plan of this workspace decides whether it is enabled',
+          },
+        },
+      ])
+      assert.isFalse(rawQuery.called)
+      assert.isFalse(query.called)
+      assert.isFalse(emit.called)
+    })
+
+  test('updateConfig creates the state of a plugin that the tier enables', async ({ assert }) => {
+    stubPlugin('active')
     stubState(null)
+    stubAccess({ enabled: true, tierGated: true, config: null })
+    sandbox.stub(PluginState.prototype, 'useTransaction').returnsThis()
+    const save = sandbox.stub(PluginState.prototype, 'save').resolves()
+    const { ctx, replies } = createCtx('owner', { region: 'eu' })
+
+    await new PluginsController().updateConfig(ctx)
+
+    const state = save.firstCall.thisValue as PluginState
+    assert.deepInclude(state.$attributes, {
+      tenantId: 7,
+      pluginId: 'wiki',
+      version: '1.2.0',
+      enabled: false,
+      config: { region: 'eu' },
+    })
+    assert.equal(replies[0].status, 200)
+  })
+
+  test('updateConfig answers 404 when the plugin is not installed', async ({ assert }) => {
+    stubPlugin('active')
+    stubState(null)
+    stubAccess({ enabled: false, tierGated: false, config: null })
     const { ctx, replies } = createCtx('owner')
 
     await new PluginsController().updateConfig(ctx)

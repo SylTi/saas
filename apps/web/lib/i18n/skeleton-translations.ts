@@ -546,6 +546,11 @@ export const SKELETON_TRANSLATIONS: PluginTranslations = {
       'Tier quota defaults below are merged into this JSON under `features.quotas`.',
     'adminTiers.noDefault': 'No default',
     'adminTiers.featuresPlaceholder': '{"storage":"10GB","support":"email"}',
+    'adminTiers.fieldPlugins': 'Included plugins',
+    'adminTiers.pluginsHint':
+      'Every workspace on this plan or a higher one has these plugins, without enabling them. Below this plan, they are off.',
+    'adminTiers.noPlugins': 'No plugin can be included.',
+    'adminTiers.pluginInherited': 'Included by {tier}',
     'adminTiers.cancel': 'Cancel',
     'adminTiers.saving': 'Saving...',
     'adminTiers.saveTier': 'Save Tier',
@@ -1457,6 +1462,11 @@ export const SKELETON_TRANSLATIONS: PluginTranslations = {
       'Les quotas par défaut ci-dessous sont fusionnés dans ce JSON sous `features.quotas`.',
     'adminTiers.noDefault': 'Aucune valeur par défaut',
     'adminTiers.featuresPlaceholder': '{"storage":"10GB","support":"email"}',
+    'adminTiers.fieldPlugins': 'Plugins inclus',
+    'adminTiers.pluginsHint':
+      "Chaque espace de travail de cette formule ou d'une formule supérieure a ces plugins, sans les activer. En dessous de cette formule, ils sont désactivés.",
+    'adminTiers.noPlugins': 'Aucun plugin ne peut être inclus.',
+    'adminTiers.pluginInherited': 'Inclus par {tier}',
     'adminTiers.cancel': 'Annuler',
     'adminTiers.saving': 'Enregistrement...',
     'adminTiers.saveTier': 'Enregistrer la formule',

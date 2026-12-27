@@ -152,8 +152,12 @@ A call to another tool is a tool error `403` `TokenScopeMissing`, and its route 
    route `/.well-known/oauth-*` to either.
 3. **The connect page** is at `/oauth/authorize` on the web app, or at `oauthConnectPath` in the
    main-app design. Same rules as `publicPages`, but it requires a session.
-4. **Enable** the `mcp` plugin, and the plugin that declares the tools, for each workspace
-   (`POST /api/v1/plugins/mcp/enable`).
+4. **Give the assistants to workspaces**: include `mcp`, and the plugin that declares the tools,
+   in a subscription tier (admin area, Tiers page, or `PUT /api/v1/admin/tiers/:id` with
+   `{ "plugins": ["mcp", ...] }`). Every workspace on that plan or a higher one then has them,
+   without enabling anything, and loses them below it. A plugin that no tier includes is
+   enabled per workspace instead (`POST /api/v1/plugins/mcp/enable`). See "Plugins Included in
+   Subscription Tiers" in [plugin-development.md](plugin-development.md).
 5. **Schedule** `node ace plugins:run-jobs mcp mcp:cleanup` once a day: it revokes the grants
    unused for 90 days and deletes expired codes and refresh tokens.
 6. **Migrations**: the plugin creates `plugin_mcp_clients` (platform table) and

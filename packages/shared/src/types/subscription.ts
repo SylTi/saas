@@ -36,6 +36,27 @@ export interface SubscriptionTierDTO {
   isActive: boolean;
 }
 
+/** A plugin that a tier includes through a tier of a lower level */
+export interface InheritedTierPluginDTO {
+  pluginId: string;
+  /** The lowest tier that includes it */
+  fromTier: { id: number; slug: string; name: string };
+}
+
+/** A subscription tier as administrators see it, with the plugins it includes */
+export interface AdminSubscriptionTierDTO extends SubscriptionTierDTO {
+  /** Plugins the tier includes itself */
+  plugins: string[];
+  /** Plugins it includes through tiers of a lower level */
+  inheritedPlugins: InheritedTierPluginDTO[];
+}
+
+/** A plugin that an administrator can include in a tier */
+export interface TierPluginOptionDTO {
+  pluginId: string;
+  displayName: string;
+}
+
 export interface SubscriptionDTO {
   id: number;
   tenantId: number;
