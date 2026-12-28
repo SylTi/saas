@@ -2,10 +2,37 @@ import { test } from '@japa/runner'
 import request from 'supertest'
 import router from '@adonisjs/core/services/router'
 import type { HttpContext } from '@adonisjs/core/http'
+import { hookRegistry, pluginRegistry } from '@saas/plugins-core'
 import shield from '#config/shield'
+import { tokenRequired } from '#services/auth_tokens/token_route_access'
+import { mountPluginFixture } from './helpers/plugin_fixtures.js'
 import { BASE_URL, postStripeWebhook, uniqueId } from './helpers/plugin_purchase_fixtures.js'
 
-test.group('Payment webhook bodies', () => {
+const PLUGIN_ID = 'csrf-exempt-demo'
+const PREFIX = `/api/v1/apps/${PLUGIN_ID}`
+
+await mountPluginFixture(
+  {
+    pluginId: PLUGIN_ID,
+    packageName: `@plugins/${PLUGIN_ID}`,
+    version: '1.0.0',
+    tier: 'C',
+    requestedCapabilities: [{ capability: 'app:routes', reason: 'Test' }],
+  },
+  async ({ routes }) => {
+    const ok = (ctx: unknown) => (ctx as HttpContext).response.noContent()
+    await routes.post('/public/inbound', ok, { public: true, tenantless: true })
+    await routes.post('/rpc', ok, { tokenOnly: true })
+    await routes.post('/session', ok)
+  }
+)
+
+test.group('Payment webhook bodies', (group) => {
+  group.teardown(() => {
+    hookRegistry.removeAllPluginHooks(PLUGIN_ID)
+    pluginRegistry.unregister(PLUGIN_ID)
+  })
+
   const providers = ['stripe', 'paddle', 'lemonsqueezy', 'polar']
   function customerEvent() {
     return JSON.stringify({
@@ -15,7 +42,7 @@ test.group('Payment webhook bodies', () => {
     })
   }
 
-  test('exempts from browser CSRF only the payment paths, the public and the token-only plugin routes', ({
+  test('exempts from browser CSRF only the payment paths, the public and the token-only plugin routes', async ({
     assert,
   }) => {
     const exceptRoutes = shield.csrf.exceptRoutes
@@ -23,7 +50,7 @@ test.group('Payment webhook bodies', () => {
       return assert.fail('Expected exceptRoutes to be a function')
     }
 
-    const exemptPaths = Object.values(router.toJSON())
+    const exemptRoutes = Object.values(router.toJSON())
       .flat()
       .flatMap(({ pattern, methods }) =>
         methods
@@ -39,23 +66,27 @@ test.group('Payment webhook bodies', () => {
           request: { method: () => method, header: () => undefined },
         } as unknown as HttpContext)
       )
-      .map(({ pattern }) => pattern)
+    const exemptPaths = exemptRoutes.map(({ pattern }) => pattern)
 
     const payments = providers.map((name) => '/api/v1/webhooks/' + name)
     const publicPluginRoute = /^\/api\/v1\/apps\/[^/]+\/public\//
-    // Token-only routes refuse every request without a token, so no session reaches them
-    const tokenOnly = ['/api/v1/apps/mcp/mcp']
     assert.includeMembers(exemptPaths, payments)
-    assert.includeMembers(exemptPaths, ['/api/v1/apps/mcp/public/oauth/token', ...tokenOnly])
-    assert.deepEqual(
-      exemptPaths.filter(
-        (pattern) =>
-          !payments.includes(pattern) &&
-          !publicPluginRoute.test(pattern) &&
-          !tokenOnly.includes(pattern)
-      ),
-      []
+    assert.includeMembers(exemptPaths, [`${PREFIX}/public/inbound`, `${PREFIX}/rpc`])
+    assert.notInclude(exemptPaths, `${PREFIX}/session`)
+
+    // The others must be token-only: they refuse every request without a token, before the
+    // session is read, so no session reaches them
+    const others = exemptRoutes.filter(
+      ({ pattern }) => !payments.includes(pattern) && !publicPluginRoute.test(pattern)
     )
+    for (const { pattern, method } of others) {
+      const url = pattern.replace(/:[^/]+/g, '1').replace(/\*/g, 'any')
+      const response = await request(BASE_URL)[method.toLowerCase() as 'post'](url)
+      assert.deepEqual(
+        { route: `${method} ${pattern}`, status: response.status, body: response.body },
+        { route: `${method} ${pattern}`, status: 401, body: tokenRequired }
+      )
+    }
   })
 
   test('verifies a signed delivery without a Content-Type', async ({ assert }) => {

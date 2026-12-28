@@ -1,6 +1,8 @@
 /**
- * The contract between the MCP plugin and the plugin that exposes tools to AI assistants
- * (docs/mcp.md). Types only, apart from the hook name.
+ * The contract between the MCP plugin (SaasBackbone/plugin-mcp, which re-exports it as
+ * `@plugins/mcp/contract`) and the plugins that expose tools to AI assistants through the
+ * `mcp:tools` filter. It lives here so a plugin can offer tools without depending on the MCP
+ * plugin: without it, nothing applies the filter. Types only, apart from the hook name.
  */
 
 /** The filter hook through which a plugin adds its tools and server instructions */

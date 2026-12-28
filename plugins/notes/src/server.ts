@@ -18,7 +18,12 @@
  */
 
 import type { AuthzContext, AuthzCheck, AuthzDecision, PaginatedResponse } from '@saas/shared'
-import type { HookListenerRegistry, PluginBillingService } from '@saas/plugins-core'
+import {
+  MCP_TOOLS_HOOK,
+  type HookListenerRegistry,
+  type McpToolsFilterValue,
+  type PluginBillingService,
+} from '@saas/plugins-core'
 
 /**
  * Routes registrar interface.
@@ -38,7 +43,6 @@ import { NOTE_EXCERPT_LENGTH, NOTES_ABILITIES } from './types.js'
 import { notesText } from './translations.js'
 import { getCreditBalance, grantPurchasedCredits, revokeRefundedCredits } from './credits.js'
 import { addNotesMcpTools } from './mcp_tools.js'
-import type { McpToolsFilterValue } from '@plugins/mcp/contract'
 import {
   parsePositiveInteger,
   validateNoteBody,
@@ -190,8 +194,8 @@ export async function register(context: PluginContext): Promise<void> {
   billing.onPurchaseCompleted(grantPurchasedCredits)
   billing.onPurchaseRefunded(revokeRefundedCredits)
 
-  // Tools for AI assistants, served by the MCP plugin when it is installed (docs/mcp.md)
-  hooks.registerFilter('mcp:tools', (value) => addNotesMcpTools(value as McpToolsFilterValue))
+  // Tools for AI assistants, served by the MCP plugin when it is installed (SaasBackbone/plugin-mcp)
+  hooks.registerFilter(MCP_TOOLS_HOOK, (value) => addNotesMcpTools(value as McpToolsFilterValue))
 
   // GET /api/v1/apps/notes/notes - List notes
   await routes.get('/notes', withAbility(NOTES_ABILITIES.NOTE_READ, 'api.authz.readDenied', async (ctx) => {

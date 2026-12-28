@@ -33,9 +33,7 @@
     "dev": "node ../app-plugins/index.cjs && tsc --watch"
   },
   "dependencies": {
-    "@plugins/lead-capture": "workspace:*",
     "@plugins/main-app": "workspace:*",
-    "@plugins/mcp": "workspace:*",
     "@plugins/nav-links": "workspace:*",
     "@plugins/notes": "workspace:*",
     "@saas/app-plugins": "workspace:*",

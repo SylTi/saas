@@ -483,7 +483,7 @@ Mise à jour d'un déploiement existant, dans l'ordre :
 - [Testing](./docs/testing.md) - Guide des tests unitaires et fonctionnels
 - [Testing Setup](./docs/testing-setup.md) - Configuration détaillée des outils de test
 - [Testing Database](./docs/testing-database.md) - **Stratégie DB : Mock vs Docker PostgreSQL**
-- [Lead capture](./docs/lead-capture.md) - Plugin Tier C qui collecte les emails des pages publiques
+- Plugins marketplace dans leurs propres dépôts, installés comme décrit dans [Installing a plugin from its own repository](./docs/plugin-development.md#installing-a-plugin-from-its-own-repository-app-plugins) : [Lead capture](https://github.com/SaasBackbone/plugin-lead-capture) (Tier C, collecte les emails des pages publiques), [MCP](https://github.com/SaasBackbone/plugin-mcp) (Tier C, serveur MCP avec connexion OAuth pour les assistants IA)
 
 ## Extensibilité
 
