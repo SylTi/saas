@@ -1059,6 +1059,7 @@ hooks.registerAction('collab:comment.created', async (payload: unknown) => {
 | `core:hooks:define` | Emit custom hooks for other plugins | `HooksFacade` |
 | `core:entity:fk:users` | FK references to core users table | Migration/review-time capability (no runtime facade) |
 | `core:db:platform` | Database client for the plugin's own platform tables | `platformDb` on the `register()` context (not a facade, see 6.6) |
+| `core:service:mail:send` | Send email through the core mail service | `mail` on the `register()` context (not request-scoped, see 6.7) |
 
 These `core:*` capabilities are **new in this spec** and must be added to the capability registry, tier validation, and capability grant pipeline before Tier C rollout.
 
@@ -1075,6 +1076,7 @@ Capability scope matrix (Tier C runtime capabilities):
 | `core:hooks:define` | Yes | Yes | Usually yes (unless hook payload contract explicitly documents global-admin context) |
 | `core:entity:fk:users` | Yes (review/migration gate only) | No | N/A |
 | `core:db:platform` | Yes | No (not request-scoped) | No: the platform context has no tenant |
+| `core:service:mail:send` | Yes | No (not request-scoped) | No |
 
 ### 6.2 Capability grant rules — granular model
 
@@ -1103,6 +1105,8 @@ Quarantine only occurs for **`requiresEnterprise: true` when enterprise is absen
 | Plugin requests `core:entity:fk:users`, review denies it | Migration is rejected (cannot create FK) | No (manifest/review rejection) |
 | Plugin requests only `core:db:platform` and it is granted | `platformDb` is set, `core` is `null` | Yes |
 | Plugin does not request `core:db:platform` | `platformDb` is `null` | Yes |
+| Plugin requests `core:service:mail:send` and it is granted | `mail` is set; `core` stays `null` unless a runtime facade capability is granted too | Yes |
+| Plugin does not request `core:service:mail:send` | `mail` is `null` | Yes |
 | Plugin requests `requiresEnterprise: true` but enterprise is absent | — | **No** (quarantined) |
 | Plugin requests no `core:*` capabilities | Gets `core: null` (same as Tier B) | Yes |
 
@@ -1159,6 +1163,7 @@ Rules:
 | `NotificationsFacade.send()` | 500/min per plugin per tenant | Yes |
 | `NotificationsFacade.sendBatch()` | 50/min per plugin per tenant | Yes |
 | `PermissionsFacade.grant()` | 200/min per plugin per tenant | Yes |
+| `mail.send()` | 60/min per plugin (not tenant-scoped, see 6.7) | No |
 
 Rate limits are enforced by the facade layer with key `(pluginId, scopeKey, facadeOperation)`, where `scopeKey` is tenant ID for tenant-scoped requests and a reserved global-admin key for explicitly non-tenant admin contexts. Exceeding limits returns a structured error (not a crash).
 
@@ -1201,6 +1206,31 @@ clients registered with an MCP server, the leads captured on a public page.
 
 Plugins are trusted code: this is a guard rail, not a sandbox. A plugin must not set
 `app.platform_plugin` itself.
+
+### 6.7 Email (`core:service:mail:send`)
+
+A lead form or a calculator on a public page emails its result. The core mail service already
+sends with the provider the app configured (`MAIL_PROVIDER`); this capability lends it to a
+Tier C plugin.
+
+- **Access:** `register()` receives `mail: PluginMailService | null`. It is `null` unless the
+  plugin is Tier C and was granted `core:service:mail:send`; other tiers cannot request it.
+  Like `platformDb`, it is not a request facade: it works on tenantless routes, in tenantless
+  listeners and in jobs. It does not create the `core` factory.
+- **Contract:** `mail.send({ to, subject, html, text? })` resolves with `{ id }`, the
+  provider's message id or `null`. The sender is always the app's (`MAIL_FROM_ADDRESS`,
+  `MAIL_FROM_NAME`).
+- **Validation:** 1 to 5 recipients, each a plain `name@domain` (no display name, no quoted
+  local part: some providers join recipients with commas) and not a placeholder
+  (`@oauth.local`); a one-line subject of at most 200 characters; `html` required and not
+  blank, `text` optional, at most 100 KB each.
+- **Rate limit:** 60 mails per minute per plugin, with the limiter store of the API. Refused
+  messages do not count. Mail costs the app's sender reputation whatever the tenant, so the
+  limit is per plugin, not per tenant.
+- **Audit:** each mail sent records `plugin.mail.sent` with the plugin as actor, no tenant, the
+  number of recipients and the message id. Addresses are not recorded.
+- **Errors:** `PluginMailError` with `code` `E_MAIL_INVALID`, `E_MAIL_RATE_LIMITED` or
+  `E_MAIL_DELIVERY` (the provider refused the mail or could not be reached).
 
 ---
 
@@ -1353,6 +1383,7 @@ All Tier C facade calls that perform write operations generate audit records:
 | `permissions.revoke()` | `plugin.authz.revoke` |
 | `notifications.send()` | `plugin.notification.sent` |
 | `notifications.sendBatch()` | `plugin.notification.batch_sent` |
+| `mail.send()` | `plugin.mail.sent` |
 | `HooksFacade.dispatchAction()` | `plugin.hook.dispatched` |
 | `HooksFacade.applyFilters()` | `plugin.hook.filter_applied` |
 
@@ -1878,7 +1909,7 @@ These were open questions in earlier versions of this spec, now resolved:
 
 14. **Mandatory rules amendment**: The `null`-facade model for Tier C `core:*` capabilities is an explicit exception to the "fail closed on denied capabilities" rule in `plugins-mandatory-rules.md`. Non-`core:*` capabilities (e.g., `app:routes`, `app:db:read`) remain fail-closed for all tiers. The exception and its rationale are documented in the amendment to section 1.2 of mandatory rules (see section 11.2).
 
-15. **Tier C runtime-facade absence = `core: null`**: If no runtime core capability is granted (`core:service:*` / `core:hooks:define`) — including the case where only `core:entity:fk:users` or `core:db:platform` is approved — the factory is not created. The plugin receives `core = null` (same runtime shape as Tier B). No ambiguity between "factory with all-null fields" and "no factory."
+15. **Tier C runtime-facade absence = `core: null`**: If no runtime core capability is granted (`core:service:*` / `core:hooks:define`) — including the case where only `core:entity:fk:users`, `core:db:platform` or `core:service:mail:send` is approved — the factory is not created. The plugin receives `core = null` (same runtime shape as Tier B). No ambiguity between "factory with all-null fields" and "no factory."
 
 16. **Capability scope split (deployment vs request)**: `CoreFacadeFactory.deploymentGrantedCapabilities: ReadonlySet<string>` is boot-time introspection for deployment prerequisites only. `forRequest(ctx)` exposes request-level capability results via `facades.grantedCapabilities` / `facades.hasCapability`, which account for tenant/user/admin entitlements. This avoids conflating boot-time checks with request-scoped authorization.
 
