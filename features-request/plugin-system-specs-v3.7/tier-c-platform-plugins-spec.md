@@ -1220,9 +1220,10 @@ Tier C plugin.
 - **Contract:** `mail.send({ to, subject, html, text? })` resolves with `{ id }`, the
   provider's message id or `null`. The sender is always the app's (`MAIL_FROM_ADDRESS`,
   `MAIL_FROM_NAME`).
-- **Validation:** 1 to 5 recipients, each a valid address and not a placeholder
-  (`@oauth.local`); a one-line subject of at most 200 characters; `html` required and `text`
-  optional, at most 100 KB each.
+- **Validation:** 1 to 5 recipients, each a plain `name@domain` (no display name, no quoted
+  local part: some providers join recipients with commas) and not a placeholder
+  (`@oauth.local`); a one-line subject of at most 200 characters; `html` required and not
+  blank, `text` optional, at most 100 KB each.
 - **Rate limit:** 60 mails per minute per plugin, with the limiter store of the API. Refused
   messages do not count. Mail costs the app's sender reputation whatever the tenant, so the
   limit is per plugin, not per tenant.

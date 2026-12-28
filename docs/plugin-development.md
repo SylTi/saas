@@ -634,9 +634,9 @@ export function register({ routes, mail }: ServerPluginContext): void {
 
 `mail` is not bound to a request: it works on `tenantless` routes, in [tenantless listeners](#tenantless-listeners), in [jobs](#background-jobs-appjobs) and on any other route.
 
-- `to` is one address or a list of at most 5. Addresses of accounts without an email (`…@oauth.local`) are refused.
+- `to` is one address or a list of at most 5, each a plain `name@domain`: display names (`Name <a@b.c>`), quoted local parts and addresses of accounts without an email (`…@oauth.local`) are refused.
 - `subject` is required, one line, at most 200 characters.
-- `html` is required, `text` is optional, each at most 100 KB. Escape what users typed before you put it in `html`.
+- `html` is required and not blank, `text` is optional, each at most 100 KB. Escape what users typed before you put it in `html`.
 - Each plugin may send 60 mails per minute, counted per API instance unless `LIMITER_STORE=database`. A refused message does not count.
 - Each mail sent is recorded in the audit log as `plugin.mail.sent`, with the plugin, the number of recipients and the provider's message id, not the addresses.
 - It resolves with `{ id }`, the provider's message id (`null` when the provider gives none). When no provider is configured (development, test), the mail is logged instead and `send()` resolves.

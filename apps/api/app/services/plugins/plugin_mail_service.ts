@@ -26,6 +26,12 @@ const MAX_SUBJECT_LENGTH = 200
 const MAX_BODY_BYTES = 100 * 1024
 export const MAIL_RATE_LIMIT = { requests: 60, duration: '1 minute' } as const
 
+/**
+ * A plain address: isEmail alone also accepts quoted local parts, which may hold spaces, line
+ * breaks and commas that some providers would read as more recipients or headers.
+ */
+const PLAIN_ADDRESS = /^[^\s\p{Cc}"(),:;<>\\@]+@[^\s\p{Cc}"(),:;<>\\@]+$/u
+
 function invalid(message: string): PluginMailError {
   return new PluginMailError('E_MAIL_INVALID', message)
 }
@@ -33,6 +39,9 @@ function invalid(message: string): PluginMailError {
 function validateBody(name: 'html' | 'text', value: unknown): void {
   if (typeof value !== 'string') {
     throw invalid(`The ${name} body must be a string`)
+  }
+  if (name === 'html' && value.trim().length === 0) {
+    throw invalid('The html body is required')
   }
   if (Buffer.byteLength(value, 'utf8') > MAX_BODY_BYTES) {
     throw invalid(`The ${name} body exceeds ${MAX_BODY_BYTES} bytes`)
@@ -48,8 +57,11 @@ function validateMessage(message: PluginMailMessage): string[] {
     throw invalid(`A mail goes to 1 to ${MAX_RECIPIENTS} recipients`)
   }
   for (const address of to) {
-    // isEmail refuses spaces and line breaks, so no address can add a header
-    if (typeof address !== 'string' || !vine.helpers.isEmail(address)) {
+    if (
+      typeof address !== 'string' ||
+      !PLAIN_ADDRESS.test(address) ||
+      !vine.helpers.isEmail(address)
+    ) {
       throw invalid(`"${String(address)}" is not an email address`)
     }
     if (isPlaceholderEmail(address)) {
