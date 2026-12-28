@@ -1,7 +1,7 @@
 /**
  * Plugin Platform DB
  *
- * The database client of a Tier C plugin for its platform tables ("core:db:platform"): the
+ * The database client of a Tier C or main-app plugin for its platform tables ("core:db:platform"): the
  * tables that belong to the whole app instead of a tenant.
  *
  * app.apply_platform_rls() gives these tables a single policy that only lets rows through when

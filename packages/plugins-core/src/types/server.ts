@@ -73,8 +73,8 @@ export type RouteFeatureOptions = {
    */
   tokenOnly?: boolean
   /**
-   * Tier C only, for a path under `/admin/`: the route serves the administrators of the app
-   * (users with the `admin` role), whatever their tenant. Others get `401` or `403`. No tenant
+   * Tier C and main-app only, for a path under `/admin/`: the route serves the administrators
+   * of the app (users with the `admin` role), whatever their tenant. Others get `401` or `403`. No tenant
    * is resolved: the handler gets neither a tenant nor a `tenantDb`, and reaches the plugin's
    * platform tables through `platformDb`. Cannot be combined with the other options.
    */
@@ -111,8 +111,8 @@ export interface RoutesRegistrar {
     options?: RouteFeatureOptions
   ): Promise<void>
   /**
-   * Tier C: answer `GET /.well-known/{name}` and every path below it at the site root, for a
-   * name the manifest declares in `wellKnown`. The route is public and tenantless. The path
+   * Tier C and main-app: answer `GET /.well-known/{name}` and every path below it at the site
+   * root, for a name the manifest declares in `wellKnown`. The route is public and tenantless. The path
    * below the name is in `ctx.params['*']`, as segments.
    */
   wellKnown(name: string, handler: (ctx: PluginHttpContext) => Promise<void> | void): Promise<void>
@@ -576,8 +576,8 @@ export interface PluginAuthTokensService {
     input: { tokenValue: string; kind?: string; requiredScopes?: string[] }
   ): Promise<PluginAuthTokenValidation>
   /**
-   * Tier C, with "core:auth-tokens:issue": issue a token of an `issuer: "oauth"` kind to a
-   * member of a tenant. Needs no route context, so it also works on tenantless routes.
+   * Tier C or main-app, with "core:auth-tokens:issue": issue a token of an `issuer: "oauth"`
+   * kind to a member of a tenant. Needs no route context, so it also works on tenantless routes.
    * Throws a PluginAuthTokenIssueError when the kind, the scopes or the user are refused.
    */
   issue(input: PluginOAuthTokenIssueInput): Promise<{ token: PluginAuthTokenDTO; tokenValue: string }>
@@ -632,7 +632,7 @@ export class PluginAuthTokenIssueError extends Error {
 export type PlatformDbClient = unknown
 
 /**
- * Database access to the plugin's platform tables ("core:db:platform", Tier C).
+ * Database access to the plugin's platform tables ("core:db:platform", Tier C and main-app).
  *
  * Not bound to a request: it works on any route, tenantless or not, in listeners and in jobs.
  * The transaction only reaches the platform tables of this plugin: tenant tables and the
@@ -695,8 +695,8 @@ export type PluginMailResult = {
 }
 
 /**
- * Email sending for a Tier C plugin ("core:service:mail:send"), through the core mail service:
- * the provider and the sender address are the ones the app configured (`MAIL_PROVIDER`,
+ * Email sending for a Tier C or main-app plugin ("core:service:mail:send"), through the core
+ * mail service: the provider and the sender address are the ones the app configured (`MAIL_PROVIDER`,
  * `MAIL_FROM_ADDRESS`). Not bound to a request, so it works on any route, tenantless or not,
  * in listeners and in jobs.
  */
@@ -748,9 +748,9 @@ export interface ServerPluginContext {
   featurePolicy: PluginFeaturePolicyService
   billing: PluginBillingService
   core: CoreFacadeFactory | null
-  /** Null unless the Tier C plugin was granted "core:db:platform" */
+  /** Null unless the Tier C or main-app plugin was granted "core:db:platform" */
   platformDb: PluginPlatformDb | null
-  /** Null unless the Tier C plugin was granted "core:service:mail:send" */
+  /** Null unless the Tier C or main-app plugin was granted "core:service:mail:send" */
   mail: PluginMailService | null
 }
 

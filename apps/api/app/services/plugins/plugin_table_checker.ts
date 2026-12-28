@@ -2,7 +2,7 @@
  * Plugin Table Checker
  *
  * Boot-time check that every table a plugin declares exists and is tenant-scoped, or for the
- * platform tables of a Tier C plugin, only reachable by that plugin's platform client.
+ * platform tables of a Tier C or main-app plugin, only reachable by that plugin's platform client.
  * Plugin migrations opt in to RLS by calling app.apply_tenant_rls() or
  * app.apply_platform_rls(): this catches the ones that forgot, before their tables serve
  * the rows of every tenant.

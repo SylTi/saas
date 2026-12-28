@@ -11,6 +11,12 @@ The plugin system has two tiers:
 | A | UI Plugins | Unprivileged | Filters/slots for UI, no server routes, no database |
 | B | App Plugins | Moderately Privileged | Routes under `/api/v1/apps/{pluginId}`, own tables, background jobs |
 
+The main-app plugin (tier `main-app`) owns the design. It may also use every Tier B and Tier C
+capability and Tier C feature: `core` facades, `mail`, [platform tables](#platform-tables-tier-c-and-main-app),
+defined hooks, well-known documents and admin routes. They are checked exactly as for a Tier C
+plugin: same capabilities to request, same tenant isolation, rate limits and audit. Only
+`requiresEnterprise` and `requiredEnterpriseFeatures` stay Tier C only.
+
 ## Getting Started
 
 ### 1. Create Plugin Directory Structure
@@ -183,15 +189,15 @@ Tokens issued before the `<tenantId>.` prefix existed cannot authenticate API re
 
 #### OAuth token kinds
 
-A kind with `"issuer": "oauth"` holds the access tokens of an OAuth sign-in that a Tier C
-plugin runs, such as the [MCP plugin](./mcp.md). It requires `routes`, which may then also list
-routes of that Tier C plugin, such as `POST /api/v1/apps/mcp/mcp`. Admin routes stay refused.
+A kind with `"issuer": "oauth"` holds the access tokens of an OAuth sign-in that a Tier C or
+main-app plugin runs, such as the [MCP plugin](./mcp.md). It requires `routes`, which may then
+also list routes of that plugin, such as `POST /api/v1/apps/mcp/mcp`. Admin routes stay refused.
 
 - `POST /api/v1/auth-tokens` answers `400` for the kind, and Profile → Integrations does not
   list it: only the sign-in issues its tokens.
 - On API routes its tokens work like any token with `routes`.
 
-The Tier C plugin issues them with the `core:auth-tokens:issue` capability:
+The plugin issues them with the `core:auth-tokens:issue` capability:
 
 ```typescript
 // authTokens comes from register(); call it in the transaction of the token request,
@@ -269,7 +275,7 @@ notes_items               ❌ Wrong - missing prefix
 
 ### Tenant Isolation (Required)
 
-Every plugin table **MUST**, except the [platform tables](#platform-tables-tier-c) of a Tier C plugin:
+Every plugin table **MUST**, except the [platform tables](#platform-tables-tier-c-and-main-app) of a Tier C or main-app plugin:
 
 1. Have a `tenant_id` column of type INTEGER
 2. Have `tenant_id` as NOT NULL
@@ -314,10 +320,10 @@ test the boot goes on and logs an `ERROR` naming the plugin, the table and what 
 Ace commands such as `node ace migration:run` do not boot plugins, so they still work on a
 fresh database.
 
-### Platform Tables (Tier C)
+### Platform Tables (Tier C and main-app)
 
 Some data belongs to whoever runs the app, not to a workspace: the OAuth clients registered
-with an MCP server, the leads captured on a public page. A Tier C plugin declares such a table
+with an MCP server, the leads captured on a public page. A Tier C or main-app plugin declares such a table
 with `"scope": "platform"`, and requests `core:db:platform` to reach it:
 
 ```json
@@ -333,8 +339,9 @@ with `"scope": "platform"`, and requests `core:db:platform` to reach it:
 }
 ```
 
-Manifest validation refuses `"scope": "platform"` in a Tier A, Tier B or main-app plugin, a
-platform table that declares `hasTenantId`, and platform tables without `core:db:platform`.
+Manifest validation refuses `"scope": "platform"` in a Tier A or Tier B plugin, a
+platform table that declares `hasTenantId` or is listed in `globalTables`, and platform tables
+without `core:db:platform`.
 Every other table keeps the tenant rules above.
 
 A platform table has no `tenant_id` requirement. Its migration calls
@@ -370,7 +377,7 @@ anything else, such as a policy that lets the runtime role read without that con
 Restrictive policies are accepted: they can only take rows away. Like the tenant check, a
 failure stops the API in production and is logged elsewhere.
 
-`register()` receives `platformDb`. It is `null` unless the plugin is Tier C and was granted
+`register()` receives `platformDb`. It is `null` unless the plugin is Tier C or main-app and was granted
 `core:db:platform`, like the facades of `core`:
 
 ```typescript
@@ -493,13 +500,13 @@ The third argument of `routes.get()` and the other methods accepts:
 | `public: true, tenantless: true` | Public route that serves no tenant. The handler gets neither a tenant nor a `tenantDb`, and must check by itself any tenant it looks up, with [`pluginState.isEnabledForTenant()`](#tenantless-listeners) |
 | `challenge: string \| (() => string \| null)` | Private routes only. The `WWW-Authenticate` header of the route's `401` answers, those of the authentication included, e.g. `Bearer resource_metadata="..."` (RFC 9728). A function is called at each `401`; `null` sends no header |
 | `tokenOnly: true` | Private routes only. The route serves [auth-token](#auth-tokens-integrations) requests only: a request without a token, a signed-in session included, gets `401` before the handler. Since no session reaches it, the route needs no CSRF token, so clients such as OAuth or MCP clients get the `401` (and its `challenge`) instead of a CSRF failure |
-| `admin: true` | Tier C only, for a path under `/admin/`. The route serves the administrators of the app (users with the `admin` role) whatever their tenant: a visitor gets `401`, another user `403`. No tenant is resolved and the plugin needs no enablement: the handler gets neither a tenant nor a `tenantDb`, and reaches its [platform tables](#platform-tables-tier-c) through `platformDb`. `audit.record(ctx, ...)` records the event with no tenant and the administrator as actor, and adds the plugin id to its metadata. It cannot be combined with the other options. The page that calls it can be a plugin page with `accessControl.requiredRole: "admin"`, linked from the `ui:nav:admin` filter, like the [lead capture plugin](./lead-capture.md) |
+| `admin: true` | Tier C and main-app only, for a path under `/admin/`. The route serves the administrators of the app (users with the `admin` role) whatever their tenant: a visitor gets `401`, another user `403`. No tenant is resolved and the plugin needs no enablement: the handler gets neither a tenant nor a `tenantDb`, and reaches its [platform tables](#platform-tables-tier-c-and-main-app) through `platformDb`. `audit.record(ctx, ...)` records the event with no tenant and the administrator as actor, and adds the plugin id to its metadata. It cannot be combined with the other options. The page that calls it can be a plugin page with `accessControl.requiredRole: "admin"`, linked from the `ui:nav:admin` filter, like the [lead capture plugin](./lead-capture.md) |
 
 Private routes accept 300 requests per minute per user, and public routes 20 per minute per IP address. Above that the caller gets `429`.
 
-### Well-known Documents (Tier C)
+### Well-known Documents (Tier C and main-app)
 
-A Tier C plugin can serve documents at the site root, under `/.well-known/`, such as OAuth
+A Tier C or main-app plugin can serve documents at the site root, under `/.well-known/`, such as OAuth
 metadata. Declare their names in the manifest, then register a handler for each:
 
 ```json
@@ -600,9 +607,9 @@ The service:
 
 `http.assertUrlAllowed(url)` makes the same checks without sending anything, to validate a URL when it is saved. Send with `http.request()` afterwards all the same: the address can change.
 
-## Sending Email (Tier C, `core:service:mail:send`)
+## Sending Email (Tier C and main-app, `core:service:mail:send`)
 
-A Tier C plugin that requests `core:service:mail:send` receives a `mail` service in `register()` (`PluginMailService` from `@saas/plugins-core`). It sends through the core mail service, so with the provider the app picked with `MAIL_PROVIDER` and the sender of `MAIL_FROM_ADDRESS` and `MAIL_FROM_NAME`. The plugin chooses the recipients and the content, never the sender. `mail` is `null` for any other plugin, and the manifest of a Tier A, Tier B or main-app plugin cannot request the capability. Apps without such a plugin are not affected.
+A Tier C or main-app plugin that requests `core:service:mail:send` receives a `mail` service in `register()` (`PluginMailService` from `@saas/plugins-core`). It sends through the core mail service, so with the provider the app picked with `MAIL_PROVIDER` and the sender of `MAIL_FROM_ADDRESS` and `MAIL_FROM_NAME`. The plugin chooses the recipients and the content, never the sender. `mail` is `null` for any other plugin, and the manifest of a Tier A or Tier B plugin cannot request the capability. Apps without such a plugin are not affected.
 
 ```json
 {
@@ -1356,7 +1363,7 @@ export function register({ hooks }: ServerPluginContext): void {
 
 ## Dispatching Your Own Hooks
 
-A Tier C plugin granted `core:hooks:define` can define hooks for other plugins. Declare them in `definedHooks` (actions) or `definedFilters`, prefixed with your plugin ID, and dispatch them from a route handler:
+A Tier C or main-app plugin granted `core:hooks:define` can define hooks for other plugins. Declare them in `definedHooks` (actions) or `definedFilters`, prefixed with your plugin ID, and dispatch them from a route handler:
 
 ```typescript
 const { hooks } = core.forRequest(ctx)
@@ -1453,7 +1460,7 @@ Before releasing a plugin, verify:
 - [ ] Tenant tables have tenant_id NOT NULL
 - [ ] Migrations call `app.apply_tenant_rls()` on tenant tables
 - [ ] Migrations call `app.assert_tenant_scoped_table()` on tenant tables
-- [ ] Platform tables (Tier C only) declare `"scope": "platform"`, and the plugin requests `core:db:platform`
+- [ ] Platform tables (Tier C and main-app only) declare `"scope": "platform"`, and the plugin requests `core:db:platform`
 - [ ] Migrations call `app.apply_platform_rls()` and `app.assert_platform_table()` on platform tables, with the plugin ID
 - [ ] Platform tables are only queried through `platformDb`
 - [ ] Final migration bumps schema version

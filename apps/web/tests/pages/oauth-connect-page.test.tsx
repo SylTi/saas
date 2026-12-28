@@ -14,7 +14,10 @@ vi.mock('@saas/config/plugins/client', () => ({
   getRegisteredClientPluginIds: () => Object.keys(manifests),
   loadClientPluginManifest: async (pluginId: string) => manifests[pluginId] ?? null,
 }))
-vi.mock('@saas/plugins-core', () => ({ registerPluginTranslations: vi.fn() }))
+vi.mock('@saas/plugins-core', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@saas/plugins-core')>()),
+  registerPluginTranslations: vi.fn(),
+}))
 vi.mock('next/navigation', () => ({
   notFound: () => {
     throw new Error('NOT_FOUND')
@@ -81,6 +84,25 @@ describe('OAuth connect page', () => {
 
     expect(screen.getByRole('heading', { name: 'Connect {}' })).toBeInTheDocument()
     expect(error).toHaveBeenCalledWith(expect.stringContaining('Ignoring oauthConnectPath'))
+  })
+
+  it('renders the page of a main-app that runs the OAuth server', async () => {
+    delete manifests.mcp
+    manifests['main-app'] = { tier: 'main-app', wellKnown: ['oauth-authorization-server'] }
+    loaders['main-app'] = async () => ({
+      matchPublicPage: () => null,
+      OAuthConnectPage: () => <h1>Main app connect</h1>,
+    })
+
+    render(await CatchAllPage(props(['oauth', 'authorize'])))
+
+    expect(screen.getByRole('heading', { name: 'Main app connect' })).toBeInTheDocument()
+  })
+
+  it('ignores a Tier B plugin that declares the OAuth server document', async () => {
+    manifests.mcp = { tier: 'B', wellKnown: ['oauth-authorization-server'] }
+
+    await expect(CatchAllPage(props(['oauth', 'authorize']))).rejects.toThrow('NOT_FOUND')
   })
 
   it('is not found without a plugin that runs the OAuth server', async () => {

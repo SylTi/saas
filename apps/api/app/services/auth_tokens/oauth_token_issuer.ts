@@ -86,7 +86,7 @@ function assertScopes(kind: PluginAuthTokenKind, scopes: string[]): void {
 }
 
 /**
- * `authTokens.issue()` of a Tier C plugin: a token of an OAuth kind for a member of a tenant.
+ * `authTokens.issue()` of a Tier C or main-app plugin: a token of an OAuth kind for a member of a tenant.
  */
 export async function issueOAuthToken(
   issuerId: string,

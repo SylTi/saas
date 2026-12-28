@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   validateCapabilitiesForTier,
+  hasTierCFeatures,
   isValidCapability,
   TIER_A_CAPABILITIES,
   TIER_B_CAPABILITIES,
@@ -111,13 +112,19 @@ describe('capabilities', () => {
         expect(result.invalidCapabilities).toHaveLength(0)
       })
 
-      it('allows tier B capabilities (per spec §1.3)', () => {
-        // Per spec §1.3: Main App may contain design module + optional Tier B server module
+      it('allows tier B capabilities', () => {
         const result = validateCapabilitiesForTier('main-app', [
           PLUGIN_CAPABILITIES['app:routes'],
           PLUGIN_CAPABILITIES['app:db:read'],
           PLUGIN_CAPABILITIES['app:db:write'],
         ])
+
+        expect(result.valid).toBe(true)
+        expect(result.invalidCapabilities).toHaveLength(0)
+      })
+
+      it('allows every tier C capability', () => {
+        const result = validateCapabilitiesForTier('main-app', TIER_C_CAPABILITIES)
 
         expect(result.valid).toBe(true)
         expect(result.invalidCapabilities).toHaveLength(0)
@@ -148,14 +155,31 @@ describe('capabilities', () => {
         expect(result.invalidCapabilities).toHaveLength(0)
       })
 
-      it('allows mail sending on tier C only', () => {
+      it('allows mail sending on tier C and main-app only', () => {
         const mail = [PLUGIN_CAPABILITIES['core:service:mail:send']]
 
         expect(validateCapabilitiesForTier('C', mail).valid).toBe(true)
+        expect(validateCapabilitiesForTier('main-app', mail).valid).toBe(true)
         expect(validateCapabilitiesForTier('B', mail).invalidCapabilities).toEqual(mail)
-        expect(validateCapabilitiesForTier('main-app', mail).invalidCapabilities).toEqual(mail)
         expect(validateCapabilitiesForTier('A', mail).invalidCapabilities).toEqual(mail)
       })
+
+      it('refuses every tier C capability to tiers A and B', () => {
+        for (const tier of ['A', 'B'] as const) {
+          const result = validateCapabilitiesForTier(tier, TIER_C_CAPABILITIES)
+
+          expect(result.invalidCapabilities).toEqual(TIER_C_CAPABILITIES)
+        }
+      })
+    })
+  })
+
+  describe('hasTierCFeatures', () => {
+    it('is true for tier C and main-app only', () => {
+      expect(hasTierCFeatures('C')).toBe(true)
+      expect(hasTierCFeatures('main-app')).toBe(true)
+      expect(hasTierCFeatures('B')).toBe(false)
+      expect(hasTierCFeatures('A')).toBe(false)
     })
   })
 

@@ -1,7 +1,7 @@
 /**
  * Plugin Mail Service
  *
- * `mail.send()` of a Tier C plugin granted "core:service:mail:send": a mail through the core
+ * `mail.send()` of a Tier C or main-app plugin granted "core:service:mail:send": a mail through the core
  * mail service, so with the provider and the sender address the app configured. The plugin
  * picks the recipients and the content, never the sender.
  */

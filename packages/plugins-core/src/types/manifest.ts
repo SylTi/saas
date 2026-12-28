@@ -5,7 +5,7 @@
  */
 
 import type { CapabilityRequirement } from './capabilities.js'
-import { getRequiredHookCapability } from './capabilities.js'
+import { getRequiredHookCapability, hasTierCFeatures } from './capabilities.js'
 import type { HookRegistration } from './hooks.js'
 import type { TranslationRef } from './i18n.js'
 
@@ -100,7 +100,7 @@ export interface PluginAuthTokenKind {
   /** Also accept `Authorization: Basic base64(<any username>:<token>)`. Requires `routes` */
   basicAuth?: boolean
   /**
-   * `"oauth"`: the tokens are only issued by an OAuth sign-in that a Tier C plugin runs
+   * `"oauth"`: the tokens are only issued by an OAuth sign-in that a Tier C or main-app plugin runs
    * (`authTokens.issue`), never through `/api/v1/auth-tokens`. Requires `routes`, which may
    * then include routes of that plugin, such as its MCP endpoint.
    */
@@ -137,8 +137,8 @@ export interface PluginMigrationConfig {
 /**
  * Plugin table declaration.
  *
- * A table belongs to a tenant by default: it has tenant_id and tenant RLS. A Tier C plugin
- * may declare a table with `scope: "platform"` instead: it belongs to the whole app, and only
+ * A table belongs to a tenant by default: it has tenant_id and tenant RLS. A Tier C or
+ * main-app plugin may declare a table with `scope: "platform"` instead: it belongs to the whole app, and only
  * the plugin's platform database client (`platformDb`, "core:db:platform") reaches its rows.
  * Both are checked at boot time.
  */
@@ -153,7 +153,7 @@ export type PluginTableDeclaration =
   | {
       /** Table name (must be prefixed with plugin_{pluginId}_) */
       name: string
-      /** Tier C only. Created with app.apply_platform_rls(table, pluginId) */
+      /** Tier C and main-app only. Created with app.apply_platform_rls(table, pluginId) */
       scope: 'platform'
       hasTenantId?: never
     }
@@ -210,14 +210,14 @@ export interface PluginManifest {
   /** Hook registrations (optional) */
   hooks?: HookRegistration[]
 
-  /** Tier C: action hooks this plugin is allowed to dispatch */
+  /** Tier C and main-app: action hooks this plugin is allowed to dispatch */
   definedHooks?: string[]
 
-  /** Tier C: filter hooks this plugin is allowed to dispatch */
+  /** Tier C and main-app: filter hooks this plugin is allowed to dispatch */
   definedFilters?: string[]
 
   /**
-   * Tier C: documents served at the site root, `/.well-known/{name}` and below, such as
+   * Tier C and main-app: documents served at the site root, `/.well-known/{name}` and below, such as
    * `oauth-protected-resource`. Registered with `routes.wellKnown(name, handler)`.
    */
   wellKnown?: string[]
@@ -428,11 +428,15 @@ function validatePluginTables(manifest: PluginManifest, errors: string[]): void 
       errors.push(`Table "${name}" must be prefixed with "plugin_${pluginId}_"`)
     }
     if (scope === 'platform') {
-      if (tier !== 'C') {
-        errors.push(`Table "${name}": only Tier C plugins can declare scope "platform"`)
+      if (!hasTierCFeatures(tier)) {
+        errors.push(`Table "${name}": only Tier C and main-app plugins can declare scope "platform"`)
       }
       if (hasTenantId !== undefined) {
         errors.push(`Table "${name}" has scope "platform" and cannot declare hasTenantId`)
+      }
+      // A global table skips the boot RLS check, which a platform table must pass
+      if (Array.isArray(manifest.globalTables) && manifest.globalTables.includes(name)) {
+        errors.push(`Table "${name}" has scope "platform" and cannot be listed in globalTables`)
       }
     } else if (scope !== undefined && scope !== 'tenant') {
       errors.push(`Table "${name}": scope must be "tenant" or "platform"`)
@@ -637,7 +641,7 @@ function validateAuthTokenRoutes(
       errors.push(`${label}.routes[].pattern must be a string starting with "/"`)
       continue
     }
-    // The Tier C plugin that issues an OAuth kind may serve some of its routes (authTokens.issue)
+    // The Tier C or main-app plugin that issues an OAuth kind may serve some of its routes (authTokens.issue)
     if (
       kind.issuer !== 'oauth' &&
       route.pattern.startsWith('/api/v1/apps/') &&
@@ -813,14 +817,19 @@ function validateWellKnown(wellKnown: string[] | undefined, errors: string[]): v
 
 function rejectTierCFields(label: string, manifest: PluginManifest, errors: string[]): void {
   if (manifest.wellKnown !== undefined) {
-    errors.push(`${label} plugins cannot declare wellKnown (Tier C only)`)
+    errors.push(`${label} plugins cannot declare wellKnown (Tier C and main-app only)`)
   }
   if (manifest.definedHooks && manifest.definedHooks.length > 0) {
-    errors.push(`${label} plugins cannot declare definedHooks (Tier C only)`)
+    errors.push(`${label} plugins cannot declare definedHooks (Tier C and main-app only)`)
   }
   if (manifest.definedFilters && manifest.definedFilters.length > 0) {
-    errors.push(`${label} plugins cannot declare definedFilters (Tier C only)`)
+    errors.push(`${label} plugins cannot declare definedFilters (Tier C and main-app only)`)
   }
+  rejectEnterpriseFields(label, manifest, errors)
+}
+
+/** Only a Tier C plugin may depend on enterprise features: the main-app cannot be quarantined. */
+function rejectEnterpriseFields(label: string, manifest: PluginManifest, errors: string[]): void {
   if (manifest.requiresEnterprise !== undefined) {
     errors.push(`${label} plugins cannot declare requiresEnterprise`)
   }
@@ -863,17 +872,12 @@ function validateTierB(
   rejectTierCFields('Tier B', manifest, errors)
 }
 
-function validateTierC(
+/** Platform tables, defined hooks and wellKnown documents of a Tier C or main-app plugin. */
+function validateTierCFeatures(
   manifest: PluginManifest,
   capabilityIds: string[],
   errors: string[]
 ): void {
-  validateServerFeatures(manifest, errors)
-
-  if (manifest.authzNamespace !== undefined) {
-    errors.push('Tier C plugins cannot set authzNamespace (it is derived as "{pluginId}.")')
-  }
-
   if (
     hasPlatformTables(manifest) &&
     Array.isArray(manifest.requestedCapabilities) &&
@@ -897,6 +901,20 @@ function validateTierC(
       'definedHooks/definedFilters require the "core:hooks:define" capability in requestedCapabilities.'
     )
   }
+}
+
+function validateTierC(
+  manifest: PluginManifest,
+  capabilityIds: string[],
+  errors: string[]
+): void {
+  validateServerFeatures(manifest, errors)
+
+  if (manifest.authzNamespace !== undefined) {
+    errors.push('Tier C plugins cannot set authzNamespace (it is derived as "{pluginId}.")')
+  }
+
+  validateTierCFeatures(manifest, capabilityIds, errors)
 
   if (
     manifest.requiresEnterprise !== undefined &&
@@ -945,8 +963,7 @@ function validateTierA(manifest: PluginManifest, errors: string[]): void {
 }
 
 /**
- * Main-app tier: design ownership + optional Tier B features.
- * Per spec §1.3: Main App may contain a design module (always) + optional Tier B server module
+ * Main-app tier: design ownership + optional Tier B and Tier C features.
  */
 function validateMainApp(
   manifest: PluginManifest,
@@ -978,7 +995,8 @@ function validateMainApp(
     )
   }
 
-  rejectTierCFields('main-app', manifest, errors)
+  validateTierCFeatures(manifest, capabilityIds, errors)
+  rejectEnterpriseFields('main-app', manifest, errors)
 }
 
 /**
@@ -1033,13 +1051,13 @@ export function validatePluginManifest(manifest: PluginManifest): {
     }
   }
 
-  if (manifest.tier !== 'C') {
+  if (!hasTierCFeatures(manifest.tier)) {
     const coreCapabilities = requestedCapabilityIds.filter((capabilityId) =>
       capabilityId.startsWith('core:')
     )
     if (coreCapabilities.length > 0) {
       errors.push(
-        `Only Tier C plugins can request core:* capabilities. Found: ${coreCapabilities.join(', ')}`
+        `Only Tier C and main-app plugins can request core:* capabilities. Found: ${coreCapabilities.join(', ')}`
       )
     }
   }
@@ -1083,7 +1101,7 @@ export interface PluginRuntimeState {
   errorMessage?: string
   /** Capabilities that were granted */
   grantedCapabilities: string[]
-  /** Tier C runtime core capabilities granted at deployment scope */
+  /** Tier C or main-app runtime core capabilities granted at deployment scope */
   deploymentGrantedCoreCapabilities?: string[]
   /** Boot timestamp */
   bootedAt?: Date

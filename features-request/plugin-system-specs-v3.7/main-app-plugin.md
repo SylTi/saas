@@ -47,11 +47,11 @@ This addon extends the current spec without rewriting it.
 
 The "Main App" is a **special package** that may contain:
 - a **Design module** (always): shells, theme tokens, nav baseline, page registry
-- an optional **Tier B server module**: routes, hooks, jobs, migrations
+- an optional **server module**: routes, hooks, jobs, migrations, and every Tier C capability
 
 Security boundary:
 - The **design module is UI-only** and is not subject to Tier B server restrictions.
-- The **server module is Tier B** and MUST follow all Tier B rules (no raw/unscoped core db/router/bouncer/drive; only scoped contracts/clients).
+- The **server module** MUST follow all Tier B rules (no raw/unscoped core db/router/bouncer/drive; only scoped contracts/clients). It may also request every Tier C capability (`core:*`) and use the Tier C features (platform tables, defined hooks, well-known documents, admin routes), under the same checks as a Tier C plugin (see `tier-c-platform-plugins-spec.md`). Only the enterprise requirements (`requiresEnterprise`) stay Tier C only.
 
 ### 1.4 Integration tokens allowlist (manifest)
 - Main App plugins may declare integration tokens in `plugin.meta.json` under `authTokens`.

@@ -13,7 +13,12 @@ import type {
   PluginEntitlementsService,
   PluginManifest,
 } from '@saas/plugins-core'
-import { pluginRegistry, hookRegistry, PluginActorRequiredError } from '@saas/plugins-core'
+import {
+  pluginRegistry,
+  hookRegistry,
+  hasTierCFeatures,
+  PluginActorRequiredError,
+} from '@saas/plugins-core'
 import app from '@adonisjs/core/services/app'
 import logger from '@adonisjs/core/services/logger'
 import type { HttpRouterService } from '@adonisjs/core/types'
@@ -385,7 +390,7 @@ export default class PluginRouteMounter {
       const pluginModule = await loader()
 
       // Per spec §5.2: ALL plugins (including main-app) register routes under /api/v1/apps/{pluginId}
-      // Main-app's server module is Tier B and MUST follow all Tier B rules (spec §1.3)
+      // Main-app's server module follows the Tier B rules and has the Tier C features
       const basePrefix = `/api/v1/apps/${pluginId}`
       const declaredPrefix = manifest.routePrefix
 
@@ -428,7 +433,7 @@ export default class PluginRouteMounter {
           pluginState?.deploymentGrantedCoreCapabilities ?? []
         )
         const core =
-          manifest.tier === 'C' && deploymentGrantedCoreCapabilities.size > 0
+          hasTierCFeatures(manifest.tier) && deploymentGrantedCoreCapabilities.size > 0
             ? createCoreFacadeFactory({
                 pluginId,
                 manifest,
@@ -436,11 +441,13 @@ export default class PluginRouteMounter {
               })
             : null
         const platformDb =
-          manifest.tier === 'C' && pluginState?.grantedCapabilities.includes('core:db:platform')
+          hasTierCFeatures(manifest.tier) &&
+          pluginState?.grantedCapabilities.includes('core:db:platform')
             ? createPluginPlatformDb(pluginId)
             : null
         const mail =
-          manifest.tier === 'C' && pluginState?.grantedCapabilities.includes(MAIL_CAPABILITY)
+          hasTierCFeatures(manifest.tier) &&
+          pluginState?.grantedCapabilities.includes(MAIL_CAPABILITY)
             ? createPluginMailService(pluginId)
             : null
         const featurePolicy = createPluginFeaturePolicyService({
