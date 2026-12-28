@@ -285,7 +285,11 @@ test.group('Lead capture', (group) => {
       assert.include(response.text, 'Voulez-vous ne plus recevoir ces emails ?')
       assert.include(response.text, `<form method="post" action="${link.search}">`)
       // The API's own policy forbids any form
-      assert.include(response.headers['content-security-policy'], "form-action 'self'")
+      // The page's own policy replaces the global one: a second, appended header would show here
+      assert.equal(
+        response.headers['content-security-policy'],
+        "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+      )
     }
 
     const [row] = await rows()

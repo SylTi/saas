@@ -162,8 +162,10 @@ interface LeadUnsubscribedEvent {
 }
 ```
 
-- It is dispatched once per person who unsubscribes, after the answer: confirming again, or a
-  second one-click request, dispatches nothing.
+- It is dispatched once for each unsubscribe that marks rows, after the answer: confirming again,
+  or a second one-click request, dispatches nothing. A lead stored from a new source while the
+  person was unsubscribing can stay subscribed; unsubscribing it later dispatches again, for that
+  source.
 - Like `lead-capture:lead.captured`, it belongs to no workspace, and a failing listener is
   logged without changing the answer. It is not sent to the webhook.
 
