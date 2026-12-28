@@ -686,17 +686,17 @@ export function register({ routes, mailContacts }: ServerPluginContext): void {
 }
 ```
 
-- `available` is `false` when the provider has no list API (`postmark`, `smtp`) or its list setting is not set. The calls then call nothing and resolve `{ done: false, reason }`. With `MAIL_PROVIDER=log` they are written to the server log and resolve `{ done: true }`.
-- `add(email)` puts the address on the list, `remove(email)` takes it off, `unsubscribe(email)` marks it unsubscribed with the provider so its campaigns never reach it again (what that covers depends on the provider, see the table in API.md). Each is done when the change is already made. `add()` never lifts an earlier unsubscribe, except with Mailgun (see API.md).
+- `available` is `false` when the provider has no list API (`postmark`, `smtp`) or its contact settings are not set. The calls then call nothing and resolve `{ done: false, reason }`. With `MAIL_PROVIDER=log` they are written to the server log and resolve `{ done: true }`.
+- `add(email)` puts the address on the list, `remove(email)` takes it off, `unsubscribe(email)` marks it unsubscribed with the provider so its campaigns never reach it again (what that covers depends on the provider, see the table in API.md). Each is done when the change is already made. `add()` never lifts an earlier unsubscribe, unless the address was removed in between with Mailgun or SES (see API.md).
 - The address must be a plain `name@domain`, not the address of an account without an email.
-- `parseNotices(payload)` reads a webhook payload of the provider (the parsed JSON body, or the raw body as a string) and returns its unsubscribes, spam complaints and hard bounces as `{ email, reason }`, `reason` being `unsubscribed`, `complained` or `bounced`. Authenticate the webhook request yourself first: this only parses. A malformed or unrelated payload gives `[]`, never an error.
+- `parseNotices(payload)` reads a webhook payload of the provider (the parsed JSON body, or the raw body as a string) and returns its unsubscribes, spam complaints and hard bounces as `{ email, reason }`, `reason` being `unsubscribed`, `complained` or `bounced`. Authenticate the webhook request yourself first: this only parses. A malformed or unrelated payload gives `[]`, never an error. An SNS `SubscriptionConfirmation` (SES) also gives `[]`: the plugin confirms the SNS subscription itself, by visiting its `SubscribeURL`.
 
 Failures reject with a `PluginMailContactsError`:
 
 | `code` | Meaning |
 |--------|---------|
 | `E_CONTACTS_INVALID` | The address is missing or malformed. Nothing was called |
-| `E_CONTACTS_DELIVERY` | The provider refused the call or could not be reached. `retryable` is `true` when it was unreachable, timed out or answered 429 or 5xx: the same call may work later |
+| `E_CONTACTS_DELIVERY` | The provider refused the call or could not be reached. `retryable` is `true` when it was unreachable, timed out or answered 425, 429 or 5xx: the same call may work later |
 
 ## Background Jobs (`app:jobs`)
 

@@ -5,6 +5,7 @@ import {
 } from '#services/providers/mail/mail_provider_factory'
 import { parseMailNotices, type MailNotice } from '#services/providers/mail/mail_notices'
 import { SEND_TIMEOUT_MS } from '#services/mail_service'
+import env from '#start/env'
 
 export type MailContactOperation = 'add' | 'remove' | 'unsubscribe'
 
@@ -12,7 +13,7 @@ export type MailContactOutcome =
   | { status: 'done' }
   /** The provider cannot manage contacts: nothing was called */
   | { status: 'unavailable'; reason: string }
-  /** `retryable`: the provider was unreachable, timed out or answered 429 or 5xx */
+  /** `retryable`: the provider was unreachable, timed out or answered 425, 429 or 5xx */
   | { status: 'failed'; error: string; retryable: boolean }
 
 /**
@@ -56,6 +57,10 @@ export default class MailContactsService {
 
   /** The unsubscribes, complaints and hard bounces in a webhook payload of the provider */
   parseNotices(payload: unknown): MailNotice[] {
-    return parseMailNotices(configuredMailProvider(), payload)
+    return parseMailNotices(
+      configuredMailProvider(),
+      payload,
+      env.get('SENDGRID_UNSUBSCRIBE_GROUP_ID')
+    )
   }
 }

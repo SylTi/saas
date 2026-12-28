@@ -36,16 +36,16 @@ function isUnset(value: unknown): boolean {
 }
 
 /**
- * The variable naming the contact list of each provider, null for those without a list API.
- * The log provider writes the calls to the server log, so it needs none.
+ * The variables naming the contact list of each provider (and SendGrid's unsubscribe group), null
+ * for those without a list API. The log provider writes the calls to the server log, so it needs none.
  */
-const CONTACT_LIST_SETTINGS: Record<MailProviderName, string | null> = {
-  resend: 'RESEND_SEGMENT_ID',
-  brevo: 'BREVO_LIST_ID',
-  mailgun: 'MAILGUN_LIST_ADDRESS',
+const CONTACT_SETTINGS: Record<MailProviderName, string[] | null> = {
+  resend: ['RESEND_SEGMENT_ID'],
+  brevo: ['BREVO_LIST_ID'],
+  mailgun: ['MAILGUN_LIST_ADDRESS'],
   postmark: null,
-  sendgrid: 'SENDGRID_LIST_ID',
-  ses: 'SES_CONTACT_LIST_NAME',
+  sendgrid: ['SENDGRID_LIST_ID', 'SENDGRID_UNSUBSCRIBE_GROUP_ID'],
+  ses: ['SES_CONTACT_LIST_NAME'],
   smtp: null,
   log: null,
 }
@@ -63,13 +63,13 @@ export function contactsUnavailableReason(
   if (provider === 'log') {
     return null
   }
-  const listSetting = CONTACT_LIST_SETTINGS[provider]
-  if (!listSetting) {
+  const contactSettings = CONTACT_SETTINGS[provider]
+  if (!contactSettings) {
     return `MAIL_PROVIDER "${provider}" has no contact list API`
   }
   const missing = [
     ...missingMailSettings(provider, read),
-    ...(isUnset(read(listSetting)) ? [listSetting] : []),
+    ...contactSettings.filter((key) => isUnset(read(key))),
   ]
   if (missing.length > 0) {
     return `MAIL_PROVIDER is "${provider}" but ${missing.join(', ')} ${missing.length > 1 ? 'are' : 'is'} not set`

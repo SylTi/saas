@@ -4,20 +4,25 @@ import { errorMessages } from '#services/providers/mail/sendgrid_provider'
 
 const API = 'https://api.sendgrid.com/v3'
 
+export interface SendGridContactsSettings {
+  apiKey: string
+  listId: string
+  /** The unsubscribe group the campaigns of the list use */
+  unsubscribeGroupId: number
+}
+
 /**
- * SendGrid Marketing Campaigns contacts, on the list SENDGRID_LIST_ID.
+ * SendGrid Marketing Campaigns contacts, on the list SENDGRID_LIST_ID, unsubscribed through the
+ * unsubscribe group SENDGRID_UNSUBSCRIBE_GROUP_ID.
  * - https://www.twilio.com/docs/sendgrid/api-reference/contacts/add-or-update-a-contact
  * - https://www.twilio.com/docs/sendgrid/api-reference/contacts/get-contacts-by-emails
  * - https://www.twilio.com/docs/sendgrid/api-reference/lists/remove-contacts-from-a-list
- * - https://www.twilio.com/docs/sendgrid/api-reference/suppressions-global-suppressions/add-recipient-addresses-to-the-global-suppression-group
+ * - https://www.twilio.com/docs/sendgrid/api-reference/suppressions-suppressions/add-suppressions-to-a-suppression-group
  */
 export default class SendGridContacts implements MailContactsProvider {
   readonly name = 'sendgrid' as const
 
-  constructor(
-    private apiKey: string,
-    private listId: string
-  ) {}
+  constructor(private settings: SendGridContactsSettings) {}
 
   private request(
     method: 'POST' | 'PUT' | 'DELETE',
@@ -28,7 +33,7 @@ export default class SendGridContacts implements MailContactsProvider {
     return fetch(`${API}${path}`, {
       method,
       headers: {
-        'authorization': `Bearer ${this.apiKey}`,
+        'authorization': `Bearer ${this.settings.apiKey}`,
         'content-type': 'application/json',
       },
       body: body === undefined ? undefined : JSON.stringify(body),
@@ -41,7 +46,7 @@ export default class SendGridContacts implements MailContactsProvider {
     const response = await this.request(
       'PUT',
       '/marketing/contacts',
-      { list_ids: [this.listId], contacts: [{ email }] },
+      { list_ids: [this.settings.listId], contacts: [{ email }] },
       signal
     )
     return contactResult(response, errorMessages)
@@ -73,7 +78,7 @@ export default class SendGridContacts implements MailContactsProvider {
 
     const response = await this.request(
       'DELETE',
-      `/marketing/lists/${encodeURIComponent(this.listId)}/contacts?contact_ids=${encodeURIComponent(id)}`,
+      `/marketing/lists/${encodeURIComponent(this.settings.listId)}/contacts?contact_ids=${encodeURIComponent(id)}`,
       undefined,
       signal
     )
@@ -81,11 +86,11 @@ export default class SendGridContacts implements MailContactsProvider {
   }
 
   async unsubscribe(email: string, signal: AbortSignal): Promise<MailContactResult> {
-    // SendGrid lists have no subscription state: the global suppression stops every mail of the
-    // account to the address
+    // SendGrid lists have no subscription state: the group suppression keeps the address out of
+    // every mail sent with the group, and only those
     const response = await this.request(
       'POST',
-      '/asm/suppressions/global',
+      `/asm/groups/${this.settings.unsubscribeGroupId}/suppressions`,
       { recipient_emails: [email] },
       signal
     )

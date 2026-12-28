@@ -141,12 +141,16 @@ function resend(payload: unknown): MailNotice[] {
  * SendGrid Event Webhook: a list of events.
  * https://www.twilio.com/docs/sendgrid/for-developers/tracking-events/event
  */
-function sendgrid(payload: unknown): MailNotice[] {
+function sendgrid(payload: unknown, unsubscribeGroupId?: number): MailNotice[] {
   return objects(payload).flatMap((event) => {
     switch (event.event) {
       case 'unsubscribe':
-      case 'group_unsubscribe':
         return notice(event.email, 'unsubscribed')
+      case 'group_unsubscribe':
+        // Leaving another group says nothing about the list
+        return unsubscribeGroupId === undefined || event.asm_group_id === unsubscribeGroupId
+          ? notice(event.email, 'unsubscribed')
+          : []
       case 'spamreport':
         return notice(event.email, 'complained')
       case 'bounce':
@@ -178,9 +182,7 @@ function ses(payload: unknown): MailNotice[] {
       if (bounce.bounceType !== 'Permanent') {
         return []
       }
-      // Sent to a contact that left the list through subscription management
-      const reason = bounce.bounceSubType === 'UnsubscribedRecipient' ? 'unsubscribed' : 'bounced'
-      return addresses(bounce.bouncedRecipients, reason)
+      return addresses(bounce.bouncedRecipients, 'bounced')
     }
     case 'Complaint':
       return isObject(payload.complaint)
@@ -209,7 +211,9 @@ function parseJson(text: string): unknown {
   }
 }
 
-const PARSERS: Record<MailProviderName, ((payload: unknown) => MailNotice[]) | null> = {
+type Parser = (payload: unknown, unsubscribeGroupId?: number) => MailNotice[]
+
+const PARSERS: Record<MailProviderName, Parser | null> = {
   brevo,
   mailgun,
   postmark,
@@ -225,15 +229,20 @@ const PARSERS: Record<MailProviderName, ((payload: unknown) => MailNotice[]) | n
  * The notices in a webhook payload of the provider.
  *
  * @param payload The parsed JSON body, or the raw body as a string (SNS posts text/plain)
+ * @param unsubscribeGroupId SendGrid: only the group_unsubscribe events of this group count
  * @returns Never throws: an empty list for anything malformed or unrelated
  */
-export function parseMailNotices(provider: MailProviderName, payload: unknown): MailNotice[] {
+export function parseMailNotices(
+  provider: MailProviderName,
+  payload: unknown,
+  unsubscribeGroupId?: number
+): MailNotice[] {
   const parse = PARSERS[provider]
   if (!parse) {
     return []
   }
   try {
-    return parse(typeof payload === 'string' ? parseJson(payload) : payload)
+    return parse(typeof payload === 'string' ? parseJson(payload) : payload, unsubscribeGroupId)
   } catch {
     return []
   }

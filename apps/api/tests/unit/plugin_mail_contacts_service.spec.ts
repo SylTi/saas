@@ -68,7 +68,8 @@ test.group('Plugin mail contacts service', (group) => {
     assert.isFalse(contacts.available)
     assert.deepEqual(await contacts.add('lead@example.com'), {
       done: false,
-      reason: 'MAIL_PROVIDER is "sendgrid" but SENDGRID_LIST_ID is not set',
+      reason:
+        'MAIL_PROVIDER is "sendgrid" but SENDGRID_LIST_ID, SENDGRID_UNSUBSCRIBE_GROUP_ID are not set',
     })
   })
 
@@ -146,5 +147,18 @@ test.group('Plugin mail contacts service', (group) => {
     )
     // Notices of another provider are not read
     assert.deepEqual(contacts.parseNotices({ event: 'spam', email: 'lead@example.com' }), [])
+  })
+
+  test('a SendGrid group unsubscribe counts only for the configured group', ({ assert }) => {
+    useEnv({ MAIL_PROVIDER: 'sendgrid', SENDGRID_UNSUBSCRIBE_GROUP_ID: 42 })
+    const contacts = createPluginMailContactsService()
+    const event = (groupId: number) => [
+      { email: 'lead@example.com', event: 'group_unsubscribe', asm_group_id: groupId },
+    ]
+
+    assert.deepEqual(contacts.parseNotices(event(42)), [
+      { email: 'lead@example.com', reason: 'unsubscribed' },
+    ])
+    assert.deepEqual(contacts.parseNotices(event(7)), [])
   })
 })

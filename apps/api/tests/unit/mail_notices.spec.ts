@@ -532,6 +532,22 @@ test.group('Mail notices', () => {
     ])
   })
 
+  test('sendgrid: only the unsubscribes of the configured group count', ({ assert }) => {
+    const unsubscribes = (groupId: number) =>
+      parseMailNotices('sendgrid', SENDGRID_EVENTS, groupId).filter(
+        ({ reason }) => reason === 'unsubscribed'
+      )
+
+    // The sample's group_unsubscribe is for group 10
+    assert.deepEqual(unsubscribes(10), [
+      { email: 'unsubscribe@example.com', reason: 'unsubscribed' },
+      { email: 'group@example.com', reason: 'unsubscribed' },
+    ])
+    assert.deepEqual(unsubscribes(11), [
+      { email: 'unsubscribe@example.com', reason: 'unsubscribed' },
+    ])
+  })
+
   test('ses: bounces, complaints and unsubscribes, bare or inside SNS', ({ assert }) => {
     const bounced = [
       { email: 'jane@example.com', reason: 'bounced' },

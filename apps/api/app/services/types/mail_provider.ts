@@ -38,7 +38,7 @@ export interface MailProvider {
 }
 
 /**
- * Outcome of a contact call. `retryable` marks the failures that may pass later (HTTP 429 or 5xx).
+ * Outcome of a contact call. `retryable` marks the failures that may pass later (HTTP 425, 429 or 5xx).
  */
 export type MailContactResult =
   { success: true } | { success: false; error: string; retryable: boolean }

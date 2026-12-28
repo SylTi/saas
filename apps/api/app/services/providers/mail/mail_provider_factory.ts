@@ -118,7 +118,11 @@ function contactsProvider(name: MailProviderName): MailContactsProvider | null {
         region: env.get('MAILGUN_REGION', 'us'),
       })
     case 'sendgrid':
-      return new SendGridContacts(required('SENDGRID_API_KEY'), required('SENDGRID_LIST_ID'))
+      return new SendGridContacts({
+        apiKey: required('SENDGRID_API_KEY'),
+        listId: required('SENDGRID_LIST_ID'),
+        unsubscribeGroupId: env.get('SENDGRID_UNSUBSCRIBE_GROUP_ID')!,
+      })
     case 'ses':
       return new SesContacts(
         {

@@ -748,7 +748,7 @@ export type PluginMailNotice = {
 export interface PluginMailContactsService {
   /**
    * Whether the provider manages a contact list: false for providers without a list API
-   * (postmark, smtp) or when the list setting is not set. The calls then do nothing and resolve
+   * (postmark, smtp) or when its contact settings are not set. The calls then do nothing and resolve
    * `{ done: false, reason }`. With MAIL_PROVIDER=log the calls are written to the server log.
    */
   readonly available: boolean
@@ -777,7 +777,7 @@ export type PluginMailContactsErrorCode =
  */
 export class PluginMailContactsError extends Error {
   readonly code: PluginMailContactsErrorCode
-  /** The provider was unreachable, timed out or answered 429 or 5xx: the same call may work later */
+  /** The provider was unreachable, timed out or answered 425, 429 or 5xx: the same call may work later */
   readonly retryable: boolean
 
   constructor(code: PluginMailContactsErrorCode, message: string, retryable = false) {

@@ -95,10 +95,11 @@ test.group('Mail contacts: Brevo', (group) => {
     })
   })
 
-  test('a refusal is final, a 429 or 5xx can be retried', async ({ assert }) => {
+  test('a refusal is final, a 425, 429 or 5xx can be retried', async ({ assert }) => {
     stubFetch(
       sandbox,
       json({ code: 'invalid_parameter', message: 'List not found' }, 400),
+      json({ code: 'account_in_process', message: 'Account under validation' }, 425),
       json({ message: 'Too many requests' }, 429),
       empty(502)
     )
@@ -107,6 +108,11 @@ test.group('Mail contacts: Brevo', (group) => {
       success: false,
       error: 'HTTP 400: List not found',
       retryable: false,
+    })
+    assert.deepEqual(await brevo.add(EMAIL, signal), {
+      success: false,
+      error: 'HTTP 425: Account under validation',
+      retryable: true,
     })
     assert.deepEqual(await brevo.add(EMAIL, signal), {
       success: false,
@@ -135,16 +141,43 @@ test.group('Mail contacts: Mailgun', (group) => {
     sandbox.restore()
   })
 
-  test('add upserts the member on the list, on the host of the region', async ({ assert }) => {
-    const sent = stubFetch(sandbox, json({ member: { address: EMAIL }, message: 'Added' }))
+  test('add updates an existing member without touching its subscription', async ({ assert }) => {
+    const sent = stubFetch(sandbox, json({ member: { address: EMAIL }, message: 'Updated' }))
 
     assert.deepEqual(await mailgun.add(EMAIL, signal), { success: true })
 
     const [request] = sent()
-    assert.equal(request.url, 'https://api.eu.mailgun.net/v3/lists/news%40mg.example.com/members')
-    assert.equal(request.method, 'POST')
+    assert.lengthOf(sent(), 1)
+    assert.equal(
+      request.url,
+      'https://api.eu.mailgun.net/v3/lists/news%40mg.example.com/members/lead%40example.com'
+    )
+    assert.equal(request.method, 'PUT')
     assert.equal(request.headers.get('authorization'), auth)
-    assert.deepEqual(formFields(request.body), { address: EMAIL, upsert: 'true' })
+    // No "subscribed": an unsubscribed member stays unsubscribed
+    assert.deepEqual(formFields(request.body), { address: EMAIL })
+  })
+
+  test('add creates a member that is not on the list yet, without upsert', async ({ assert }) => {
+    const sent = stubFetch(
+      sandbox,
+      json({ message: 'Member lead@example.com not found' }, 404),
+      json({ member: { address: EMAIL }, message: 'Added' })
+    )
+
+    assert.deepEqual(await mailgun.add(EMAIL, signal), { success: true })
+
+    const [update, creation] = sent()
+    assert.lengthOf(sent(), 2)
+    assert.equal(update.method, 'PUT')
+    assert.equal(
+      update.url,
+      'https://api.eu.mailgun.net/v3/lists/news%40mg.example.com/members/lead%40example.com'
+    )
+    assert.equal(creation.url, 'https://api.eu.mailgun.net/v3/lists/news%40mg.example.com/members')
+    assert.equal(creation.method, 'POST')
+    assert.equal(creation.headers.get('authorization'), auth)
+    assert.deepEqual(formFields(creation.body), { address: EMAIL })
   })
 
   test('remove deletes the member; an address that is not a member is done', async ({ assert }) => {
@@ -181,7 +214,11 @@ test.group('Mail contacts: Mailgun', (group) => {
   })
 
   test('the error message of the provider is kept', async ({ assert }) => {
-    stubFetch(sandbox, json({ message: 'Mailing list news@mg.example.com not found' }, 404))
+    stubFetch(
+      sandbox,
+      json({ message: 'Mailing list news@mg.example.com not found' }, 404),
+      json({ message: 'Mailing list news@mg.example.com not found' }, 404)
+    )
 
     assert.deepEqual(await mailgun.add(EMAIL, signal), {
       success: false,
@@ -194,7 +231,11 @@ test.group('Mail contacts: Mailgun', (group) => {
 test.group('Mail contacts: SendGrid', (group) => {
   const sandbox = sinon.createSandbox()
   const signal = new AbortController().signal
-  const sendgrid = new SendGridContacts('SG.key', 'list-uuid')
+  const sendgrid = new SendGridContacts({
+    apiKey: 'SG.key',
+    listId: 'list-uuid',
+    unsubscribeGroupId: 42,
+  })
 
   group.each.teardown(() => {
     sandbox.restore()
@@ -242,13 +283,13 @@ test.group('Mail contacts: SendGrid', (group) => {
     assert.lengthOf(sent(), 1)
   })
 
-  test('unsubscribe adds the address to the global suppressions', async ({ assert }) => {
+  test('unsubscribe suppresses the address in the unsubscribe group', async ({ assert }) => {
     const sent = stubFetch(sandbox, json({ recipient_emails: [EMAIL] }, 201))
 
     assert.deepEqual(await sendgrid.unsubscribe(EMAIL, signal), { success: true })
 
     const [request] = sent()
-    assert.equal(request.url, 'https://api.sendgrid.com/v3/asm/suppressions/global')
+    assert.equal(request.url, 'https://api.sendgrid.com/v3/asm/groups/42/suppressions')
     assert.equal(request.method, 'POST')
     assert.deepEqual(JSON.parse(request.body as string), { recipient_emails: [EMAIL] })
   })

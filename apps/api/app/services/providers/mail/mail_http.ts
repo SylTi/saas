@@ -42,7 +42,7 @@ export async function providerFailure(
 /**
  * Settles a contact call: a success on 2xx, and on the statuses that mean the change is already
  * made (a contact that is not on the list cannot be removed from it). Otherwise a failure, retryable
- * on 429 and 5xx.
+ * on 425 (Brevo's "Too Early"), 429 and 5xx.
  *
  * @param detail Picks the error message out of the provider's JSON body: `message` by default
  * @param alreadyDone Statuses that count as a success
@@ -60,6 +60,6 @@ export async function contactResult(
   return {
     success: false,
     error: failure.error,
-    retryable: response.status === 429 || response.status >= 500,
+    retryable: response.status === 425 || response.status === 429 || response.status >= 500,
   }
 }

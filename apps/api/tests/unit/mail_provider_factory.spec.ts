@@ -45,6 +45,7 @@ const LISTS: Record<string, unknown> = {
   BREVO_LIST_ID: 7,
   MAILGUN_LIST_ADDRESS: 'news@mg.example.com',
   SENDGRID_LIST_ID: 'list-uuid',
+  SENDGRID_UNSUBSCRIBE_GROUP_ID: 42,
   SES_CONTACT_LIST_NAME: 'Newsletter',
 }
 
@@ -251,6 +252,12 @@ test.group('Mail contacts provider selection', (group) => {
       region: 'eu',
     })
     assert.equal(brevo.available && brevo.provider!['listId' as never], 7)
+    const sendgrid = createMailContactsProvider('sendgrid')
+    assert.deepEqual(sendgrid.available && sendgrid.provider!['settings' as never], {
+      apiKey: 'SG.key',
+      listId: 'list-uuid',
+      unsubscribeGroupId: 42,
+    })
   })
 
   test('MAIL_PROVIDER=log manages contacts by logging them', ({ assert }) => {
@@ -286,6 +293,14 @@ test.group('Mail contacts provider selection', (group) => {
       ),
       'MAIL_PROVIDER is "ses" but SES_ACCESS_KEY_ID, SES_SECRET_ACCESS_KEY, ' +
         'SES_CONTACT_LIST_NAME are not set'
+    )
+    // SendGrid needs both the list and the unsubscribe group
+    assert.equal(
+      contactsUnavailableReason(
+        'sendgrid',
+        read({ SENDGRID_API_KEY: 'SG.key', SENDGRID_LIST_ID: 'list-uuid' })
+      ),
+      'MAIL_PROVIDER is "sendgrid" but SENDGRID_UNSUBSCRIBE_GROUP_ID is not set'
     )
     assert.isNull(contactsUnavailableReason('mailgun', read({ ...SETTINGS, ...LISTS })))
   })

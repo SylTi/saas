@@ -112,7 +112,8 @@ const env = await Env.create(new URL('../', import.meta.url), {
   /*
   |----------------------------------------------------------
   | Variables for each mail provider. The *_LIST_ID, *_SEGMENT_ID, *_LIST_ADDRESS and
-  | *_CONTACT_LIST_NAME variables choose the contact list (contacts are off without one)
+  | *_CONTACT_LIST_NAME variables choose the contact list, SENDGRID_UNSUBSCRIBE_GROUP_ID
+  | SendGrid's unsubscribe group (contacts are off without them)
   |----------------------------------------------------------
   */
   RESEND_API_KEY: Env.schema.string.optional(),
@@ -131,6 +132,7 @@ const env = await Env.create(new URL('../', import.meta.url), {
 
   SENDGRID_API_KEY: Env.schema.string.optional(),
   SENDGRID_LIST_ID: Env.schema.string.optional(),
+  SENDGRID_UNSUBSCRIBE_GROUP_ID: Env.schema.number.optional(),
 
   SES_REGION: Env.schema.string.optional(),
   SES_ACCESS_KEY_ID: Env.schema.string.optional(),
