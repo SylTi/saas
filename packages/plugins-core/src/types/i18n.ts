@@ -24,3 +24,14 @@ export interface TranslateOptions {
   values?: Record<string, string | number>
   defaultValue?: string
 }
+
+/**
+ * Where to find the translation of a text a plugin declares, such as an auth token scope label:
+ * a key of a registered catalog. The plain text stays the fallback.
+ */
+export interface TranslationRef {
+  /** Translation namespace: the ID of the plugin that owns the catalog (e.g., 'main-app') */
+  namespace: string
+  /** Key in that catalog (e.g., 'scopes.notesRead') */
+  key: string
+}

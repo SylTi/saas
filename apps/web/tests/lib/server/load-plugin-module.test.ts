@@ -1,20 +1,25 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { loadPluginModule } from '@/lib/server/load-plugin-module'
 
-const { loaders, registerPluginTranslations } = vi.hoisted(() => ({
-  loaders: {} as Record<string, () => Promise<unknown>>,
-  registerPluginTranslations: vi.fn(),
-}))
+const { loaders, registerPluginTranslations, setPluginTranslationOverrides, overrides } =
+  vi.hoisted(() => ({
+    loaders: {} as Record<string, () => Promise<unknown>>,
+    registerPluginTranslations: vi.fn(),
+    setPluginTranslationOverrides: vi.fn(),
+    overrides: { notes: { fr: { title: 'Carnet' } } },
+  }))
 vi.mock('@saas/config/plugins/client', () => ({ clientPluginLoaders: loaders }))
-vi.mock('@saas/plugins-core', () => ({ registerPluginTranslations }))
+vi.mock('@saas/plugins-core', () => ({ registerPluginTranslations, setPluginTranslationOverrides }))
+vi.mock('@/lib/i18n/server', () => ({ getPluginTranslationOverrides: async () => overrides }))
 
 describe('loadPluginModule', () => {
   afterEach(() => {
     vi.restoreAllMocks()
     registerPluginTranslations.mockReset()
+    setPluginTranslationOverrides.mockReset()
   })
 
-  it('returns the module and registers its translations', async () => {
+  it('returns the module and registers its translations with the overrides of the design', async () => {
     const pluginModule = { default: () => null, translations: { en: { title: 'Notes' } } }
     loaders.notes = async () => pluginModule
 
@@ -23,6 +28,10 @@ describe('loadPluginModule', () => {
       module: pluginModule,
     })
     expect(registerPluginTranslations).toHaveBeenCalledWith('notes', pluginModule.translations)
+    expect(setPluginTranslationOverrides).toHaveBeenCalledWith(overrides)
+    expect(setPluginTranslationOverrides.mock.invocationCallOrder[0]).toBeLessThan(
+      registerPluginTranslations.mock.invocationCallOrder[0]
+    )
   })
 
   it('loads a plugin without translations', async () => {

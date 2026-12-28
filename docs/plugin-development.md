@@ -104,6 +104,10 @@ these allowlists for `kind` and `scopes`.
 }
 ```
 
+- A scope may add `labelKey` and `descriptionKey`, `{ "namespace": "<plugin ID>", "key": "<key>" }`,
+  to translate its label and description from a plugin catalog. `label` and `description` stay
+  the fallback. The MCP connect page resolves them (see [MCP](mcp.md)); Profile → Integrations
+  shows the plain texts.
 - A scope with `"required": true` is always granted: it is ticked and cannot be unticked in the
   form, and `POST /api/v1/auth-tokens` rejects a token of that kind without it.
 - A kind managed by a page of your own sets `"page"` to that page's app path (it must start
@@ -1030,6 +1034,28 @@ export const design: AppDesign = {
 - Overrides are merged over the core catalogs key by key. A key you do not override keeps the core text, and a locale you do not list is unchanged.
 - The server reads them from the design loaded by `loadMainAppDesign()`, uses them in `getServerI18n('skeleton')`, and passes them from the root layout to the client `I18nProvider`, which registers the same catalog before its first render. Server and client render the same text.
 - Safe mode (`SAFE_MODE=1`) ignores them, and so does a design that fails to load: the core text is shown.
+
+### Changing the wording of a plugin (main-app design)
+
+The same goes for the catalogs of plugins, such as the connect page of the MCP plugin. Do not edit the plugin's `translations.ts`: override its keys with `pluginTranslations`, by plugin ID, then per locale:
+
+```typescript
+export const design: AppDesign = {
+  // ...
+  pluginTranslations: {
+    mcp: {
+      fr: {
+        'connect.subtitle': '{client} demande à utiliser ton compte.',
+        'connect.failed': 'La connexion a échoué. Réessaie.',
+      },
+    },
+  },
+}
+```
+
+- Same rules as `skeletonTranslations`: merged key by key over the plugin's catalogs, keys and locales you do not list keep the plugin's text, and safe mode or a design that fails to load ignores them.
+- The server applies them when it registers a plugin's catalogs (`loadPluginModule()`); the root layout passes them to the client `I18nProvider`, which applies them before its first render. `setPluginTranslationOverrides()` from `@saas/plugins-core` merges them into catalogs registered before or after the call.
+- Keep the `{placeholders}` of the plugin's text: the plugin fills them in.
 
 ## Server Action Hooks
 

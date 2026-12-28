@@ -336,6 +336,27 @@ test.group('MCP OAuth server', (group) => {
     assert.deepEqual(await ids(), ['notes:read', 'notes:write'])
   })
 
+  test('the connect page gets the label of each scope with its translation key', async ({
+    assert,
+  }) => {
+    const { body } = await registerClient()
+    const response = await check(
+      authorizeParams(body.client_id, pkce(), { scope: 'notes:read' })
+    ).expect(200)
+
+    assert.deepEqual(response.body.data.scopes, [
+      {
+        id: 'notes:read',
+        label: 'Read your notes',
+        labelKey: { namespace: 'notes', key: 'scopes.read' },
+        description: null,
+        descriptionKey: null,
+        required: false,
+        defaultChecked: true,
+      },
+    ])
+  })
+
   test('full flow: register, approve, exchange, use, refresh, reuse, revoke', async ({
     assert,
   }) => {

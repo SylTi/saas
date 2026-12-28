@@ -30,6 +30,23 @@ export async function getSkeletonTranslationOverrides(): Promise<PluginTranslati
 }
 
 /**
+ * Plugin wording overrides of the main-app design (`pluginTranslations`), by namespace.
+ * None in safe mode or when the design fails to load.
+ */
+export async function getPluginTranslationOverrides(): Promise<
+  Record<string, PluginTranslations> | undefined
+> {
+  if (isSafeMode()) {
+    return undefined
+  }
+  try {
+    return (await loadMainAppDesign()).pluginTranslations
+  } catch {
+    return undefined
+  }
+}
+
+/**
  * App default locale. Loading the main-app design applies its `defaultLocale`;
  * when the design fails to load, the default locale stays the base locale.
  */

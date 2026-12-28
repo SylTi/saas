@@ -70,6 +70,15 @@ describe('design_registry', () => {
       expect(isAppDesign(design)).toBe(valid)
     })
 
+    it.each([
+      [{ mcp: { fr: { 'connect.failed': 'La connexion a échoué. Réessaie.' } } }, true],
+      [null, false],
+      ['mcp', false],
+    ])('validates pluginTranslations %j', (pluginTranslations, valid) => {
+      const design = { ...createMockDesign(), pluginTranslations } as AppDesign
+      expect(isAppDesign(design)).toBe(valid)
+    })
+
     it('throws for design missing designId', () => {
       const invalidDesign = {
         displayName: 'Test',

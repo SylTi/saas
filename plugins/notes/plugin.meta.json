@@ -77,11 +77,19 @@
           {
             "id": "notes:read",
             "label": "Read your notes",
+            "labelKey": {
+              "namespace": "notes",
+              "key": "scopes.read"
+            },
             "defaultChecked": true
           },
           {
             "id": "notes:write",
             "label": "Create, edit and delete your notes",
+            "labelKey": {
+              "namespace": "notes",
+              "key": "scopes.write"
+            },
             "defaultChecked": true
           }
         ],

@@ -1,4 +1,9 @@
-import type { PluginTranslations, TranslationCatalog, TranslateOptions } from '../types/i18n.js'
+import type {
+  PluginTranslations,
+  TranslationCatalog,
+  TranslateOptions,
+  TranslationRef,
+} from '../types/i18n.js'
 import type { NavLabelKey } from '../types/navigation.js'
 import { BASE_LOCALE, getDefaultLocale } from './locales.js'
 
@@ -10,6 +15,11 @@ const LOCALE_SPLIT_PATTERN = /[-_]/
 const INTERPOLATION_PATTERN = /\{(\w+)\}/g
 
 const translationRegistry = new Map<string, Map<string, TranslationCatalog>>()
+/** The catalogs as each plugin registered them, before the overrides */
+const registeredTranslations = new Map<string, PluginTranslations>()
+/** Wording overrides of the main-app design, by namespace (AppDesign.pluginTranslations) */
+const NO_OVERRIDES: Record<string, PluginTranslations> = {}
+let translationOverrides = NO_OVERRIDES
 const localeListeners = new Set<LocaleListener>()
 
 /** Null until a locale is set: until then the active locale is the app's default locale. */
@@ -47,15 +57,43 @@ function ensureEnglishCatalog(pluginId: string, translations: PluginTranslations
   }
 }
 
-export function registerPluginTranslations(pluginId: string, translations: PluginTranslations): void {
-  ensureEnglishCatalog(pluginId, translations)
-
+/** Store the catalogs of a namespace with the overrides merged over them, key by key, per locale */
+function storeCatalogs(pluginId: string, translations: PluginTranslations): void {
   const localeMap = new Map<string, TranslationCatalog>()
   for (const [locale, catalog] of Object.entries(translations)) {
     localeMap.set(normalizeLocale(locale), { ...catalog })
   }
+  for (const [locale, catalog] of Object.entries(translationOverrides[pluginId] ?? {})) {
+    const normalized = normalizeLocale(locale)
+    localeMap.set(normalized, { ...localeMap.get(normalized), ...catalog })
+  }
 
   translationRegistry.set(pluginId, localeMap)
+}
+
+export function registerPluginTranslations(pluginId: string, translations: PluginTranslations): void {
+  ensureEnglishCatalog(pluginId, translations)
+  registeredTranslations.set(pluginId, translations)
+  storeCatalogs(pluginId, translations)
+}
+
+/**
+ * Set the wording overrides of the main-app design (AppDesign.pluginTranslations): by
+ * namespace, then per locale, key → text. They are merged key by key over the catalogs the
+ * plugins register, before or after this call; missing keys keep the plugin's text.
+ */
+export function setPluginTranslationOverrides(
+  overrides: Record<string, PluginTranslations> | undefined
+): void {
+  // The server sets the same design object on every plugin page: nothing to merge again
+  const next = overrides ?? NO_OVERRIDES
+  if (next === translationOverrides) {
+    return
+  }
+  translationOverrides = next
+  for (const [pluginId, translations] of registeredTranslations) {
+    storeCatalogs(pluginId, translations)
+  }
 }
 
 export function hasPluginTranslations(pluginId: string): boolean {
@@ -136,4 +174,30 @@ export function translateNavLabel(
     return entry.label
   }
   return translatePlugin(namespace, key, { locale })
+}
+
+/**
+ * Resolve a text a plugin declares as plain text with an optional catalog key, such as the
+ * label of an auth token scope: the key in the catalog of `locale` (then of its language), of
+ * the app's default locale, of the base locale, then the plain text.
+ */
+export function translateDeclaredText<T extends string | null | undefined>(
+  text: T,
+  textKey: TranslationRef | null | undefined,
+  locale?: string
+): string | T {
+  const localeMap = textKey ? translationRegistry.get(textKey.namespace) : undefined
+  if (!textKey || !localeMap) {
+    return text
+  }
+
+  // The requested locale and its language, without the base locale that ends the list
+  const requested = resolveLocaleCandidates(locale ?? getActiveLocale()).slice(0, -1)
+  for (const candidate of new Set([...requested, getDefaultLocale(), BASE_LOCALE])) {
+    const translated = localeMap.get(candidate)?.[textKey.key]
+    if (translated) {
+      return translated
+    }
+  }
+  return text
 }
