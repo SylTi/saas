@@ -538,4 +538,43 @@ test.group('PluginBootService isolation', (group) => {
     // Not a facade: without one, core stays null
     assert.isNull(received['granted core'])
   })
+
+  test('gives mail only to the Tier C plugins granted core:service:mail:send', async ({
+    assert,
+  }) => {
+    const received: Record<string, unknown> = {}
+    const mailPlugin = (
+      pluginId: string,
+      tier: PluginManifest['tier'],
+      capabilities: PluginCapability[]
+    ): TestPlugin =>
+      plugin(
+        pluginId,
+        {
+          tier,
+          requestedCapabilities: capabilities.map((capability) => ({ capability, reason: 'Test' })),
+        },
+        {
+          register: (context: unknown) => {
+            received[pluginId] = (context as ServerPluginContext).mail
+          },
+        }
+      )
+    install([
+      mainApp(),
+      mailPlugin('granted', 'C', ['app:routes', 'core:service:mail:send']),
+      mailPlugin('ungranted', 'C', ['app:routes']),
+      mailPlugin('tier-b', 'B', ['app:routes', 'core:service:mail:send']),
+    ])
+    const service = new PluginBootService()
+    await service.boot()
+
+    await service.mountRoutes()
+
+    assert.isFunction((received.granted as { send?: unknown } | null)?.send)
+    assert.isNull(received.ungranted)
+    // The registry refuses a Tier B plugin that requests it: the plugin never loads
+    assert.isUndefined(pluginRegistry.get('tier-b'))
+    assert.notProperty(received, 'tier-b')
+  })
 })

@@ -31,6 +31,7 @@
  * - core:entity:fk:users - Allow FK references to users table in plugin migrations
  * - core:db:platform - Database client for the plugin's platform tables (`platformDb`)
  * - core:auth-tokens:issue - Issue and revoke tokens of `issuer: "oauth"` kinds (`authTokens.issue`)
+ * - core:service:mail:send - Send email through the core mail service (`mail.send`)
  *
  * Main-app tier (Design ownership):
  * - ui:design:global - Own global theme tokens and shell components
@@ -63,6 +64,7 @@ export const PLUGIN_CAPABILITIES = {
   'core:entity:fk:users': 'core:entity:fk:users',
   'core:db:platform': 'core:db:platform',
   'core:auth-tokens:issue': 'core:auth-tokens:issue',
+  'core:service:mail:send': 'core:service:mail:send',
 
   // Main-app tier - Design capabilities
   'ui:design:global': 'ui:design:global',
@@ -118,6 +120,7 @@ export const TIER_C_CAPABILITIES: PluginCapability[] = [
   PLUGIN_CAPABILITIES['core:entity:fk:users'],
   PLUGIN_CAPABILITIES['core:db:platform'],
   PLUGIN_CAPABILITIES['core:auth-tokens:issue'],
+  PLUGIN_CAPABILITIES['core:service:mail:send'],
 ]
 
 /**

@@ -670,6 +670,57 @@ export class PluginTenantDisabledError extends Error {
   }
 }
 
+export type PluginMailMessage = {
+  /** One address, or a list of at most 5 */
+  to: string | string[]
+  /** One line, at most 200 characters */
+  subject: string
+  /** At most 100 KB */
+  html: string
+  /** Plain-text version, at most 100 KB */
+  text?: string
+}
+
+export type PluginMailResult = {
+  /** The provider's message id, when it gives one */
+  id: string | null
+}
+
+/**
+ * Email sending for a Tier C plugin ("core:service:mail:send"), through the core mail service:
+ * the provider and the sender address are the ones the app configured (`MAIL_PROVIDER`,
+ * `MAIL_FROM_ADDRESS`). Not bound to a request, so it works on any route, tenantless or not,
+ * in listeners and in jobs.
+ */
+export interface PluginMailService {
+  /**
+   * Each mail is audited and counts in a limit of 60 per minute for the plugin. Throws a
+   * PluginMailError when the message is refused, the limit is reached or the provider fails.
+   */
+  send(message: PluginMailMessage): Promise<PluginMailResult>
+}
+
+export type PluginMailErrorCode =
+  /** A recipient, the subject or a body is missing, malformed or too long */
+  | 'E_MAIL_INVALID'
+  /** The plugin sent too many mails in the last minute: try again later */
+  | 'E_MAIL_RATE_LIMITED'
+  /** The provider refused the mail or could not be reached */
+  | 'E_MAIL_DELIVERY'
+
+/**
+ * Refusal or failure of `mail.send()`.
+ */
+export class PluginMailError extends Error {
+  readonly code: PluginMailErrorCode
+
+  constructor(code: PluginMailErrorCode, message: string) {
+    super(message)
+    this.name = 'PluginMailError'
+    this.code = code
+  }
+}
+
 /**
  * Plugin server registration context.
  */
@@ -691,6 +742,8 @@ export interface ServerPluginContext {
   core: CoreFacadeFactory | null
   /** Null unless the Tier C plugin was granted "core:db:platform" */
   platformDb: PluginPlatformDb | null
+  /** Null unless the Tier C plugin was granted "core:service:mail:send" */
+  mail: PluginMailService | null
 }
 
 /**
