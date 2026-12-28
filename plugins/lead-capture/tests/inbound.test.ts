@@ -16,6 +16,9 @@ describe('inbound unsubscribe webhook', () => {
     expect(isInboundAuthorized(TOKEN, 'Basic dXNlcjpwYXNz', TOKEN)).toBe(true)
     // The header wins over the query
     expect(isInboundAuthorized(TOKEN, 'Bearer wrong', TOKEN)).toBe(false)
+    // Even a malformed one: it never falls back to the query
+    expect(isInboundAuthorized(TOKEN, `Bearer wrong ${TOKEN}`, TOKEN)).toBe(false)
+    expect(isInboundAuthorized(TOKEN, 'Bearer', TOKEN)).toBe(false)
   })
 
   it('refuses a missing, shorter, longer or different token', () => {

@@ -31,8 +31,12 @@ export function isInboundAuthorized(
   authorization: string | undefined,
   queryToken: unknown
 ): boolean {
-  const bearer = /^Bearer\s+(\S+)\s*$/i.exec(authorization ?? '')?.[1]
-  const sent = bearer ?? (typeof queryToken === 'string' ? queryToken : null)
+  // A Bearer header decides alone, even malformed: the query is only for tools that send none
+  const sent = /^Bearer\b/i.test(authorization ?? '')
+    ? (/^Bearer\s+(\S+)\s*$/i.exec(authorization ?? '')?.[1] ?? null)
+    : typeof queryToken === 'string'
+      ? queryToken
+      : null
   return sent !== null && timingSafeEqual(digest(sent), digest(expected))
 }
 
