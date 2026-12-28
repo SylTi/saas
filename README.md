@@ -483,6 +483,7 @@ Mise à jour d'un déploiement existant, dans l'ordre :
 - [Testing](./docs/testing.md) - Guide des tests unitaires et fonctionnels
 - [Testing Setup](./docs/testing-setup.md) - Configuration détaillée des outils de test
 - [Testing Database](./docs/testing-database.md) - **Stratégie DB : Mock vs Docker PostgreSQL**
+- [Lead capture](./docs/lead-capture.md) - Plugin Tier C qui collecte les emails des pages publiques
 
 ## Extensibilité
 

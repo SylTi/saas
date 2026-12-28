@@ -3744,6 +3744,111 @@ MCP Streamable HTTP, stateless, with JSON answers: one JSON-RPC message per requ
 
 ---
 
+## Plugin: Lead capture
+
+Collects emails on public pages. Stores nothing until `LEAD_CAPTURE_SOURCES` lists a source: see [the lead capture guide](./lead-capture.md) for the settings, the `lead-capture:lead.captured` event and the webhook.
+
+**Base URL:** `/api/v1/apps/lead-capture`
+
+### Submit a Lead
+
+```
+POST /api/v1/apps/lead-capture/public/leads
+```
+
+**Authentication:** None. No CSRF token.
+
+**Request Body:**
+```json
+{
+  "email": "jane@example.com",
+  "source": "calculator",        // One of LEAD_CAPTURE_SOURCES
+  "notice": "newsletter-v1",     // Id of the notice shown; one of LEAD_CAPTURE_NOTICES when set
+  "payload": { "hours": 3 },     // Optional JSON object, at most 4 KB
+  "website": ""                  // Honeypot: leave empty
+}
+```
+
+**Response (202):** no body, whatever was sent. A new email for the source creates a lead; the same email again updates its `last_seen_at`, notice and payload (kept when none is sent); a lead that unsubscribed stays unsubscribed. Submissions with a filled honeypot, an unknown source or notice, an invalid email or payload, or over the rate limit of the address (`LEAD_CAPTURE_RATE_LIMIT` per hour) are dropped.
+
+### Unsubscribe
+
+```
+GET /api/v1/apps/lead-capture/public/unsubscribe?token=...
+```
+
+**Authentication:** None. The link of the `unsubscribeUrl` of the event.
+
+**Response (200):** an HTML confirmation page; the lead is marked unsubscribed.
+
+**Errors:** `400` and an HTML error page for an invalid or tampered token.
+
+### List Leads (Admin)
+
+```
+GET /api/v1/apps/lead-capture/admin/leads?search=jane&filter=toDelete&page=1
+```
+
+**Authentication:** Required, an app administrator (`role: "admin"`). No tenant needed.
+
+**Query:** `search` (email or source, case-insensitive), `filter` (`all` or `toDelete`), `page` (50 leads per page).
+
+**Response:**
+```json
+{
+  "data": {
+    "leads": [
+      {
+        "id": "2f1c6a52-6f0e-4b7a-9d55-0c5a8f1e2b3c",
+        "email": "jane@example.com",
+        "source": "calculator",
+        "notice": "newsletter-v1",
+        "noticeText": "By giving your email you join our newsletter.",
+        "noticeShownAt": "2026-12-28T10:00:00.000Z",
+        "payload": { "hours": 3 },
+        "createdAt": "2026-12-28T10:00:00.000Z",
+        "lastSeenAt": "2026-12-28T10:00:00.000Z",
+        "unsubscribedAt": null,
+        "toDelete": false
+      }
+    ],
+    "total": 1,
+    "toDeleteCount": 0,
+    "page": 1,
+    "perPage": 50,
+    "retentionDays": 1095
+  }
+}
+```
+
+`toDelete` is true when `lastSeenAt` is older than `retentionDays`. `toDeleteCount` counts every flagged lead, whatever the search.
+
+**Errors:** `401` signed out, `403` not an administrator.
+
+### Export Leads as CSV (Admin)
+
+```
+GET /api/v1/apps/lead-capture/admin/leads/export?search=&filter=all
+```
+
+**Authentication:** Same as the list.
+
+**Response (200):** `text/csv`, every lead that matches, with the columns `email`, `source`, `notice`, `notice_shown_at`, `created_at`, `last_seen_at`, `unsubscribed_at`, `to_delete` and `payload`.
+
+### Delete a Lead (Admin)
+
+```
+DELETE /api/v1/apps/lead-capture/admin/leads/:id
+```
+
+**Authentication:** Same as the list, with the CSRF token of the session.
+
+**Response (204):** the lead is erased.
+
+**Errors:** `404` `LeadNotFound`.
+
+---
+
 ## Plugin: Analytics
 
 SaaS KPI tracking plugin. Subscribes to auth and billing hooks to track DAU/MAU, MRR/ARR, Churn, LTV, and ARPU.

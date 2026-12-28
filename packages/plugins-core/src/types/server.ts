@@ -72,6 +72,13 @@ export type RouteFeatureOptions = {
    * a session one included, gets `401` before the handler, and the route needs no CSRF token.
    */
   tokenOnly?: boolean
+  /**
+   * Tier C only, for a path under `/admin/`: the route serves the administrators of the app
+   * (users with the `admin` role), whatever their tenant. Others get `401` or `403`. No tenant
+   * is resolved: the handler gets neither a tenant nor a `tenantDb`, and reaches the plugin's
+   * platform tables through `platformDb`. Cannot be combined with the other options.
+   */
+  admin?: boolean
 }
 
 /**

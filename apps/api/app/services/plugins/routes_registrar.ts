@@ -191,6 +191,8 @@ export type RouteOptions = {
   challenge?: string | (() => string | null)
   /** Private routes only: refuse every request without an auth token, sessions included */
   tokenOnly?: boolean
+  /** Tier C, under `/admin/`: app administrators only, without a tenant */
+  admin?: boolean
 }
 
 type RouteRegistrationOptions = RouteOptions | RouteMiddleware[]
@@ -276,6 +278,7 @@ export class RoutesRegistrar {
   private prefix: string
   private declaredFeatures: ReadonlySet<string>
   private declaredWellKnown: ReadonlySet<string>
+  private isTierC: boolean
   private registeredRoutes: RegisteredRoute[] = []
   private pendingRoutes: Promise<PreparedRoute>[] = []
   private committed = false
@@ -291,6 +294,7 @@ export class RoutesRegistrar {
     this.prefix = prefix || `/api/v1/apps/${pluginId}`
     this.declaredFeatures = new Set(Object.keys(manifest?.features ?? {}))
     this.declaredWellKnown = new Set(manifest?.tier === 'C' ? (manifest.wellKnown ?? []) : [])
+    this.isTierC = manifest?.tier === 'C'
   }
 
   /**
@@ -472,6 +476,9 @@ export class RoutesRegistrar {
         `Plugin "${this.pluginId}" public route "${normalizedPath}" cannot be tokenOnly`
       )
     }
+    if (normalizedOptions.admin) {
+      this.assertAdminRoute(normalizedPath, normalizedOptions)
+    }
 
     return {
       method,
@@ -522,9 +529,22 @@ export class RoutesRegistrar {
             roles: options.roles,
           }),
         ]
+    // The administrators of the app, whatever their tenant: no tenant is resolved, and the
+    // enforcement only checks that the plugin is active
+    const adminMiddleware: RouteMiddleware[] = [
+      middleware.auth(),
+      throttles.pluginThrottle,
+      middleware.admin(),
+      middleware.pluginPublicEnforcement({ guards: [pluginId], tenantless: true }),
+    ]
     const challenge = options.challenge ? [challengeUnauthorized(options.challenge)] : []
     const tokenOnly = options.tokenOnly ? [requireToken] : []
-    route.use([...challenge, ...tokenOnly, ...defaultMiddleware, ...(options.middleware || [])])
+    route.use([
+      ...challenge,
+      ...tokenOnly,
+      ...(options.admin ? adminMiddleware : defaultMiddleware),
+      ...(options.middleware || []),
+    ])
     if (options.public || options.tokenOnly) {
       // No session user reaches a public or token-only route, so a CSRF token protects nothing
       // there, and the callers (other servers, OAuth clients, embedded forms) cannot send one
@@ -581,6 +601,32 @@ export class RoutesRegistrar {
       tenantless: options?.tenantless ?? false,
       challenge: options?.challenge,
       tokenOnly: options?.tokenOnly ?? false,
+      admin: options?.admin ?? false,
+    }
+  }
+
+  /** An admin route: Tier C, under /admin/, and no option of the tenant routes */
+  private assertAdminRoute(path: string, options: RouteOptions): void {
+    if (!this.isTierC) {
+      throw new Error(
+        `Plugin "${this.pluginId}" route "${path}": only Tier C plugins can declare admin routes`
+      )
+    }
+    if (!path.startsWith('/admin/')) {
+      throw new Error(`Plugin "${this.pluginId}" admin route "${path}" must be under "/admin/"`)
+    }
+    if (
+      options.public ||
+      options.tenantless ||
+      options.tokenOnly ||
+      options.challenge !== undefined ||
+      options.roles?.length ||
+      options.requiredFeatures?.length
+    ) {
+      throw new Error(
+        `Plugin "${this.pluginId}" admin route "${path}" cannot be public, tenantless or ` +
+          `tokenOnly, nor have a challenge, roles or required features`
+      )
     }
   }
 }

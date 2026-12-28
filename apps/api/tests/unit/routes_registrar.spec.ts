@@ -179,6 +179,75 @@ test.group('RoutesRegistrar', (group) => {
     )
   })
 
+  function tierManifest(tier: 'B' | 'C'): Parameters<typeof createRoutesRegistrar>[3] {
+    return {
+      pluginId: 'demo',
+      packageName: '@plugins/demo',
+      version: '1.0.0',
+      tier,
+      requestedCapabilities: [],
+      features: { booking: { defaultEnabled: true } },
+    }
+  }
+
+  test('an admin route needs an app administrator, resolves no tenant and keeps CSRF', async ({
+    assert,
+  }) => {
+    const { router: fakeRouter, mounted } = createFakeRouter()
+    const registrar = createRoutesRegistrar('demo', fakeRouter, undefined, tierManifest('C'))
+    await registrar.post('/admin/leads', () => {}, { admin: true })
+    await registrar.commit()
+
+    assert.deepEqual(mounted[0].middleware.map(describe), [
+      'auth',
+      pluginThrottle,
+      'admin',
+      'pluginPublicEnforcement',
+    ])
+    assert.isFalse(isCsrfExemptRoute('/api/v1/apps/demo/admin/leads', 'POST'))
+  })
+
+  test('refuses an admin route outside Tier C, outside /admin/ or with other options', async ({
+    assert,
+  }) => {
+    const tierB = createRoutesRegistrar(
+      'demo',
+      createFakeRouter().router,
+      undefined,
+      tierManifest('B')
+    )
+    await assert.rejects(
+      () => tierB.get('/admin/leads', () => {}, { admin: true }),
+      /only Tier C plugins can declare admin routes/
+    )
+
+    const registrar = createRoutesRegistrar(
+      'demo',
+      createFakeRouter().router,
+      undefined,
+      tierManifest('C')
+    )
+    await assert.rejects(
+      () => registrar.get('/leads', () => {}, { admin: true }),
+      /must be under "\/admin\/"/
+    )
+    for (const options of [
+      { tokenOnly: true },
+      { roles: ['owner' as const] },
+      { requiredFeatures: ['booking'] },
+      { challenge: 'Bearer' },
+    ]) {
+      await assert.rejects(
+        () => registrar.get('/admin/leads', () => {}, { admin: true, ...options }),
+        /cannot be public, tenantless or tokenOnly/
+      )
+    }
+    await assert.rejects(
+      () => registrar.get('/admin/leads', () => {}, { admin: true, public: true }),
+      /must be under "\/public\/"/
+    )
+  })
+
   test('refuses the request transaction without a database capability', async ({ assert }) => {
     stubCapabilities(['app:routes'])
     const { router: fakeRouter, mounted } = createFakeRouter()
