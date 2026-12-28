@@ -49,6 +49,23 @@ function validateBody(name: 'html' | 'text', value: unknown): void {
 }
 
 /**
+ * What is wrong with an address a plugin gave, null when it is a plain email address of a mailbox
+ */
+export function addressProblem(address: unknown): string | null {
+  if (
+    typeof address !== 'string' ||
+    !PLAIN_ADDRESS.test(address) ||
+    !vine.helpers.isEmail(address)
+  ) {
+    return `"${String(address)}" is not an email address`
+  }
+  if (isPlaceholderEmail(address)) {
+    return `"${address}" belongs to an account without an email address`
+  }
+  return null
+}
+
+/**
  * The recipients of a valid message. Throws E_MAIL_INVALID otherwise.
  */
 function validateMessage(message: PluginMailMessage): string[] {
@@ -57,15 +74,9 @@ function validateMessage(message: PluginMailMessage): string[] {
     throw invalid(`A mail goes to 1 to ${MAX_RECIPIENTS} recipients`)
   }
   for (const address of to) {
-    if (
-      typeof address !== 'string' ||
-      !PLAIN_ADDRESS.test(address) ||
-      !vine.helpers.isEmail(address)
-    ) {
-      throw invalid(`"${String(address)}" is not an email address`)
-    }
-    if (isPlaceholderEmail(address)) {
-      throw invalid(`"${address}" belongs to an account without an email address`)
+    const problem = addressProblem(address)
+    if (problem) {
+      throw invalid(problem)
     }
   }
 

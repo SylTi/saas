@@ -1,7 +1,8 @@
 import env from '#start/env'
-import type { MailProvider } from '#services/types/mail_provider'
+import type { MailContactsProvider, MailProvider } from '#services/types/mail_provider'
 import {
   DEFAULT_MAIL_PROVIDER,
+  contactsUnavailableReason,
   missingMailSettings,
   type MailProviderName,
 } from '#services/providers/mail/mail_settings'
@@ -12,6 +13,11 @@ import PostmarkProvider from '#services/providers/mail/postmark_provider'
 import SendGridProvider from '#services/providers/mail/sendgrid_provider'
 import SesProvider from '#services/providers/mail/ses_provider'
 import SmtpProvider from '#services/providers/mail/smtp_provider'
+import BrevoContacts from '#services/providers/mail/brevo_contacts'
+import MailgunContacts from '#services/providers/mail/mailgun_contacts'
+import ResendContacts from '#services/providers/mail/resend_contacts'
+import SendGridContacts from '#services/providers/mail/sendgrid_contacts'
+import SesContacts from '#services/providers/mail/ses_contacts'
 
 export function configuredMailProvider(): MailProviderName {
   return env.get('MAIL_PROVIDER', DEFAULT_MAIL_PROVIDER)
@@ -72,5 +78,58 @@ export function createMailProvider(name = configuredMailProvider()): MailProvide
       })
     default:
       throw new Error(`Unknown mail provider: ${name as string}`)
+  }
+}
+
+/**
+ * The contact list operations of the provider selected by MAIL_PROVIDER, on the list its settings
+ * choose.
+ *
+ * @returns `provider` null for MAIL_PROVIDER=log: the calls are logged. `unavailable` says why
+ * the provider cannot manage contacts (no list API, or a setting not set)
+ */
+export function createMailContactsProvider(
+  name = configuredMailProvider()
+):
+  | { available: true; provider: MailContactsProvider | null }
+  | { available: false; unavailable: string } {
+  const unavailable = contactsUnavailableReason(name, (key) => env.get(key))
+  if (unavailable) {
+    return { available: false, unavailable }
+  }
+  return { available: true, provider: contactsProvider(name) }
+}
+
+/** The settings are set: contactsUnavailableReason checked them */
+function contactsProvider(name: MailProviderName): MailContactsProvider | null {
+  const required = (key: string): string => env.get(key) as string
+
+  switch (name) {
+    case 'log':
+      return null
+    case 'resend':
+      return new ResendContacts(required('RESEND_API_KEY'), required('RESEND_SEGMENT_ID'))
+    case 'brevo':
+      return new BrevoContacts(required('BREVO_API_KEY'), env.get('BREVO_LIST_ID')!)
+    case 'mailgun':
+      return new MailgunContacts({
+        apiKey: required('MAILGUN_API_KEY'),
+        listAddress: required('MAILGUN_LIST_ADDRESS'),
+        region: env.get('MAILGUN_REGION', 'us'),
+      })
+    case 'sendgrid':
+      return new SendGridContacts(required('SENDGRID_API_KEY'), required('SENDGRID_LIST_ID'))
+    case 'ses':
+      return new SesContacts(
+        {
+          region: required('SES_REGION'),
+          accessKeyId: required('SES_ACCESS_KEY_ID'),
+          secretAccessKey: required('SES_SECRET_ACCESS_KEY'),
+        },
+        required('SES_CONTACT_LIST_NAME')
+      )
+    default:
+      // postmark and smtp have no list API: contactsUnavailableReason refused them
+      throw new Error(`Mail provider without contacts: ${name}`)
   }
 }

@@ -691,6 +691,7 @@ describe('validatePluginManifest', () => {
           requestedCapabilities: [
             DESIGN_CAPABILITY,
             { capability: 'core:service:mail:send', reason: 'Send results' },
+            { capability: 'core:service:mail:contacts', reason: 'Sync leads' },
             { capability: 'core:service:users:read', reason: 'Resolve users' },
             { capability: 'core:service:resources:read', reason: 'Resolve resources' },
             { capability: 'core:service:permissions:manage', reason: 'Manage abilities' },

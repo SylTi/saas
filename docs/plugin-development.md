@@ -662,6 +662,42 @@ Failures reject with a `PluginMailError`:
 | `E_MAIL_RATE_LIMITED` | The plugin used its 60 mails of the last minute. Try again later |
 | `E_MAIL_DELIVERY` | The provider refused the mail or could not be reached |
 
+## Mail Contacts (Tier C and main-app, `core:service:mail:contacts`)
+
+A Tier C or main-app plugin that requests `core:service:mail:contacts` receives a `mailContacts` service in `register()` (`PluginMailContactsService` from `@saas/plugins-core`). It manages the contact list of the core mail provider: the provider of `MAIL_PROVIDER`, on the list its setting names (see [Mail Provider Configuration](API.md#mail-provider-configuration)). Campaigns are written in the provider. `mailContacts` is `null` for any other plugin, and the manifest of a Tier A or Tier B plugin cannot request the capability. It is independent of `core:service:mail:send`: request both to get both. Like `mail`, it is not bound to a request.
+
+```typescript
+import { PluginMailContactsError, type ServerPluginContext } from '@saas/plugins-core'
+
+export function register({ routes, mailContacts }: ServerPluginContext): void {
+  routes.post(
+    '/public/subscribe',
+    async (ctx) => {
+      try {
+        // { done: true }, or { done: false, reason } when the provider has no list
+        ctx.response.ok(await mailContacts!.add(ctx.request.input('email')))
+      } catch (error) {
+        if (!(error instanceof PluginMailContactsError)) throw error
+        ctx.response.status(error.retryable ? 503 : 400).send({ error: error.code })
+      }
+    },
+    { public: true, tenantless: true }
+  )
+}
+```
+
+- `available` is `false` when the provider has no list API (`postmark`, `smtp`) or its list setting is not set. The calls then call nothing and resolve `{ done: false, reason }`. With `MAIL_PROVIDER=log` they are written to the server log and resolve `{ done: true }`.
+- `add(email)` puts the address on the list, `remove(email)` takes it off, `unsubscribe(email)` marks it unsubscribed with the provider so its campaigns never reach it again (what that covers depends on the provider, see the table in API.md). Each is done when the change is already made. `add()` never lifts an earlier unsubscribe, except with Mailgun (see API.md).
+- The address must be a plain `name@domain`, not the address of an account without an email.
+- `parseNotices(payload)` reads a webhook payload of the provider (the parsed JSON body, or the raw body as a string) and returns its unsubscribes, spam complaints and hard bounces as `{ email, reason }`, `reason` being `unsubscribed`, `complained` or `bounced`. Authenticate the webhook request yourself first: this only parses. A malformed or unrelated payload gives `[]`, never an error.
+
+Failures reject with a `PluginMailContactsError`:
+
+| `code` | Meaning |
+|--------|---------|
+| `E_CONTACTS_INVALID` | The address is missing or malformed. Nothing was called |
+| `E_CONTACTS_DELIVERY` | The provider refused the call or could not be reached. `retryable` is `true` when it was unreachable, timed out or answered 429 or 5xx: the same call may work later |
+
 ## Background Jobs (`app:jobs`)
 
 Register jobs in `register()`:

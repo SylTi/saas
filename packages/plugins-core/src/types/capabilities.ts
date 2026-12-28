@@ -34,6 +34,7 @@ import type { PluginTier } from './manifest.js'
  * - core:db:platform - Database client for the plugin's platform tables (`platformDb`)
  * - core:auth-tokens:issue - Issue and revoke tokens of `issuer: "oauth"` kinds (`authTokens.issue`)
  * - core:service:mail:send - Send email through the core mail service (`mail.send`)
+ * - core:service:mail:contacts - Contact list of the core mail provider (`mailContacts`)
  *
  * Main-app tier (Design ownership, plus every Tier A, Tier B and Tier C capability):
  * - ui:design:global - Own global theme tokens and shell components
@@ -67,6 +68,7 @@ export const PLUGIN_CAPABILITIES = {
   'core:db:platform': 'core:db:platform',
   'core:auth-tokens:issue': 'core:auth-tokens:issue',
   'core:service:mail:send': 'core:service:mail:send',
+  'core:service:mail:contacts': 'core:service:mail:contacts',
 
   // Main-app tier - Design capabilities
   'ui:design:global': 'ui:design:global',
@@ -123,6 +125,7 @@ export const TIER_C_CAPABILITIES: PluginCapability[] = [
   PLUGIN_CAPABILITIES['core:db:platform'],
   PLUGIN_CAPABILITIES['core:auth-tokens:issue'],
   PLUGIN_CAPABILITIES['core:service:mail:send'],
+  PLUGIN_CAPABILITIES['core:service:mail:contacts'],
 ]
 
 /**

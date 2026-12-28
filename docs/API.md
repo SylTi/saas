@@ -2303,6 +2303,23 @@ The SES access key needs the `ses:SendEmail` permission. Temporary credentials a
 
 A send stops after 10 seconds. Mails to placeholder addresses (accounts created through OAuth without an email) are not sent.
 
+### Contact list
+
+The same provider, with the same keys, also keeps a contact list for the plugins granted `core:service:mail:contacts` (see [Mail Contacts](plugin-development.md#mail-contacts-tier-c-and-main-app-coreservicemailcontacts)). Its list setting chooses the list. Without it, or with a provider that has no list API, contacts are unavailable to the plugins; the API starts all the same. Each call stops after 10 seconds.
+
+| Provider | List setting | Add / remove | Unsubscribe | Webhook notices read |
+|----------|--------------|--------------|-------------|----------------------|
+| `resend` | `RESEND_SEGMENT_ID` | [Contact](https://resend.com/docs/api-reference/contacts/create-contact) in the [segment](https://resend.com/docs/api-reference/contacts/add-contact-to-segment) | [`unsubscribed: true`](https://resend.com/docs/api-reference/contacts/update-contact): no broadcast | `email.bounced` (Permanent), `email.complained`, `contact.updated` (unsubscribed) |
+| `brevo` | `BREVO_LIST_ID` (number) | [Contact](https://developers.brevo.com/reference/createcontact) on the list, [removed from it](https://developers.brevo.com/reference/removecontactfromlist) | `emailBlacklisted: true`: no campaign | Marketing and transactional `unsubscribe(d)`, `spam`, `hard_bounce` |
+| `mailgun` | `MAILGUN_LIST_ADDRESS` | [Mailing list member](https://documentation.mailgun.com/docs/mailgun/api-reference/send/mailgun/mailing-lists), upserted / deleted | Member `subscribed: false`: no mail sent to the list | `unsubscribed`, `complained`, `failed` (permanent) |
+| `sendgrid` | `SENDGRID_LIST_ID` | [Marketing contact](https://www.twilio.com/docs/sendgrid/api-reference/contacts/add-or-update-a-contact) on the list, [removed from it](https://www.twilio.com/docs/sendgrid/api-reference/lists/remove-contacts-from-a-list) | [Global suppression](https://www.twilio.com/docs/sendgrid/api-reference/suppressions-global-suppressions/add-recipient-addresses-to-the-global-suppression-group): **no mail at all from the account, the app's own mails included** | Event Webhook `unsubscribe`, `group_unsubscribe`, `spamreport`, `bounce` (not `blocked`) |
+| `ses` | `SES_CONTACT_LIST_NAME` | [Contact](https://docs.aws.amazon.com/ses/latest/APIReference-V2/API_CreateContact.html) of the contact list, [deleted](https://docs.aws.amazon.com/ses/latest/APIReference-V2/API_DeleteContact.html) | [`UnsubscribeAll`](https://docs.aws.amazon.com/ses/latest/APIReference-V2/API_UpdateContact.html): no mail sent with the list's subscription management | SNS notifications and event publishing: `Bounce` (Permanent), `Complaint`, `Subscription` (unsubscribe all) |
+| `postmark` | none: no list API | | | `Bounce` (HardBounce), `SpamComplaint`, `SubscriptionChange` |
+| `smtp` | none: no list API | | | none |
+| `log` | none | Written to the server log | Written to the server log | none |
+
+Unsubscribe keeps the address out even if it was not a contact yet. Adding an address never lifts an earlier unsubscribe, except with Mailgun: its upsert may set a member subscribed again, the docs do not say. The SES access key also needs `ses:CreateContact`, `ses:UpdateContact` and `ses:DeleteContact`. The Mailgun list is read on the host of `MAILGUN_REGION`. Webhooks are set up in the provider and received by the plugin, which authenticates them: core only reads the payload.
+
 ---
 
 ## Webhooks

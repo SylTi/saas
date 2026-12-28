@@ -589,4 +589,50 @@ test.group('PluginBootService isolation', (group) => {
     assert.isUndefined(pluginRegistry.get('tier-b'))
     assert.notProperty(received, 'tier-b')
   })
+
+  test('gives mailContacts only to the Tier C plugins granted core:service:mail:contacts', async ({
+    assert,
+  }) => {
+    const received: Record<string, unknown> = {}
+    const contactsPlugin = (
+      pluginId: string,
+      tier: PluginManifest['tier'],
+      capabilities: PluginCapability[]
+    ): TestPlugin =>
+      plugin(
+        pluginId,
+        {
+          tier,
+          requestedCapabilities: capabilities.map((capability) => ({ capability, reason: 'Test' })),
+        },
+        {
+          register: (context: unknown) => {
+            const { mail, mailContacts } = context as ServerPluginContext
+            received[pluginId] = { mail, mailContacts }
+          },
+        }
+      )
+    install([
+      mainApp(),
+      contactsPlugin('granted', 'C', ['app:routes', 'core:service:mail:contacts']),
+      contactsPlugin('ungranted', 'C', ['app:routes', 'core:service:mail:send']),
+      contactsPlugin('tier-b', 'B', ['app:routes', 'core:service:mail:contacts']),
+    ])
+    const service = new PluginBootService()
+    await service.boot()
+
+    await service.mountRoutes()
+
+    const granted = received.granted as Pick<ServerPluginContext, 'mail' | 'mailContacts'>
+    assert.isFunction(granted.mailContacts?.add)
+    assert.isFunction(granted.mailContacts?.parseNotices)
+    // Each capability gives its own service
+    assert.isNull(granted.mail)
+    const ungranted = received.ungranted as Pick<ServerPluginContext, 'mail' | 'mailContacts'>
+    assert.isNull(ungranted.mailContacts)
+    assert.isFunction(ungranted.mail?.send)
+    // The registry refuses a Tier B plugin that requests it: the plugin never loads
+    assert.isUndefined(pluginRegistry.get('tier-b'))
+    assert.notProperty(received, 'tier-b')
+  })
 })
