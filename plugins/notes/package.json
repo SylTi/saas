@@ -34,7 +34,6 @@
     "sonner": "^2.0.8"
   },
   "devDependencies": {
-    "@plugins/mcp": "workspace:*",
     "@types/node": "^20.19.43",
     "@types/react": "^19.3.3",
     "typescript": "^5.9.3",

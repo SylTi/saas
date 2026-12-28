@@ -103,6 +103,8 @@ plugins/collab/
 plugins/experiments/
 plugins/files/
 plugins/forms/
+plugins/lead-capture/
+plugins/mcp/
 plugins/messaging/
 plugins/notifications/
 plugins/referrals/

@@ -112,7 +112,7 @@ these allowlists for `kind` and `scopes`.
 
 - A scope may add `labelKey` and `descriptionKey`, `{ "namespace": "<plugin ID>", "key": "<key>" }`,
   to translate its label and description from a plugin catalog. `label` and `description` stay
-  the fallback. The MCP connect page resolves them (see [MCP](mcp.md)); Profile → Integrations
+  the fallback. The MCP connect page resolves them (see [MCP](https://github.com/SaasBackbone/plugin-mcp)); Profile → Integrations
   shows the plain texts.
 - A scope with `"required": true` is always granted: it is ticked and cannot be unticked in the
   form, and `POST /api/v1/auth-tokens` rejects a token of that kind without it.
@@ -190,7 +190,7 @@ Tokens issued before the `<tenantId>.` prefix existed cannot authenticate API re
 #### OAuth token kinds
 
 A kind with `"issuer": "oauth"` holds the access tokens of an OAuth sign-in that a Tier C or
-main-app plugin runs, such as the [MCP plugin](./mcp.md). It requires `routes`, which may then
+main-app plugin runs, such as the [MCP plugin](https://github.com/SaasBackbone/plugin-mcp). It requires `routes`, which may then
 also list routes of that plugin, such as `POST /api/v1/apps/mcp/mcp`. Admin routes stay refused.
 
 - `POST /api/v1/auth-tokens` answers `400` for the kind, and Profile → Integrations does not
@@ -500,7 +500,7 @@ The third argument of `routes.get()` and the other methods accepts:
 | `public: true, tenantless: true` | Public route that serves no tenant. The handler gets neither a tenant nor a `tenantDb`, and must check by itself any tenant it looks up, with [`pluginState.isEnabledForTenant()`](#tenantless-listeners) |
 | `challenge: string \| (() => string \| null)` | Private routes only. The `WWW-Authenticate` header of the route's `401` answers, those of the authentication included, e.g. `Bearer resource_metadata="..."` (RFC 9728). A function is called at each `401`; `null` sends no header |
 | `tokenOnly: true` | Private routes only. The route serves [auth-token](#auth-tokens-integrations) requests only: a request without a token, a signed-in session included, gets `401` before the handler. Since no session reaches it, the route needs no CSRF token, so clients such as OAuth or MCP clients get the `401` (and its `challenge`) instead of a CSRF failure |
-| `admin: true` | Tier C and main-app only, for a path under `/admin/`. The route serves the administrators of the app (users with the `admin` role) whatever their tenant: a visitor gets `401`, another user `403`. No tenant is resolved and the plugin needs no enablement: the handler gets neither a tenant nor a `tenantDb`, and reaches its [platform tables](#platform-tables-tier-c-and-main-app) through `platformDb`. `audit.record(ctx, ...)` records the event with no tenant and the administrator as actor, and adds the plugin id to its metadata. It cannot be combined with the other options. The page that calls it can be a plugin page with `accessControl.requiredRole: "admin"`, linked from the `ui:nav:admin` filter, like the [lead capture plugin](./lead-capture.md) |
+| `admin: true` | Tier C and main-app only, for a path under `/admin/`. The route serves the administrators of the app (users with the `admin` role) whatever their tenant: a visitor gets `401`, another user `403`. No tenant is resolved and the plugin needs no enablement: the handler gets neither a tenant nor a `tenantDb`, and reaches its [platform tables](#platform-tables-tier-c-and-main-app) through `platformDb`. `audit.record(ctx, ...)` records the event with no tenant and the administrator as actor, and adds the plugin id to its metadata. It cannot be combined with the other options. The page that calls it can be a plugin page with `accessControl.requiredRole: "admin"`, linked from the `ui:nav:admin` filter, like the [lead capture plugin](https://github.com/SaasBackbone/plugin-lead-capture) |
 
 Private routes accept 300 requests per minute per user, and public routes 20 per minute per IP address. Above that the caller gets `429`.
 
@@ -1066,7 +1066,7 @@ Rules:
 - In safe mode, no main-app public page is served and `/` shows the host home page.
 - The pages render inside the main-app `AppShell` (area `app`), like the host home page. Use its `pathname` prop to lay them out differently.
 
-The connect page of the [MCP plugin](./mcp.md) follows the same path rules at
+The connect page of the [MCP plugin](https://github.com/SaasBackbone/plugin-mcp) follows the same path rules at
 `oauthConnectPath` (default `/oauth/authorize`), but requires a session.
 
 ## Page Chrome (Main-App Design)

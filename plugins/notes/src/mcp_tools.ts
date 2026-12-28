@@ -1,11 +1,11 @@
 /**
  * Notes Plugin - MCP tools
  *
- * Demo of the `mcp:tools` filter of the MCP plugin (docs/mcp.md): each tool calls one route
- * of the "assistant" token kind in plugin.meta.json, with the assistant's token.
+ * Demo of the `mcp:tools` filter of the MCP plugin (SaasBackbone/plugin-mcp): each tool calls
+ * one route of the "assistant" token kind in plugin.meta.json, with the assistant's token.
  */
 
-import type { McpToolDefinition, McpToolsFilterValue } from '@plugins/mcp/contract'
+import type { McpToolDefinition, McpToolsFilterValue } from '@saas/plugins-core'
 import { NOTE_CONTENT_MAX_LENGTH, NOTE_TITLE_MAX_LENGTH } from './types.js'
 
 const NOTES = '/api/v1/apps/notes/notes'

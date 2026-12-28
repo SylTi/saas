@@ -3,7 +3,29 @@ import type { HttpContext } from '@adonisjs/core/http'
 import encryption from '@adonisjs/core/services/encryption'
 import router from '@adonisjs/core/services/router'
 import { csrfFactory } from '@adonisjs/shield/guards'
+import { hookRegistry, pluginRegistry } from '@saas/plugins-core'
 import shieldConfig from '#config/shield'
+import { mountPluginFixture } from './helpers/plugin_fixtures.js'
+
+const PLUGIN_ID = 'csrf-demo'
+const PREFIX = `/api/v1/apps/${PLUGIN_ID}`
+
+await mountPluginFixture(
+  {
+    pluginId: PLUGIN_ID,
+    packageName: `@plugins/${PLUGIN_ID}`,
+    version: '1.0.0',
+    tier: 'C',
+    requestedCapabilities: [{ capability: 'app:routes', reason: 'Test' }],
+  },
+  async ({ routes }) => {
+    const ok = (ctx: unknown) => (ctx as HttpContext).response.noContent()
+    await routes.post('/public/register', ok, { public: true, tenantless: true })
+    await routes.post('/public/token', ok, { public: true, tenantless: true })
+    await routes.post('/approve', ok)
+    await routes.delete('/grants/:id', ok)
+  }
+)
 
 /**
  * Runs the CSRF guard of the shield config, enabled as outside tests, on the routes the
@@ -32,19 +54,20 @@ async function checkWithoutToken(method: string, url: string): Promise<void> {
   await csrfGuard(ctx as unknown as HttpContext)
 }
 
-test.group('CSRF on plugin routes', () => {
+test.group('CSRF on plugin routes', (group) => {
+  group.teardown(() => {
+    hookRegistry.removeAllPluginHooks(PLUGIN_ID)
+    pluginRegistry.unregister(PLUGIN_ID)
+  })
+
   test('a public plugin route answers without a CSRF token: {$self}')
-    .with([
-      '/api/v1/apps/mcp/public/oauth/register',
-      '/api/v1/apps/mcp/public/oauth/token',
-      '/api/v1/apps/mcp/public/oauth/revoke',
-    ])
+    .with([`${PREFIX}/public/register`, `${PREFIX}/public/token`])
     .run(async (_ctx, url) => {
       await checkWithoutToken('POST', url)
     })
 
   test('a private plugin route still requires a CSRF token', async ({ assert }) => {
-    await assert.rejects(() => checkWithoutToken('POST', '/api/v1/apps/mcp/oauth/approve'), /CSRF/)
-    await assert.rejects(() => checkWithoutToken('DELETE', '/api/v1/apps/mcp/grants/1'), /CSRF/)
+    await assert.rejects(() => checkWithoutToken('POST', `${PREFIX}/approve`), /CSRF/)
+    await assert.rejects(() => checkWithoutToken('DELETE', `${PREFIX}/grants/1`), /CSRF/)
   })
 })
