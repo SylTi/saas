@@ -5,6 +5,8 @@
  * - POST /public/leads: always 202, one row per email and source
  * - /public/unsubscribe?token=: the unsubscribe link. GET shows a button and changes nothing,
  *   since mail scanners open every link; POST unsubscribes, RFC 8058 one-click included
+ * - POST /public/inbound/unsubscribe: an email tool's webhook unsubscribes people by email, with
+ *   the LEAD_CAPTURE_INBOUND_TOKEN secret
  * - /admin/leads: list, search, CSV export and delete, for the app administrators; exports
  *   and deletions are audited
  * - the `lead-capture:lead.captured` event and an optional webhook, and the
@@ -20,7 +22,14 @@ import {
 import { clientIpKey } from '@saas/plugins-core/network'
 import { leadsCsv } from './server/csv.js'
 import type { AdminLead, LeadFilter } from './contract.js'
-import { createLeadStore, toIso, type LeadQuery, type LeadRow } from './server/leads.js'
+import { INBOUND_EMAILS_MAX, isInboundAuthorized, readInboundEmails } from './server/inbound.js'
+import {
+  createLeadStore,
+  toIso,
+  type LeadQuery,
+  type LeadRow,
+  type UnsubscribedRow,
+} from './server/leads.js'
 import {
   capturedEvent,
   capturedLead,
@@ -29,7 +38,13 @@ import {
   unsubscribedEvent,
 } from './server/notify.js'
 import { createRateLimiter } from './server/rate_limit.js'
-import { isEnabled, readSettings, type LeadCaptureSettings } from './server/settings.js'
+import {
+  INBOUND_TOKEN_MIN_LENGTH,
+  isEnabled,
+  isInboundTokenTooShort,
+  readSettings,
+  type LeadCaptureSettings,
+} from './server/settings.js'
 import { readSubmission } from './server/submission.js'
 import {
   UNSUBSCRIBE_PAGE_CSP,
@@ -63,6 +78,8 @@ interface LeadHttpContext {
     ok(body: unknown): void
     noContent(): void
     notFound(body: unknown): void
+    unauthorized(body: unknown): void
+    badRequest(body: unknown): void
   }
   params: Record<string, string>
 }
@@ -133,6 +150,21 @@ function sendUnsubscribePage(
     )
 }
 
+/**
+ * Dispatch `lead-capture:lead.unsubscribed` after the answer, for the rows one unsubscribe
+ * marked. Nothing when it marked none, as when the person had already unsubscribed: the event
+ * is sent once.
+ */
+function announceUnsubscribe(rows: UnsubscribedRow[]): void {
+  const event = unsubscribedEvent(rows)
+  if (!event) return
+  setImmediate(() => {
+    notifyUnsubscribed(event).catch((error: unknown) =>
+      console.error('[lead-capture] Notifying an unsubscribe failed:', error)
+    )
+  })
+}
+
 function readQuery(
   request: LeadHttpContext['request'],
   settings: LeadCaptureSettings
@@ -154,6 +186,12 @@ export async function register(context: ServerPluginContext): Promise<void> {
     if (settings.sources.length > 0 && !isEnabled(settings)) {
       console.error(
         '[lead-capture] Leads are not collected: set APP_URL, the public URL of the API, for the unsubscribe links'
+      )
+    }
+    // Never the token itself
+    if (isInboundTokenTooShort()) {
+      console.error(
+        `[lead-capture] The inbound unsubscribe webhook is off: LEAD_CAPTURE_INBOUND_TOKEN must have at least ${INBOUND_TOKEN_MIN_LENGTH} characters`
       )
     }
   })
@@ -208,23 +246,41 @@ export async function register(context: ServerPluginContext): Promise<void> {
     async (ctx) => {
       const { request, response } = http(ctx)
       const leadId = verifyUnsubscribeToken(request.qs().token)
-      if (leadId) {
-        // Null when the person had already unsubscribed: the event is sent once
-        const event = unsubscribedEvent(await leads.unsubscribe(leadId))
-        if (event) {
-          setImmediate(() => {
-            notifyUnsubscribed(event).catch((error: unknown) =>
-              console.error('[lead-capture] Notifying an unsubscribe failed:', error)
-            )
-          })
-        }
-      }
+      if (leadId) announceUnsubscribe(await leads.unsubscribe(leadId))
       if (isOneClick(request.body())) {
         // The mail client only reads the status
         response.status(leadId ? 200 : 400).send('')
         return
       }
       sendUnsubscribePage(http(ctx), leadId ? 200 : 400, { state: leadId ? 'done' : 'invalid' })
+    },
+    { public: true, tenantless: true }
+  )
+
+  // An email tool tells which people unsubscribed there, so they are unsubscribed here too
+  await routes.post(
+    '/public/inbound/unsubscribe',
+    async (ctx) => {
+      const { request, response } = http(ctx)
+      const { inboundToken } = readSettings()
+      if (!inboundToken) {
+        return response.notFound({ error: 'NotFound', message: 'Not found' })
+      }
+      if (!isInboundAuthorized(inboundToken, request.header('authorization'), request.qs().token)) {
+        return response.unauthorized({ error: 'Unauthorized', message: 'Invalid token' })
+      }
+      const emails = readInboundEmails(request.body())
+      if (!emails) {
+        return response.badRequest({
+          error: 'InvalidBody',
+          message: `Send a JSON object with an "email", or "emails": up to ${INBOUND_EMAILS_MAX} emails`,
+        })
+      }
+      // An unknown email, or a person already unsubscribed, changes nothing and tells nobody:
+      // so a tool that echoes our event back ends the loop
+      const unsubscribed = await leads.unsubscribeEmails(emails)
+      for (const rows of unsubscribed) announceUnsubscribe(rows)
+      response.ok({ processed: unsubscribed.length })
     },
     { public: true, tenantless: true }
   )

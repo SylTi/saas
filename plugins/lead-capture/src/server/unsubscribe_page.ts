@@ -84,7 +84,7 @@ export function unsubscribePage(
 <meta name="robots" content="noindex">
 <title>${title}</title>
 </head>
-<body style="font-family: system-ui, sans-serif; max-width: 32rem; margin: 4rem auto; padding: 0 1rem; line-height: 1.5;">
+<body data-state="${view.state}" style="font-family: system-ui, sans-serif; max-width: 32rem; margin: 4rem auto; padding: 0 1rem; line-height: 1.5;">
 <h1 style="font-size: 1.5rem;">${title}</h1>
 <p>${message}</p>${form}
 </body>

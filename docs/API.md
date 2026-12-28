@@ -3746,7 +3746,7 @@ MCP Streamable HTTP, stateless, with JSON answers: one JSON-RPC message per requ
 
 ## Plugin: Lead capture
 
-Collects emails on public pages. Stores nothing until `LEAD_CAPTURE_SOURCES` lists a source and `APP_URL` is set: see [the lead capture guide](./lead-capture.md) for the settings, the `lead-capture:lead.captured` and `lead-capture:lead.unsubscribed` events and the webhook.
+Collects emails on public pages. Stores nothing until `LEAD_CAPTURE_SOURCES` lists a source and `APP_URL` is set: see [the lead capture guide](./lead-capture.md) for the settings, the `lead-capture:lead.captured` and `lead-capture:lead.unsubscribed` events, the webhook and the inbound unsubscribe webhook of an email tool.
 
 **Base URL:** `/api/v1/apps/lead-capture`
 
@@ -3794,6 +3794,31 @@ POST /api/v1/apps/lead-capture/public/unsubscribe?token=...
 **Response (200):** the person is unsubscribed: every lead of the email, whatever the source. An HTML confirmation page, or no body for a one-click request. The first unsubscribe of the person dispatches `lead-capture:lead.unsubscribed`; a repeat changes nothing and dispatches nothing.
 
 **Errors:** `400` for an invalid or tampered token, with an HTML error page unless one-click.
+
+### Inbound Unsubscribe (Email Tool Webhook)
+
+```
+POST /api/v1/apps/lead-capture/public/inbound/unsubscribe
+```
+
+**Authentication:** `Authorization: Bearer <LEAD_CAPTURE_INBOUND_TOKEN>`, or `?token=<LEAD_CAPTURE_INBOUND_TOKEN>` for tools that only take a URL. No session and no CSRF token. The route answers `404` until `LEAD_CAPTURE_INBOUND_TOKEN` is set to at least 32 characters.
+
+**Body:**
+```json
+{
+  "event": "unsubscribe",           // Optional. Only unsubscribe, unsubscribed, spam, hard_bounce, hardBounce, complaint act (any case); other events get 200 and change nothing
+  "email": "jane@example.com"       // Or "emails": [...], up to 100. Other fields are ignored, so Brevo's marketing payload works as is
+}
+```
+
+**Response (200):**
+```json
+{ "processed": 1 }
+```
+
+`processed` counts the people it unsubscribed: every lead of each email, whatever the source, with one `lead-capture:lead.unsubscribed` per person. An unknown email or one already unsubscribed changes nothing.
+
+**Errors:** `401` `Unauthorized` (wrong or missing token), `400` for a body that is not JSON, or `InvalidBody` (not a JSON object, a non-string `event`, neither or both of `email` and `emails`, more than 100 emails, or a value that is not an email), `429` past 20 requests per minute from one address. See [the guide](./lead-capture.md#inbound-unsubscribes-from-your-email-tool).
 
 ### List Leads (Admin)
 
