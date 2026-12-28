@@ -136,7 +136,7 @@ export class PluginRegistry {
   }
 
   /**
-   * Set Tier C deployment-granted runtime core capabilities.
+   * Set Tier C or main-app deployment-granted runtime core capabilities.
    */
   setDeploymentGrantedCoreCapabilities(pluginId: string, capabilities: string[]): boolean {
     const state = this.plugins.get(pluginId)

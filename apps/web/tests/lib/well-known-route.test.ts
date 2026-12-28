@@ -2,11 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { GET } from '@/app/.well-known/[...path]/route'
 
 vi.mock('@saas/config/plugins/client', () => ({
-  getRegisteredClientPluginIds: () => ['notes', 'mcp'],
+  getRegisteredClientPluginIds: () => ['notes', 'mcp', 'main-app'],
   loadClientPluginManifest: async (pluginId: string) =>
-    pluginId === 'mcp'
-      ? { tier: 'C', wellKnown: ['oauth-protected-resource'] }
-      : { tier: 'B', wellKnown: ['security.txt'] },
+    ({
+      mcp: { tier: 'C', wellKnown: ['oauth-protected-resource'] },
+      'main-app': { tier: 'main-app', wellKnown: ['oauth-authorization-server'] },
+    })[pluginId] ?? { tier: 'B', wellKnown: ['security.txt'] },
 }))
 
 function get(...path: string[]): Promise<Response> {
@@ -45,7 +46,15 @@ describe('/.well-known forwarder', () => {
     expect(await response.text()).toBe('{"resource":"x"}')
   })
 
-  it('answers 404 for a name no Tier C plugin declares, without calling the API', async () => {
+  it('forwards a name that the main-app declares', async () => {
+    expect((await get('oauth-authorization-server')).status).toBe(200)
+    expect(fetchMock).toHaveBeenCalledWith(
+      'http://localhost:3333/.well-known/oauth-authorization-server',
+      expect.objectContaining({ redirect: 'manual' })
+    )
+  })
+
+  it('answers 404 for a name no Tier C or main-app plugin declares, without calling the API', async () => {
     expect((await get('security.txt')).status).toBe(404)
     expect((await get('openid-configuration')).status).toBe(404)
     expect(fetchMock).not.toHaveBeenCalled()

@@ -1,10 +1,11 @@
 /**
- * Documents that Tier C plugins serve at the site root (`wellKnown` in their manifest), such
+ * Documents that Tier C and main-app plugins serve at the site root (`wellKnown` in their manifest), such
  * as the OAuth metadata of the MCP plugin. When the web app and the API share the public
  * host, `/.well-known/...` reaches the web app: forward the declared names to the API.
  */
 
 import { getRegisteredClientPluginIds, loadClientPluginManifest } from '@saas/config/plugins/client'
+import { hasTierCFeatures } from '@saas/plugins-core'
 import { getApiBaseUrl } from '@/lib/server/api-base-url'
 
 const FORWARD_TIMEOUT_MS = 5000
@@ -12,7 +13,7 @@ const FORWARD_TIMEOUT_MS = 5000
 async function isDeclared(name: string): Promise<boolean> {
   for (const pluginId of getRegisteredClientPluginIds()) {
     const manifest = await loadClientPluginManifest(pluginId)
-    if (manifest?.tier === 'C' && manifest.wellKnown?.includes(name)) {
+    if (manifest?.wellKnown?.includes(name) && hasTierCFeatures(manifest.tier)) {
       return true
     }
   }

@@ -46,7 +46,7 @@ function plugin(
   }
 }
 
-function mainApp(): TestPlugin {
+function mainApp(capabilities: PluginManifest['requestedCapabilities'] = []): TestPlugin {
   const design = {
     designId: 'test-design',
     displayName: 'Test design',
@@ -63,7 +63,7 @@ function mainApp(): TestPlugin {
     'test-app',
     {
       tier: 'main-app',
-      requestedCapabilities: [{ capability: 'ui:design:global', reason: 'Theme' }],
+      requestedCapabilities: [{ capability: 'ui:design:global', reason: 'Theme' }, ...capabilities],
     },
     { design }
   )
@@ -320,11 +320,14 @@ test.group('PluginBootService isolation', (group) => {
     assert.isFalse(hookRegistry.hasAction('auth:registered'))
   })
 
-  test('grants declared capabilities and exposes core services to Tier C only', async ({
+  test('grants declared capabilities and exposes core services to Tier C and main-app only', async ({
     assert,
   }) => {
     install([
-      mainApp(),
+      mainApp([
+        { capability: 'core:service:notifications:send', reason: 'Notify' },
+        { capability: 'core:service:mail:send', reason: 'Send results' },
+      ]),
       plugin('platform', {
         tier: 'C',
         requestedCapabilities: [
@@ -347,6 +350,15 @@ test.group('PluginBootService isolation', (group) => {
     ])
     assert.deepEqual(pluginRegistry.get('app')?.grantedCapabilities, ['app:routes'])
     assert.deepEqual(pluginRegistry.get('app')?.deploymentGrantedCoreCapabilities, [])
+
+    const main = pluginRegistry.get('test-app')
+    assert.equal(main?.status, 'active')
+    assert.deepEqual(main?.grantedCapabilities, [
+      'ui:design:global',
+      'core:service:notifications:send',
+      'core:service:mail:send',
+    ])
+    assert.deepEqual(main?.deploymentGrantedCoreCapabilities, ['core:service:notifications:send'])
   })
 
   test('a step skips the plugins quarantined by an earlier one', async ({ assert }) => {

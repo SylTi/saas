@@ -6,6 +6,8 @@
  * enforced at boot time and runtime with fail-closed behavior.
  */
 
+import type { PluginTier } from './manifest.js'
+
 /**
  * All available plugin capabilities.
  *
@@ -33,7 +35,7 @@
  * - core:auth-tokens:issue - Issue and revoke tokens of `issuer: "oauth"` kinds (`authTokens.issue`)
  * - core:service:mail:send - Send email through the core mail service (`mail.send`)
  *
- * Main-app tier (Design ownership):
+ * Main-app tier (Design ownership, plus every Tier A, Tier B and Tier C capability):
  * - ui:design:global - Own global theme tokens and shell components
  * - ui:nav:baseline - Provide baseline navigation model
  */
@@ -132,6 +134,15 @@ export const MAIN_APP_CAPABILITIES: PluginCapability[] = [
 ]
 
 /**
+ * Whether plugins of this tier have the Tier C platform features: the core:* capabilities and
+ * what goes with them (platform tables, defined hooks, wellKnown documents, admin routes).
+ * The main-app has every Tier C feature, under the same checks as a Tier C plugin.
+ */
+export function hasTierCFeatures(tier: PluginTier): boolean {
+  return tier === 'C' || tier === 'main-app'
+}
+
+/**
  * Validate that capabilities are appropriate for the plugin tier.
  *
  * @param tier - Plugin tier
@@ -156,9 +167,13 @@ export function validateCapabilitiesForTier(
       allowedCapabilities = [...TIER_A_CAPABILITIES, ...TIER_B_CAPABILITIES, ...TIER_C_CAPABILITIES]
       break
     case 'main-app':
-      // Main-app can use Tier A, Tier B, and design capabilities
-      // Per spec §1.3: Main App may contain design module + optional Tier B server module
-      allowedCapabilities = [...TIER_A_CAPABILITIES, ...TIER_B_CAPABILITIES, ...MAIN_APP_CAPABILITIES]
+      // Main-app can use every Tier A, Tier B and Tier C capability, and the design capabilities
+      allowedCapabilities = [
+        ...TIER_A_CAPABILITIES,
+        ...TIER_B_CAPABILITIES,
+        ...TIER_C_CAPABILITIES,
+        ...MAIN_APP_CAPABILITIES,
+      ]
       break
   }
 

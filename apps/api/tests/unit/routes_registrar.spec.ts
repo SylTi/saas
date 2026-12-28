@@ -179,7 +179,7 @@ test.group('RoutesRegistrar', (group) => {
     )
   })
 
-  function tierManifest(tier: 'B' | 'C'): Parameters<typeof createRoutesRegistrar>[3] {
+  function tierManifest(tier: 'B' | 'C' | 'main-app'): Parameters<typeof createRoutesRegistrar>[3] {
     return {
       pluginId: 'demo',
       packageName: '@plugins/demo',
@@ -207,7 +207,21 @@ test.group('RoutesRegistrar', (group) => {
     assert.isFalse(isCsrfExemptRoute('/api/v1/apps/demo/admin/leads', 'POST'))
   })
 
-  test('refuses an admin route outside Tier C, outside /admin/ or with other options', async ({
+  test('a main-app admin route is mounted like a Tier C one', async ({ assert }) => {
+    const { router: fakeRouter, mounted } = createFakeRouter()
+    const registrar = createRoutesRegistrar('demo', fakeRouter, undefined, tierManifest('main-app'))
+    await registrar.get('/admin/leads', () => {}, { admin: true })
+    await registrar.commit()
+
+    assert.deepEqual(mounted[0].middleware.map(describe), [
+      'auth',
+      pluginThrottle,
+      'admin',
+      'pluginPublicEnforcement',
+    ])
+  })
+
+  test('refuses an admin route outside Tier C and main-app, outside /admin/ or with other options', async ({
     assert,
   }) => {
     const tierB = createRoutesRegistrar(
@@ -218,7 +232,7 @@ test.group('RoutesRegistrar', (group) => {
     )
     await assert.rejects(
       () => tierB.get('/admin/leads', () => {}, { admin: true }),
-      /only Tier C plugins can declare admin routes/
+      /only Tier C and main-app plugins can declare admin routes/
     )
 
     const registrar = createRoutesRegistrar(

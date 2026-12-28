@@ -140,6 +140,40 @@ await mountPluginFixture(
   }
 )
 
+// The main-app has the same platform tables as a Tier C plugin
+const MAIN_APP_ID = 'platform-main'
+const MAIN_APP_TABLE = 'plugin_platform-main_results'
+await adminDb().rawQuery('DROP TABLE IF EXISTS ??', [MAIN_APP_TABLE])
+await adminDb().rawQuery('CREATE TABLE ?? (id serial PRIMARY KEY, email text NOT NULL)', [
+  MAIN_APP_TABLE,
+])
+await adminDb().rawQuery('SELECT app.apply_platform_rls(to_regclass(quote_ident(?)), ?)', [
+  MAIN_APP_TABLE,
+  MAIN_APP_ID,
+])
+let mainAppPlatformDb: PluginPlatformDb | null | undefined
+let mainAppCore: ServerPluginContext['core'] | undefined
+await mountPluginFixture(
+  {
+    pluginId: MAIN_APP_ID,
+    packageName: `@plugins/${MAIN_APP_ID}`,
+    version: '1.0.0',
+    tier: 'main-app',
+    requestedCapabilities: [
+      { capability: 'ui:design:global', reason: 'Test' },
+      { capability: 'app:routes', reason: 'Test' },
+      { capability: 'core:db:platform', reason: 'Test' },
+      { capability: 'core:service:notifications:send', reason: 'Test' },
+    ],
+    tables: [{ name: MAIN_APP_TABLE, scope: 'platform' }],
+  },
+  ({ platformDb, core }) => {
+    mainAppPlatformDb = platformDb
+    mainAppCore = core
+  },
+  ['core:service:notifications:send']
+)
+
 /** As the owner of the tables, so that it also works when the API connects as the runtime role */
 async function createTenant(): Promise<{ tenant: Tenant; owner: User }> {
   return adminDb().transaction(async (client) => {
@@ -179,6 +213,7 @@ test.group('Tier C platform tables', (group) => {
     pluginJobRegistry.unregister(PLUGIN_ID)
     pluginRegistry.unregister(PLUGIN_ID)
     pluginRegistry.unregister('platform-none')
+    pluginRegistry.unregister(MAIN_APP_ID)
     await adminDb().rawQuery('DROP TABLE IF EXISTS ??', [TABLE])
   })
 
@@ -253,6 +288,35 @@ test.group('Tier C platform tables', (group) => {
       assert.deepEqual(await tableEmails(), ['lead@example.com'])
     })
 
+  test('the main-app reaches its own platform table, not those of another plugin', async ({
+    assert,
+  }) => {
+    await adminDb().rawQuery('TRUNCATE ??', [MAIN_APP_TABLE])
+    await adminDb().table(TABLE).insert({ email: 'lead@example.com' })
+    const platform = mainAppPlatformDb as PluginPlatformDb
+
+    const seen = await platform.transaction(async (trx) => {
+      const client = trx as TransactionClientContract
+      await useRuntimeRole(client)
+      await client.rawQuery('INSERT INTO ?? (email) VALUES (?)', [MAIN_APP_TABLE, 'r@example.com'])
+      const own = await client.rawQuery('SELECT email FROM ??', [MAIN_APP_TABLE])
+      return {
+        own: own.rows.map((row: { email: string }) => row.email),
+        other: await selectEmails(client),
+      }
+    })
+
+    assert.deepEqual(seen, { own: ['r@example.com'], other: [] })
+    assert.deepEqual(
+      [...(mainAppCore?.deploymentGrantedCapabilities ?? [])],
+      ['core:service:notifications:send']
+    )
+    assert.deepEqual(
+      await findUnscopedPluginTables([pluginRegistry.get(MAIN_APP_ID)!.manifest]),
+      []
+    )
+  })
+
   test('platformDb is null without core:db:platform', async ({ assert }) => {
     assert.isNull(platformDbWithoutCapability)
   })
@@ -269,7 +333,7 @@ test.group('Tier C platform tables', (group) => {
     assert.isFalse(result.success)
     assert.include(
       result.errors,
-      'Table "plugin_platform-tier-b_leads": only Tier C plugins can declare scope "platform"'
+      'Table "plugin_platform-tier-b_leads": only Tier C and main-app plugins can declare scope "platform"'
     )
   })
 })

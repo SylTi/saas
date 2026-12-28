@@ -444,7 +444,7 @@ describe('validatePluginManifest', () => {
       ])
     })
 
-    it('accepts wellKnown names on Tier C only, valid and unique', () => {
+    it('accepts wellKnown names on Tier C and main-app only, valid and unique', () => {
       const tierC = (wellKnown: unknown) =>
         validatePluginManifest(
           createBaseManifest({ tier: 'C', wellKnown } as Partial<PluginManifest>)
@@ -456,8 +456,17 @@ describe('validatePluginManifest', () => {
         'wellKnown contains duplicate name "a"',
       ])
       expect(
+        validatePluginManifest(
+          createBaseManifest({
+            tier: 'main-app',
+            wellKnown: ['oauth-authorization-server'],
+            requestedCapabilities: [{ capability: 'ui:design:global', reason: 'Theme' }],
+          })
+        ).errors
+      ).toEqual([])
+      expect(
         validatePluginManifest(createBaseManifest({ tier: 'B', wellKnown: ['doc'] })).errors
-      ).toContain('Tier B plugins cannot declare wellKnown (Tier C only)')
+      ).toContain('Tier B plugins cannot declare wellKnown (Tier C and main-app only)')
     })
 
     it('lets an OAuth kind list the routes of another plugin, still not admin routes', () => {
@@ -670,6 +679,62 @@ describe('validatePluginManifest', () => {
       expect(result.valid).toBe(true)
       expect(result.errors).toHaveLength(0)
     })
+
+    const DESIGN_CAPABILITY = { capability: 'ui:design:global' as const, reason: 'Theme' }
+
+    it('accepts every Tier C capability and Tier C feature on main-app', () => {
+      const result = validatePluginManifest(
+        createBaseManifest({
+          tier: 'main-app',
+          definedHooks: ['test-plugin:result.sent'],
+          definedFilters: ['test-plugin:result.render'],
+          requestedCapabilities: [
+            DESIGN_CAPABILITY,
+            { capability: 'core:service:mail:send', reason: 'Send results' },
+            { capability: 'core:service:users:read', reason: 'Resolve users' },
+            { capability: 'core:service:resources:read', reason: 'Resolve resources' },
+            { capability: 'core:service:permissions:manage', reason: 'Manage abilities' },
+            { capability: 'core:service:notifications:send', reason: 'Notify members' },
+            { capability: 'core:hooks:define', reason: 'Dispatch own hooks' },
+            { capability: 'core:entity:fk:users', reason: 'Reference users' },
+            { capability: 'core:db:platform', reason: 'Platform tables' },
+            { capability: 'core:auth-tokens:issue', reason: 'OAuth tokens' },
+          ],
+        })
+      )
+
+      expect(result.errors).toEqual([])
+    })
+
+    it('requires core:hooks:define for definedHooks on main-app, as on Tier C', () => {
+      const result = validatePluginManifest(
+        createBaseManifest({
+          tier: 'main-app',
+          definedHooks: ['test-plugin:result.sent'],
+          requestedCapabilities: [DESIGN_CAPABILITY],
+        })
+      )
+
+      expect(result.errors).toEqual([
+        'definedHooks/definedFilters require the "core:hooks:define" capability in requestedCapabilities.',
+      ])
+    })
+
+    it('rejects enterprise requirements on main-app', () => {
+      const result = validatePluginManifest(
+        createBaseManifest({
+          tier: 'main-app',
+          requiresEnterprise: true,
+          requiredEnterpriseFeatures: ['audit_export_sinks'],
+          requestedCapabilities: [DESIGN_CAPABILITY],
+        })
+      )
+
+      expect(result.errors).toEqual([
+        'main-app plugins cannot declare requiresEnterprise',
+        'main-app plugins cannot declare requiredEnterpriseFeatures',
+      ])
+    })
   })
 
   describe('tier B validation', () => {
@@ -864,16 +929,42 @@ describe('validatePluginManifest', () => {
       ])
     })
 
-    it.each([
-      ['B', []],
-      ['main-app', [{ capability: 'ui:design:global' as const, reason: 'Theme' }]],
-    ] as const)('rejects a platform table in a %s plugin', (tier, requestedCapabilities) => {
+    it('accepts a platform table in a main-app plugin with core:db:platform', () => {
       const result = validatePluginManifest(
-        createBaseManifest({ tier, tables: [PLATFORM_TABLE], requestedCapabilities })
+        createBaseManifest({
+          tier: 'main-app',
+          tables: [PLATFORM_TABLE],
+          requestedCapabilities: [
+            { capability: 'ui:design:global', reason: 'Theme' },
+            PLATFORM_CAPABILITY,
+          ],
+        })
+      )
+
+      expect(result.errors).toEqual([])
+    })
+
+    it('requires core:db:platform in a main-app plugin', () => {
+      const result = validatePluginManifest(
+        createBaseManifest({
+          tier: 'main-app',
+          tables: [PLATFORM_TABLE],
+          requestedCapabilities: [{ capability: 'ui:design:global', reason: 'Theme' }],
+        })
       )
 
       expect(result.errors).toEqual([
-        'Table "plugin_test-plugin_clients": only Tier C plugins can declare scope "platform"',
+        'Platform tables require the "core:db:platform" capability in requestedCapabilities.',
+      ])
+    })
+
+    it('rejects a platform table in a Tier B plugin', () => {
+      const result = validatePluginManifest(
+        createBaseManifest({ tier: 'B', tables: [PLATFORM_TABLE] })
+      )
+
+      expect(result.errors).toEqual([
+        'Table "plugin_test-plugin_clients": only Tier C and main-app plugins can declare scope "platform"',
       ])
     })
 
@@ -883,13 +974,13 @@ describe('validatePluginManifest', () => {
       expect(result.errors).toEqual(['Tier A plugins cannot have database tables'])
     })
 
-    it('rejects core:db:platform outside Tier C', () => {
+    it('rejects core:db:platform outside Tier C and main-app', () => {
       const result = validatePluginManifest(
         createBaseManifest({ tier: 'B', requestedCapabilities: [PLATFORM_CAPABILITY] })
       )
 
       expect(result.errors).toEqual([
-        'Only Tier C plugins can request core:* capabilities. Found: core:db:platform',
+        'Only Tier C and main-app plugins can request core:* capabilities. Found: core:db:platform',
       ])
     })
 
@@ -1116,17 +1207,14 @@ describe('validatePluginManifest', () => {
     })
   })
 
-  describe('Tier C fields on other tiers', () => {
+  describe('Tier C fields on tiers A and B', () => {
     it.each([
       ['A', 'Tier A'],
       ['B', 'Tier B'],
-      ['main-app', 'main-app'],
     ] as const)('rejects them for tier %s', (tier, label) => {
       const { errors } = validatePluginManifest(
         createBaseManifest({
           tier,
-          requestedCapabilities:
-            tier === 'main-app' ? [{ capability: 'ui:design:global', reason: 'Theme' }] : [],
           definedHooks: ['test-plugin:event'],
           definedFilters: ['test-plugin:filter'],
           requiresEnterprise: false,
@@ -1135,8 +1223,8 @@ describe('validatePluginManifest', () => {
       )
 
       expect(errors).toEqual([
-        `${label} plugins cannot declare definedHooks (Tier C only)`,
-        `${label} plugins cannot declare definedFilters (Tier C only)`,
+        `${label} plugins cannot declare definedHooks (Tier C and main-app only)`,
+        `${label} plugins cannot declare definedFilters (Tier C and main-app only)`,
         `${label} plugins cannot declare requiresEnterprise`,
         `${label} plugins cannot declare requiredEnterpriseFeatures`,
       ])

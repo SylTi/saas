@@ -1,4 +1,5 @@
 import { loadMainAppDesign } from '@saas/config/main-app'
+import { hasTierCFeatures } from '@saas/plugins-core'
 import { getRegisteredClientPluginIds, loadClientPluginManifest } from '@saas/config/plugins/client'
 import { loadPluginModule, type PluginClientModule } from '@/lib/server/load-plugin-module'
 import { isAllowedPublicPagePath } from '@/lib/server/main-app-public-paths'
@@ -28,11 +29,14 @@ export async function getOAuthConnectPath(): Promise<string> {
   return declared
 }
 
-/** The Tier C plugin that runs the OAuth server: it serves its metadata document */
+/** The Tier C or main-app plugin that runs the OAuth server: it serves its metadata document */
 async function findOAuthServerPlugin(): Promise<string | null> {
   for (const pluginId of getRegisteredClientPluginIds()) {
     const manifest = await loadClientPluginManifest(pluginId)
-    if (manifest?.tier === 'C' && manifest.wellKnown?.includes('oauth-authorization-server')) {
+    if (
+      manifest?.wellKnown?.includes('oauth-authorization-server') &&
+      hasTierCFeatures(manifest.tier)
+    ) {
       return pluginId
     }
   }

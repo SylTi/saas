@@ -31,7 +31,7 @@ export interface PluginClientModule {
   matchPublicPage?: (pathname: string) => PublicPageMatch | null
   /**
    * Page where a signed-in user approves an OAuth client, at `design.oauthConnectPath`.
-   * From the Tier C plugin that serves `/.well-known/oauth-authorization-server`
+   * From the Tier C or main-app plugin that serves `/.well-known/oauth-authorization-server`
    */
   OAuthConnectPage?: React.ComponentType<{ query: Record<string, string> }>
 }

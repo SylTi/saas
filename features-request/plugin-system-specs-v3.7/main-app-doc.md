@@ -26,7 +26,7 @@ A Main App plugin is required.
 ---
 
 ## 1) What is a “Main App plugin”?
-A **Main App plugin** is a Tier B plugin with extra responsibilities:
+A **Main App plugin** is a Tier B plugin, with the Tier C capabilities too, and extra responsibilities:
 - it provides the **baseline UI shell** and **theme tokens** for the product area
 - it provides the **baseline navigation model**
 - it provides the **business pages** (via the skeleton app’s dispatcher route)

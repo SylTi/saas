@@ -193,8 +193,8 @@ A plugin may create a global table **only if** all conditions are met:
 
 If any are missing: **security defect**.
 
-### 6.3 Platform tables (Tier C)
-A Tier C plugin may own tables that belong to the whole app instead of a tenant, without
+### 6.3 Platform tables (Tier C and main-app)
+A Tier C or main-app plugin may own tables that belong to the whole app instead of a tenant, without
 `globalTables`: it declares them with `"scope": "platform"` and requests `core:db:platform`.
 They have no `tenant_id`, but RLS stays enabled and forced, with a single policy from
 `app.apply_platform_rls(T, pluginId)` that only admits the plugin's platform client

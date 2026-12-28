@@ -555,7 +555,7 @@ export interface ServerPluginContext {
   jobs: JobsRegistrar
   featurePolicy: PluginFeaturePolicyService
 
-  // New (Tier C only — null for Tier A/B)
+  // New (Tier C and main-app only — null for Tier A/B)
   core: CoreFacadeFactory | null
 }
 
@@ -869,7 +869,7 @@ Tier C plugin tables may reference these core tables via FK:
 | Core table | FK column | Allowed for |
 |---|---|---|
 | `tenants` | `tenant_id` | All tiers (mandatory) |
-| `users` | `author_id`, `created_by`, etc. | Tier C only |
+| `users` | `author_id`, `created_by`, etc. | Tier C and main-app only |
 
 ### 4.2 FK rules
 
@@ -929,7 +929,7 @@ export default class PluginCollabComments extends BaseSchema {
 
 ---
 
-## 5) Plugin-defined hooks (Tier C only)
+## 5) Plugin-defined hooks (Tier C and main-app only)
 
 ### 5.1 Why
 
@@ -1048,7 +1048,11 @@ hooks.registerAction('collab:comment.created', async (payload: unknown) => {
 
 ## 6) Tier C Capabilities
 
-### 6.1 New capabilities (Tier C only)
+### 6.1 New capabilities (Tier C and main-app only)
+
+The main-app plugin may request every Tier C capability and use every Tier C feature (platform
+tables, defined hooks, well-known documents, admin routes), under the same checks. Tier A and
+Tier B plugins cannot. Only `requiresEnterprise` stays Tier C only.
 
 | Capability | Description | Facade access |
 |---|---|---|

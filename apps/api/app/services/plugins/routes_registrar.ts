@@ -13,7 +13,7 @@ import type { HttpContext } from '@adonisjs/core/http'
 import type router from '@adonisjs/core/services/router'
 import type { MiddlewareFn } from '@adonisjs/core/types/http'
 import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
-import type { PluginManifest } from '@saas/plugins-core'
+import { hasTierCFeatures, type PluginManifest } from '@saas/plugins-core'
 import { followNestedTransactions, settleDispatches } from '#utils/rls_transaction'
 import { registerCsrfExemptRoute } from '#utils/csrf_exempt_routes'
 import { isTokenAuthorization, tokenRequired } from '#services/auth_tokens/token_route_access'
@@ -221,7 +221,7 @@ export type RouteOptions = {
   challenge?: string | (() => string | null)
   /** Private routes only: refuse every request without an auth token, sessions included */
   tokenOnly?: boolean
-  /** Tier C, under `/admin/`: app administrators only, without a tenant */
+  /** Tier C and main-app, under `/admin/`: app administrators only, without a tenant */
   admin?: boolean
 }
 
@@ -308,7 +308,7 @@ export class RoutesRegistrar {
   private prefix: string
   private declaredFeatures: ReadonlySet<string>
   private declaredWellKnown: ReadonlySet<string>
-  private isTierC: boolean
+  private tierCFeatures: boolean
   private registeredRoutes: RegisteredRoute[] = []
   private pendingRoutes: Promise<PreparedRoute>[] = []
   private committed = false
@@ -323,8 +323,8 @@ export class RoutesRegistrar {
     this.router = routerInstance
     this.prefix = prefix || `/api/v1/apps/${pluginId}`
     this.declaredFeatures = new Set(Object.keys(manifest?.features ?? {}))
-    this.declaredWellKnown = new Set(manifest?.tier === 'C' ? (manifest.wellKnown ?? []) : [])
-    this.isTierC = manifest?.tier === 'C'
+    this.tierCFeatures = manifest !== undefined && hasTierCFeatures(manifest.tier)
+    this.declaredWellKnown = new Set(this.tierCFeatures ? (manifest?.wellKnown ?? []) : [])
   }
 
   /**
@@ -641,11 +641,11 @@ export class RoutesRegistrar {
     }
   }
 
-  /** An admin route: Tier C, under /admin/, and no option of the tenant routes */
+  /** An admin route: Tier C or main-app, under /admin/, and no option of the tenant routes */
   private assertAdminRoute(path: string, options: RouteOptions): void {
-    if (!this.isTierC) {
+    if (!this.tierCFeatures) {
       throw new Error(
-        `Plugin "${this.pluginId}" route "${path}": only Tier C plugins can declare admin routes`
+        `Plugin "${this.pluginId}" route "${path}": only Tier C and main-app plugins can declare admin routes`
       )
     }
     if (!path.startsWith('/admin/')) {
