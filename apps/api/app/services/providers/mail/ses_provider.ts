@@ -14,7 +14,10 @@ export interface SesSettings {
 }
 
 interface SignedRequest {
+  /** POST when not set */
+  method?: string
   host: string
+  /** With each segment URI-encoded, as sent */
   path: string
   body: string
   contentType: string
@@ -32,7 +35,18 @@ function hmac(key: string | Buffer, data: string): Buffer {
 }
 
 /**
- * Signs a POST to SES with AWS Signature Version 4.
+ * URI-encodes a path segment the way Signature Version 4 wants it: every character but
+ * A-Z a-z 0-9 - _ . ~ is percent-encoded.
+ */
+export function awsUriEncode(segment: string): string {
+  return encodeURIComponent(segment).replace(
+    /[!'()*]/g,
+    (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`
+  )
+}
+
+/**
+ * Signs a request to SES with AWS Signature Version 4.
  * https://docs.aws.amazon.com/IAM/latest/UserGuide/create-signed-request.html
  *
  * @returns The headers to send with the request, besides content-type and host
@@ -46,8 +60,9 @@ export function signSesRequest(
   const scope = `${day}/${settings.region}/ses/aws4_request`
   const signedHeaders = 'content-type;host;x-amz-date'
   const canonicalRequest = [
-    'POST',
-    request.path,
+    request.method ?? 'POST',
+    // Services other than S3 encode the (already encoded) path segments a second time
+    request.path.split('/').map(awsUriEncode).join('/'),
     '',
     `content-type:${request.contentType}`,
     `host:${request.host}`,
@@ -68,6 +83,17 @@ export function signSesRequest(
       `SignedHeaders=${signedHeaders}, Signature=${signature}`,
     'x-amz-date': amzDate,
   }
+}
+
+/** The type of an SES error, named in a header as `Type` or `Type:details` */
+export function sesErrorType(response: Response): string | undefined {
+  return response.headers.get('x-amzn-errortype')?.split(':')[0]
+}
+
+/** Picks the message of an SES error body, falling back on its type */
+export function sesErrorDetail(response: Response) {
+  const errorType = sesErrorType(response)
+  return (error: Record<string, unknown>) => error.message ?? error.Message ?? errorType
 }
 
 /** SES wants a non-ASCII sender name as a MIME encoded-word */
@@ -120,8 +146,7 @@ export default class SesProvider implements MailProvider {
       signal,
     })
     if (!response.ok) {
-      const errorType = response.headers.get('x-amzn-errortype')?.split(':')[0]
-      return providerFailure(response, (error) => error.message ?? error.Message ?? errorType)
+      return providerFailure(response, sesErrorDetail(response))
     }
     const result = (await response.json()) as { MessageId?: string }
     return { success: true, id: result.MessageId }

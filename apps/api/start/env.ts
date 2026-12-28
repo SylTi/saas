@@ -111,25 +111,33 @@ const env = await Env.create(new URL('../', import.meta.url), {
 
   /*
   |----------------------------------------------------------
-  | Variables for each mail provider
+  | Variables for each mail provider. The *_LIST_ID, *_SEGMENT_ID, *_LIST_ADDRESS and
+  | *_CONTACT_LIST_NAME variables choose the contact list, SENDGRID_UNSUBSCRIBE_GROUP_ID
+  | SendGrid's unsubscribe group (contacts are off without them)
   |----------------------------------------------------------
   */
   RESEND_API_KEY: Env.schema.string.optional(),
+  RESEND_SEGMENT_ID: Env.schema.string.optional(),
 
   BREVO_API_KEY: Env.schema.string.optional(),
+  BREVO_LIST_ID: Env.schema.number.optional(),
 
   MAILGUN_API_KEY: Env.schema.string.optional(),
   MAILGUN_DOMAIN: Env.schema.string.optional(),
   MAILGUN_REGION: Env.schema.enum.optional(['us', 'eu'] as const),
+  MAILGUN_LIST_ADDRESS: Env.schema.string.optional(),
 
   POSTMARK_SERVER_TOKEN: Env.schema.string.optional(),
   POSTMARK_MESSAGE_STREAM: Env.schema.string.optional(),
 
   SENDGRID_API_KEY: Env.schema.string.optional(),
+  SENDGRID_LIST_ID: Env.schema.string.optional(),
+  SENDGRID_UNSUBSCRIBE_GROUP_ID: Env.schema.number.optional(),
 
   SES_REGION: Env.schema.string.optional(),
   SES_ACCESS_KEY_ID: Env.schema.string.optional(),
   SES_SECRET_ACCESS_KEY: Env.schema.string.optional(),
+  SES_CONTACT_LIST_NAME: Env.schema.string.optional(),
 
   SMTP_HOST: Env.schema.string.optional({ format: 'host' }),
   SMTP_PORT: Env.schema.number.optional(),

@@ -42,6 +42,10 @@ import { createPluginBillingService } from './plugin_billing_service.js'
 import { createPluginHttpService } from './plugin_http_service.js'
 import { createPluginPlatformDb } from './plugin_platform_db.js'
 import { MAIL_CAPABILITY, createPluginMailService } from './plugin_mail_service.js'
+import {
+  MAIL_CONTACTS_CAPABILITY,
+  createPluginMailContactsService,
+} from './plugin_mail_contacts_service.js'
 import { createPluginStateService } from './plugin_state_service.js'
 import { pluginJobRegistry, type PluginJobHandler } from './plugin_job_registry.js'
 import { authzService } from '#services/authz/authz_service'
@@ -450,6 +454,11 @@ export default class PluginRouteMounter {
           pluginState?.grantedCapabilities.includes(MAIL_CAPABILITY)
             ? createPluginMailService(pluginId)
             : null
+        const mailContacts =
+          hasTierCFeatures(manifest.tier) &&
+          pluginState?.grantedCapabilities.includes(MAIL_CONTACTS_CAPABILITY)
+            ? createPluginMailContactsService()
+            : null
         const featurePolicy = createPluginFeaturePolicyService({
           pluginId,
           manifest,
@@ -480,6 +489,7 @@ export default class PluginRouteMounter {
           core,
           platformDb,
           mail,
+          mailContacts,
           pluginId,
           manifest,
         })

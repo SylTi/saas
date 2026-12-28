@@ -9,7 +9,11 @@ export interface MailgunSettings {
   region: 'us' | 'eu'
 }
 
-const HOSTS = { us: 'https://api.mailgun.net', eu: 'https://api.eu.mailgun.net' }
+export const MAILGUN_HOSTS = { us: 'https://api.mailgun.net', eu: 'https://api.eu.mailgun.net' }
+
+export function mailgunAuthorization(apiKey: string): string {
+  return `Basic ${Buffer.from(`api:${apiKey}`).toString('base64')}`
+}
 
 /**
  * Mailgun messages API.
@@ -37,12 +41,15 @@ export default class MailgunProvider implements MailProvider {
       form.append('h:Reply-To', message.replyTo)
     }
 
-    const response = await fetch(`${HOSTS[region]}/v3/${encodeURIComponent(domain)}/messages`, {
-      method: 'POST',
-      headers: { authorization: `Basic ${Buffer.from(`api:${apiKey}`).toString('base64')}` },
-      body: form,
-      signal,
-    })
+    const response = await fetch(
+      `${MAILGUN_HOSTS[region]}/v3/${encodeURIComponent(domain)}/messages`,
+      {
+        method: 'POST',
+        headers: { authorization: mailgunAuthorization(apiKey) },
+        body: form,
+        signal,
+      }
+    )
     if (!response.ok) {
       return providerFailure(response, (body) => body.message)
     }

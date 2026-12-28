@@ -20,7 +20,7 @@ function escapeHtml(text: string): string {
 }
 
 /** The mail provider's client has no time limit of its own, and some requests wait for the mail. */
-const SEND_TIMEOUT_MS = 10_000
+export const SEND_TIMEOUT_MS = 10_000
 
 interface EmailOptions {
   to: string | string[]

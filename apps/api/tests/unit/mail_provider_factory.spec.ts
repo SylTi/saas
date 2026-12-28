@@ -3,9 +3,14 @@ import sinon from 'sinon'
 import env from '#start/env'
 import {
   configuredMailProvider,
+  createMailContactsProvider,
   createMailProvider,
 } from '#services/providers/mail/mail_provider_factory'
-import { assertMailSettings, missingMailSettings } from '#services/providers/mail/mail_settings'
+import {
+  assertMailSettings,
+  contactsUnavailableReason,
+  missingMailSettings,
+} from '#services/providers/mail/mail_settings'
 import ResendProvider from '#services/providers/mail/resend_provider'
 import BrevoProvider from '#services/providers/mail/brevo_provider'
 import MailgunProvider from '#services/providers/mail/mailgun_provider'
@@ -13,6 +18,11 @@ import PostmarkProvider from '#services/providers/mail/postmark_provider'
 import SendGridProvider from '#services/providers/mail/sendgrid_provider'
 import SesProvider from '#services/providers/mail/ses_provider'
 import SmtpProvider from '#services/providers/mail/smtp_provider'
+import BrevoContacts from '#services/providers/mail/brevo_contacts'
+import MailgunContacts from '#services/providers/mail/mailgun_contacts'
+import ResendContacts from '#services/providers/mail/resend_contacts'
+import SendGridContacts from '#services/providers/mail/sendgrid_contacts'
+import SesContacts from '#services/providers/mail/ses_contacts'
 
 /** Complete settings of every provider */
 const SETTINGS: Record<string, unknown> = {
@@ -27,6 +37,16 @@ const SETTINGS: Record<string, unknown> = {
   SES_SECRET_ACCESS_KEY: 'secret',
   SMTP_HOST: 'smtp.example.com',
   MAIL_FROM_ADDRESS: 'noreply@example.com',
+}
+
+/** The list setting of every provider that has a list API */
+const LISTS: Record<string, unknown> = {
+  RESEND_SEGMENT_ID: 'segment-1',
+  BREVO_LIST_ID: 7,
+  MAILGUN_LIST_ADDRESS: 'news@mg.example.com',
+  SENDGRID_LIST_ID: 'list-uuid',
+  SENDGRID_UNSUBSCRIBE_GROUP_ID: 42,
+  SES_CONTACT_LIST_NAME: 'Newsletter',
 }
 
 test.group('Mail provider selection', (group) => {
@@ -186,6 +206,108 @@ test.group('Mail settings check at startup', () => {
     for (const nodeEnv of ['development', 'test']) {
       assert.doesNotThrow(() => assertMailSettings(nodeEnv, 'resend', read({})))
       assert.doesNotThrow(() => assertMailSettings(nodeEnv, 'smtp', read({})))
+    }
+  })
+})
+
+test.group('Mail contacts provider selection', (group) => {
+  const sandbox = sinon.createSandbox()
+
+  group.each.teardown(() => {
+    sandbox.restore()
+  })
+
+  function useEnv(values: Record<string, unknown>) {
+    sandbox
+      .stub(env, 'get')
+      .callsFake(((key: string, defaultValue?: unknown) => values[key] ?? defaultValue) as never)
+  }
+
+  for (const [name, Contacts] of [
+    ['resend', ResendContacts],
+    ['brevo', BrevoContacts],
+    ['mailgun', MailgunContacts],
+    ['sendgrid', SendGridContacts],
+    ['ses', SesContacts],
+  ] as const) {
+    test(`MAIL_PROVIDER=${name} with its list setting manages contacts`, ({ assert }) => {
+      useEnv({ ...SETTINGS, ...LISTS, MAIL_PROVIDER: name })
+
+      const contacts = createMailContactsProvider()
+
+      assert.isTrue(contacts.available)
+      assert.instanceOf(contacts.available && contacts.provider, Contacts)
+    })
+  }
+
+  test('the list and region settings reach the provider', ({ assert }) => {
+    useEnv({ ...SETTINGS, ...LISTS, MAILGUN_REGION: 'eu' })
+
+    const mailgun = createMailContactsProvider('mailgun')
+    const brevo = createMailContactsProvider('brevo')
+
+    assert.deepEqual(mailgun.available && mailgun.provider!['settings' as never], {
+      apiKey: 'mg-key',
+      listAddress: 'news@mg.example.com',
+      region: 'eu',
+    })
+    assert.equal(brevo.available && brevo.provider!['listId' as never], 7)
+    const sendgrid = createMailContactsProvider('sendgrid')
+    assert.deepEqual(sendgrid.available && sendgrid.provider!['settings' as never], {
+      apiKey: 'SG.key',
+      listId: 'list-uuid',
+      unsubscribeGroupId: 42,
+    })
+  })
+
+  test('MAIL_PROVIDER=log manages contacts by logging them', ({ assert }) => {
+    useEnv({ MAIL_PROVIDER: 'log' })
+
+    assert.deepEqual(createMailContactsProvider(), { available: true, provider: null })
+  })
+
+  test('postmark and smtp have no list API', ({ assert }) => {
+    useEnv({ ...SETTINGS, ...LISTS })
+
+    assert.deepEqual(createMailContactsProvider('postmark'), {
+      available: false,
+      unavailable: 'MAIL_PROVIDER "postmark" has no contact list API',
+    })
+    assert.deepEqual(createMailContactsProvider('smtp'), {
+      available: false,
+      unavailable: 'MAIL_PROVIDER "smtp" has no contact list API',
+    })
+  })
+
+  test('a missing list or credential makes contacts unavailable, naming it', ({ assert }) => {
+    const read = (values: Record<string, unknown>) => (key: string) => values[key]
+
+    assert.equal(
+      contactsUnavailableReason('brevo', read({ BREVO_API_KEY: 'xkeysib-key' })),
+      'MAIL_PROVIDER is "brevo" but BREVO_LIST_ID is not set'
+    )
+    assert.equal(
+      contactsUnavailableReason(
+        'ses',
+        read({ SES_REGION: 'eu-west-1', SES_CONTACT_LIST_NAME: '' })
+      ),
+      'MAIL_PROVIDER is "ses" but SES_ACCESS_KEY_ID, SES_SECRET_ACCESS_KEY, ' +
+        'SES_CONTACT_LIST_NAME are not set'
+    )
+    // SendGrid needs both the list and the unsubscribe group
+    assert.equal(
+      contactsUnavailableReason(
+        'sendgrid',
+        read({ SENDGRID_API_KEY: 'SG.key', SENDGRID_LIST_ID: 'list-uuid' })
+      ),
+      'MAIL_PROVIDER is "sendgrid" but SENDGRID_UNSUBSCRIBE_GROUP_ID is not set'
+    )
+    assert.isNull(contactsUnavailableReason('mailgun', read({ ...SETTINGS, ...LISTS })))
+  })
+
+  test('production starts without a list setting: only sending is checked', ({ assert }) => {
+    for (const provider of ['resend', 'brevo', 'mailgun', 'sendgrid', 'ses'] as const) {
+      assert.doesNotThrow(() => assertMailSettings('production', provider, (key) => SETTINGS[key]))
     }
   })
 })

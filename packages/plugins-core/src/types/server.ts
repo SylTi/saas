@@ -729,6 +729,65 @@ export class PluginMailError extends Error {
   }
 }
 
+export type PluginMailContactResult =
+  | { done: true }
+  /** The mail provider cannot manage contacts (see `available`): nothing was called */
+  | { done: false; reason: string }
+
+export type PluginMailNotice = {
+  email: string
+  /** `bounced`: a hard bounce. Soft bounces are left out */
+  reason: 'unsubscribed' | 'complained' | 'bounced'
+}
+
+/**
+ * The contact list of the core mail provider, for a Tier C or main-app plugin
+ * ("core:service:mail:contacts"). The provider and the list are the ones the app configured
+ * (`MAIL_PROVIDER` and its list setting, such as `BREVO_LIST_ID`). Not bound to a request.
+ */
+export interface PluginMailContactsService {
+  /**
+   * Whether the provider manages a contact list: false for providers without a list API
+   * (postmark, smtp) or when its contact settings are not set. The calls then do nothing and resolve
+   * `{ done: false, reason }`. With MAIL_PROVIDER=log the calls are written to the server log.
+   */
+  readonly available: boolean
+  /** Puts the address on the list. Done when it is there already */
+  add(email: string): Promise<PluginMailContactResult>
+  /** Takes the address off the list. Done when it was not on it */
+  remove(email: string): Promise<PluginMailContactResult>
+  /** Marks the address unsubscribed with the provider, so its campaigns never reach it again */
+  unsubscribe(email: string): Promise<PluginMailContactResult>
+  /**
+   * The unsubscribes, spam complaints and hard bounces in a webhook payload of the provider (the
+   * parsed JSON body, or the raw body as a string). Authenticate the request first: this only
+   * parses. Malformed or unrelated payloads give an empty list.
+   */
+  parseNotices(payload: unknown): PluginMailNotice[]
+}
+
+export type PluginMailContactsErrorCode =
+  /** The address is missing or malformed */
+  | 'E_CONTACTS_INVALID'
+  /** The provider refused the call or could not be reached */
+  | 'E_CONTACTS_DELIVERY'
+
+/**
+ * Refusal or failure of a `mailContacts` call.
+ */
+export class PluginMailContactsError extends Error {
+  readonly code: PluginMailContactsErrorCode
+  /** The provider was unreachable, timed out or answered 425, 429 or 5xx: the same call may work later */
+  readonly retryable: boolean
+
+  constructor(code: PluginMailContactsErrorCode, message: string, retryable = false) {
+    super(message)
+    this.name = 'PluginMailContactsError'
+    this.code = code
+    this.retryable = retryable
+  }
+}
+
 /**
  * Plugin server registration context.
  */
@@ -752,6 +811,8 @@ export interface ServerPluginContext {
   platformDb: PluginPlatformDb | null
   /** Null unless the Tier C or main-app plugin was granted "core:service:mail:send" */
   mail: PluginMailService | null
+  /** Null unless the Tier C or main-app plugin was granted "core:service:mail:contacts" */
+  mailContacts: PluginMailContactsService | null
 }
 
 /**
