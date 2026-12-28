@@ -10,10 +10,16 @@ import {
 } from '@saas/plugins-core'
 import type Tenant from '#models/tenant'
 import type User from '#models/user'
+import { serverPluginManifests } from '@saas/config/plugins/server'
 import { PluginCapabilityError } from '#exceptions/plugin_errors'
 import { truncateAllTables } from '../bootstrap.js'
 import { mountPluginFixture, setPluginEnabled } from './helpers/plugin_fixtures.js'
-import { BASE_URL, createTenant, createUser } from './helpers/plugin_purchase_fixtures.js'
+import {
+  BASE_URL,
+  createTenant,
+  createUser,
+  loginAndGetCookie,
+} from './helpers/plugin_purchase_fixtures.js'
 
 const OWNER = 'oauth-kind-owner'
 const ISSUER = 'oauth-issuer'
@@ -175,6 +181,35 @@ test.group('OAuth token kinds: authTokens.issue', (group) => {
   test('only the plugin whose routes the kind lists may issue it', async ({ assert }) => {
     assert.equal(await issueCode(other), 'E_TOKEN_KIND')
     assert.equal(await issueCode(withoutCapability), 'PLUGIN_CAPABILITY_DENIED')
+  })
+
+  test('POST /api/v1/auth-tokens refuses a kind that only OAuth sign-in issues', async ({
+    assert,
+  }) => {
+    const cookie = await loginAndGetCookie(owner.email)
+    const create = (kind: string, scopes: string[]) =>
+      request(BASE_URL)
+        .post('/api/v1/auth-tokens')
+        .set('Cookie', cookie)
+        .set('X-Tenant-ID', String(tenant.id))
+        .send({ pluginId: OWNER, kind, name: 'Key', scopes })
+
+    // The controller reads the manifests of the installed plugins, which a fixture is not
+    const installed = serverPluginManifests[OWNER]
+    serverPluginManifests[OWNER] = async () => ownerManifest
+    try {
+      const refused = await create('assistant', ['base', 'items:read'])
+      assert.equal(refused.status, 400)
+      assert.deepEqual(refused.body, {
+        error: 'ValidationError',
+        message: 'Tokens of kind "assistant" are only issued by OAuth sign-in',
+      })
+
+      await create('keys', ['base']).expect(201)
+    } finally {
+      if (installed) serverPluginManifests[OWNER] = installed
+      else delete serverPluginManifests[OWNER]
+    }
   })
 
   test('revokeIssued deletes the token, for the issuer only', async ({ assert }) => {
