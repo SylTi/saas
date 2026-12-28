@@ -1419,7 +1419,7 @@ The starter pack never tracks `app-plugins.json` or `.pnpmfile.cjs`. To remove a
 `pnpm install` wires the listed plugins like bundled ones:
 
 - The `readPackage` hook of `.pnpmfile.cjs` adds each plugin to the dependencies of `@saas/config` (mandatory rule 2.1). pnpm links it and records it in `pnpm-lock.yaml`.
-- The root `postinstall` writes two gitignored files. `packages/config/plugins.app.ts` is the loader map of the listed plugins, spread into `ADDITIONAL_PLUGINS`. `packages/app-plugins/turbo.json` makes turbo build the plugins before `@saas/config`, so `turbo run build --filter=web^...` and the `^build` of `dev`, `test` and `typecheck` include them.
+- The root `postinstall`, and the `build` and `dev` scripts of `@saas/config`, write two gitignored files. `packages/config/plugins.app.ts` is the loader map of the listed plugins, spread into `ADDITIONAL_PLUGINS`. `packages/app-plugins/turbo.json` makes turbo build the plugins before `@saas/config`, so `turbo run build --filter=web^...` and the `^build` of `dev`, `test` and `typecheck` include them.
 - The API then loads the plugin's server entrypoint, runs its migrations, seeds its test data and runs its `tests/unit` and `tests/api` specs. The web app bundles its client entrypoint.
 
 The plugin package must:
@@ -1440,7 +1440,7 @@ The plugin package must:
 !app-plugins.json
 ```
 
-`pnpm fetch` does not need them. `pnpm install --frozen-lockfile` does, and its `postinstall` writes the generated files. After an install with `--ignore-scripts`, run `node packages/app-plugins/index.cjs` before building.
+`pnpm fetch` does not need them. `pnpm install --frozen-lockfile` does. The generated files are written by the root `postinstall` and again by the `build` and `dev` scripts of `@saas/config`, so an install with `--ignore-scripts` still builds.
 
 `pnpm run plugins:local:on|off|status` is only for switching the main-app plugin locally, which edits `plugins.config.ts` and `plugins.main-app.client.ts`. Other plugins need no local edit: list them in `app-plugins.json`.
 

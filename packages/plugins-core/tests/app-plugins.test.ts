@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -70,6 +70,17 @@ describe('app plugins without app-plugins.json', () => {
     expect(loaderMap).toContain('export const APP_PLUGINS: Record<string, PluginConfig> = {\n}')
     expect(buildDependsOn).toEqual([])
   })
+
+  it('leaves generated files that are already up to date untouched', () => {
+    appPlugins.generate(root)
+    const turboPath = join(root, 'packages/app-plugins/turbo.json')
+    const past = new Date('2020-01-01T00:00:00Z')
+    utimesSync(turboPath, past, past)
+
+    appPlugins.generate(root)
+
+    expect(statSync(turboPath).mtime).toEqual(past)
+  })
 })
 
 describe('app plugins listed in app-plugins.json', () => {
@@ -133,6 +144,17 @@ describe('invalid app-plugins.json', () => {
       expect(() => appPlugins.readAppPlugins(root)).toThrow(/must be an array of plugin IDs/)
     }
   )
+
+  it('rejects a file that is not JSON, naming it', () => {
+    writeFileSync(join(root, 'app-plugins.json'), '{ "plugins": ["webhooks", ] }')
+    expect(() => appPlugins.readAppPlugins(root)).toThrow(/^app-plugins\.json is not valid JSON: /)
+  })
+
+  it('rejects a plugin listed twice', () => {
+    addPlugin('webhooks', { './client': './dist/client.js' })
+    declare({ plugins: ['webhooks', 'webhooks'] })
+    expect(() => appPlugins.readAppPlugins(root)).toThrow(/"webhooks" is listed more than once/)
+  })
 
   it('rejects a plugin that is not in plugins/<id>/', () => {
     declare({ plugins: ['webhooks'] })

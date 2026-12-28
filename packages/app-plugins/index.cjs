@@ -11,7 +11,8 @@
  *
  * The app's .pnpmfile.cjs re-exports this module. Its readPackage hook makes
  * @saas/config depend on every listed plugin, so pnpm links them where the loader
- * maps import them. The root postinstall runs this file, which writes:
+ * maps import them. The root postinstall and the build and dev scripts of @saas/config
+ * run this file, which writes:
  * - packages/config/plugins.app.ts: the static loader map of the listed plugins
  * - packages/app-plugins/turbo.json: builds the listed plugins before @saas/config
  *
@@ -37,9 +38,20 @@ function readAppPlugins(root = ROOT) {
   const declarationPath = join(root, DECLARATION)
   if (!existsSync(declarationPath)) return []
 
-  const { plugins } = readJson(declarationPath)
+  let declaration
+  try {
+    declaration = readJson(declarationPath)
+  } catch (error) {
+    throw new Error(`${DECLARATION} is not valid JSON: ${error.message}`)
+  }
+
+  const { plugins } = declaration ?? {}
   if (!Array.isArray(plugins) || !plugins.every((id) => typeof id === 'string' && PLUGIN_ID.test(id))) {
     throw new Error(`${DECLARATION}: "plugins" must be an array of plugin IDs, e.g. ["webhooks"]`)
+  }
+  const duplicate = plugins.find((id, index) => plugins.indexOf(id) !== index)
+  if (duplicate) {
+    throw new Error(`${DECLARATION}: "${duplicate}" is listed more than once`)
   }
 
   const bundled = readJson(join(root, 'packages/config/package.json')).dependencies ?? {}
@@ -137,8 +149,15 @@ function generate(root = ROOT) {
     }
   }
 
-  writeFileSync(join(root, 'packages/config/plugins.app.ts'), renderLoaderMap(plugins))
-  writeFileSync(join(root, 'packages/app-plugins/turbo.json'), renderTurboConfig(plugins))
+  writeIfChanged(join(root, 'packages/config/plugins.app.ts'), renderLoaderMap(plugins))
+  writeIfChanged(join(root, 'packages/app-plugins/turbo.json'), renderTurboConfig(plugins))
+}
+
+// @saas/config's build runs the generator inside turbo: leave unchanged files alone.
+function writeIfChanged(path, content) {
+  if (!existsSync(path) || readFileSync(path, 'utf-8') !== content) {
+    writeFileSync(path, content)
+  }
 }
 
 module.exports = { hooks: { readPackage }, readAppPlugins, generate }
