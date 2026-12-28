@@ -49,7 +49,12 @@ MCP endpoint and every route a tool calls, each with the scope it needs:
         "page": "/apps/mcp",
         "issuer": "oauth",
         "scopes": [
-          { "id": "notes:read", "label": "Read your notes", "defaultChecked": true },
+          {
+            "id": "notes:read",
+            "label": "Read your notes",
+            "labelKey": { "namespace": "notes", "key": "scopes.read" },
+            "defaultChecked": true
+          },
           { "id": "notes:write", "label": "Create, edit and delete your notes" }
         ],
         "routes": [
@@ -68,7 +73,18 @@ MCP endpoint and every route a tool calls, each with the scope it needs:
 - Only the OAuth sign-in issues these tokens: `POST /api/v1/auth-tokens` refuses the kind, and
   Profile → Integrations does not list it. With `page: "/apps/mcp"` it links to the
   connected-assistants page instead.
-- The scope labels are shown on the connect page. A `required` scope is always granted.
+- The scope labels and descriptions are shown on the connect page. A `required` scope is always
+  granted.
+- To show them in the user's language, add `labelKey` and `descriptionKey`: a key of the
+  translation catalog of a plugin (`namespace` is its ID, usually your own), like the `labelKey`
+  of a navigation item. The connect page shows the key in the user's locale, else in the app's
+  default locale, else in `en`, else the plain `label` or `description`. Plain strings alone keep
+  working: the keys are optional. Resolve them elsewhere with `translateDeclaredText()` from
+  `@saas/plugins-core`.
+- The texts of the plugin itself (connect page, connected-assistants page) ship in English and
+  French (`plugins/mcp/src/translations.ts`). To reword them, for example to address users
+  with "tu", override their keys with `pluginTranslations.mcp` in the main-app design
+  ([plugin development](plugin-development.md#changing-the-wording-of-a-plugin-main-app-design)).
 - Exactly one active plugin may declare a kind that lists `POST /api/v1/apps/mcp/mcp`.
 - List `GET` and `DELETE` of the endpoint too: the endpoint answers `405` to them, as MCP
   clients expect, instead of the `403` of a route the kind does not list.

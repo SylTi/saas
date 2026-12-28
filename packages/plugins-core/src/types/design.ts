@@ -342,6 +342,15 @@ export interface AppDesign {
   skeletonTranslations?: PluginTranslations
 
   /**
+   * Optional wording overrides for the catalogs of plugins, by plugin ID (translation
+   * namespace), then per locale, key → text. E.g. `{ mcp: { fr: { 'connect.failed': '…' } } }`.
+   * Merged key by key over the plugin's catalogs; missing keys keep the plugin's text.
+   * Read from the server design and ignored in safe mode. `skeleton` (see
+   * `skeletonTranslations`) and the main app's own ID are reserved and ignored.
+   */
+  pluginTranslations?: Record<string, PluginTranslations>
+
+  /**
    * Pages that draw the whole screen: the skeleton renders neither its header nor the area shell.
    * A pattern is an exact path (`/pricing`) or a subtree (`/app/*` matches `/app` and below).
    * Read on the server. Invalid patterns are ignored. Ignored in safe mode.
@@ -408,7 +417,9 @@ export function isAppDesign(obj: unknown): obj is AppDesign {
     typeof design.navBaseline === 'function' &&
     typeof design.AppShell === 'function' &&
     (design.skeletonTranslations === undefined ||
-      (typeof design.skeletonTranslations === 'object' && design.skeletonTranslations !== null))
+      (typeof design.skeletonTranslations === 'object' && design.skeletonTranslations !== null)) &&
+    (design.pluginTranslations === undefined ||
+      (typeof design.pluginTranslations === 'object' && design.pluginTranslations !== null))
   )
 }
 

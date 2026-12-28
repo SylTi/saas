@@ -3,6 +3,7 @@ import {
   assertNoIdCollisions,
   ensureMandatoryItems,
   registerPluginTranslations,
+  setPluginTranslationOverrides,
   translateNavLabel,
   type NavContext,
   type NavItem,
@@ -82,6 +83,24 @@ describe('translateNavLabel', () => {
   it('keeps labels without a key and labels replaced by a filter', () => {
     expect(translateNavLabel({ label: 'Custom' }, 'fr')).toBe('Custom')
     expect(translateNavLabel({ ...dashboard, label: 'Home' }, 'fr')).toBe('Home')
+  })
+
+  it('applies the overrides of the design to a label, in English as in other locales', () => {
+    const main = { label: 'Main', labelKey: { namespace: 'nav-override-test', key: 'nav.main' } }
+    registerPluginTranslations('nav-override-test', {
+      en: { 'nav.main': 'Main' },
+      fr: { 'nav.main': 'Principal' },
+    })
+    setPluginTranslationOverrides({ 'nav-override-test': { en: { 'nav.main': 'Home' } } })
+
+    try {
+      expect(translateNavLabel(main, 'en')).toBe('Home')
+      expect(translateNavLabel(main, 'fr')).toBe('Principal')
+      // A filter that replaced the label still wins
+      expect(translateNavLabel({ ...main, label: 'Shop' }, 'en')).toBe('Shop')
+    } finally {
+      setPluginTranslationOverrides(undefined)
+    }
   })
 })
 

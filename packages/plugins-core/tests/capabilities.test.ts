@@ -147,6 +147,15 @@ describe('capabilities', () => {
         expect(result.valid).toBe(true)
         expect(result.invalidCapabilities).toHaveLength(0)
       })
+
+      it('allows mail sending on tier C only', () => {
+        const mail = [PLUGIN_CAPABILITIES['core:service:mail:send']]
+
+        expect(validateCapabilitiesForTier('C', mail).valid).toBe(true)
+        expect(validateCapabilitiesForTier('B', mail).invalidCapabilities).toEqual(mail)
+        expect(validateCapabilitiesForTier('main-app', mail).invalidCapabilities).toEqual(mail)
+        expect(validateCapabilitiesForTier('A', mail).invalidCapabilities).toEqual(mail)
+      })
     })
   })
 

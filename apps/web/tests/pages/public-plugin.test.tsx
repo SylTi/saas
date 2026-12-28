@@ -11,8 +11,12 @@ vi.mock('@saas/config/plugins/client', () => ({
   loadClientPluginManifest: async (id: string) => (id === 'unknown' ? null : {}),
   hasClientEntrypoint: (id: string) => id !== 'api-only',
 }))
-vi.mock('@saas/plugins-core', () => ({ registerPluginTranslations }))
+vi.mock('@saas/plugins-core', () => ({
+  registerPluginTranslations,
+  setPluginTranslationOverrides: vi.fn(),
+}))
 vi.mock('@/lib/i18n/server', () => ({
+  getPluginTranslationOverrides: async () => undefined,
   getServerI18n: async () => ({
     t: (key: string, values?: { id: string }) => (values ? `${key}:${values.id}` : key),
   }),

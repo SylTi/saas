@@ -61,6 +61,10 @@ interface ProvidersProps {
    * Skeleton wording overrides of the main-app design, resolved on the server.
    */
   skeletonTranslations?: PluginTranslations
+  /**
+   * Plugin wording overrides of the main-app design, by namespace, resolved on the server.
+   */
+  pluginTranslations?: Record<string, PluginTranslations>
   /** Design `fullPagePaths`, read on the server: no header, no shell. */
   fullPagePaths?: string[]
   /** Design `headerlessPaths`, read on the server: shell but no header. */
@@ -100,6 +104,7 @@ export function Providers(props: ProvidersProps): React.ReactElement {
     defaultLocale,
     serverSafeMode,
     skeletonTranslations,
+    pluginTranslations,
     fullPagePaths = [],
     headerlessPaths = [],
   } = props
@@ -147,6 +152,7 @@ export function Providers(props: ProvidersProps): React.ReactElement {
       initialLocale={initialLocale}
       defaultLocale={defaultLocale}
       skeletonTranslations={skeletonTranslations}
+      pluginTranslations={pluginTranslations}
     >
       <DocumentTitle siteTitle={props.siteTitle} pagesWithOwnTitle={props.mainAppPublicPaths} />
       <HomePathProvider value={props.homePath}>

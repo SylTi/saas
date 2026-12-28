@@ -104,6 +104,10 @@ these allowlists for `kind` and `scopes`.
 }
 ```
 
+- A scope may add `labelKey` and `descriptionKey`, `{ "namespace": "<plugin ID>", "key": "<key>" }`,
+  to translate its label and description from a plugin catalog. `label` and `description` stay
+  the fallback. The MCP connect page resolves them (see [MCP](mcp.md)); Profile → Integrations
+  shows the plain texts.
 - A scope with `"required": true` is always granted: it is ticked and cannot be unticked in the
   form, and `POST /api/v1/auth-tokens` rejects a token of that kind without it.
 - A kind managed by a page of your own sets `"page"` to that page's app path (it must start
@@ -596,6 +600,61 @@ The service:
 
 `http.assertUrlAllowed(url)` makes the same checks without sending anything, to validate a URL when it is saved. Send with `http.request()` afterwards all the same: the address can change.
 
+## Sending Email (Tier C, `core:service:mail:send`)
+
+A Tier C plugin that requests `core:service:mail:send` receives a `mail` service in `register()` (`PluginMailService` from `@saas/plugins-core`). It sends through the core mail service, so with the provider the app picked with `MAIL_PROVIDER` and the sender of `MAIL_FROM_ADDRESS` and `MAIL_FROM_NAME`. The plugin chooses the recipients and the content, never the sender. `mail` is `null` for any other plugin, and the manifest of a Tier A, Tier B or main-app plugin cannot request the capability. Apps without such a plugin are not affected.
+
+```json
+{
+  "tier": "C",
+  "requestedCapabilities": [
+    { "capability": "core:service:mail:send", "reason": "Email the calculator result" }
+  ]
+}
+```
+
+```typescript
+import { PluginMailError, type ServerPluginContext } from '@saas/plugins-core'
+
+export function register({ routes, mail }: ServerPluginContext): void {
+  routes.post(
+    '/public/result',
+    async (ctx) => {
+      try {
+        const { id } = await mail!.send({
+          to: ctx.request.input('email'),
+          subject: 'Your result',
+          html: '<p>Your result: <strong>42</strong></p>',
+          text: 'Your result: 42',
+        })
+        ctx.response.ok({ sent: true, id })
+      } catch (error) {
+        if (!(error instanceof PluginMailError)) throw error
+        ctx.response.status(error.code === 'E_MAIL_RATE_LIMITED' ? 429 : 400).send({ error: error.code })
+      }
+    },
+    { public: true, tenantless: true }
+  )
+}
+```
+
+`mail` is not bound to a request: it works on `tenantless` routes, in [tenantless listeners](#tenantless-listeners), in [jobs](#background-jobs-appjobs) and on any other route.
+
+- `to` is one address or a list of at most 5, each a plain `name@domain`: display names (`Name <a@b.c>`), quoted local parts and addresses of accounts without an email (`…@oauth.local`) are refused.
+- `subject` is required, one line, at most 200 characters.
+- `html` is required and not blank, `text` is optional, each at most 100 KB. Escape what users typed before you put it in `html`.
+- Each plugin may send 60 mails per minute, counted per API instance unless `LIMITER_STORE=database`. A refused message does not count.
+- Each mail sent is recorded in the audit log as `plugin.mail.sent`, with the plugin, the number of recipients and the provider's message id, not the addresses.
+- It resolves with `{ id }`, the provider's message id (`null` when the provider gives none). When no provider is configured (development, test), the mail is logged instead and `send()` resolves.
+
+Failures reject with a `PluginMailError`:
+
+| `code` | Meaning |
+|--------|---------|
+| `E_MAIL_INVALID` | A recipient, the subject or a body is missing, malformed or too long. Nothing was sent |
+| `E_MAIL_RATE_LIMITED` | The plugin used its 60 mails of the last minute. Try again later |
+| `E_MAIL_DELIVERY` | The provider refused the mail or could not be reached |
+
 ## Background Jobs (`app:jobs`)
 
 Register jobs in `register()`:
@@ -1032,6 +1091,31 @@ export const design: AppDesign = {
 - Overrides are merged over the core catalogs key by key. A key you do not override keeps the core text, and a locale you do not list is unchanged.
 - The server reads them from the design loaded by `loadMainAppDesign()`, uses them in `getServerI18n('skeleton')`, and passes them from the root layout to the client `I18nProvider`, which registers the same catalog before its first render. Server and client render the same text.
 - Safe mode (`SAFE_MODE=1`) ignores them, and so does a design that fails to load: the core text is shown.
+
+### Changing the wording of a plugin (main-app design)
+
+The same goes for the catalogs of plugins, such as the connect page of the MCP plugin. Do not edit the plugin's `translations.ts`: override its keys with `pluginTranslations`, by plugin ID, then per locale:
+
+```typescript
+export const design: AppDesign = {
+  // ...
+  pluginTranslations: {
+    mcp: {
+      fr: {
+        'connect.subtitle': '{client} demande à utiliser ton compte.',
+        'connect.failed': 'La connexion a échoué. Réessaie.',
+      },
+    },
+  },
+}
+```
+
+- Same rules as `skeletonTranslations`: merged key by key over the plugin's catalogs, keys and locales you do not list keep the plugin's text, and safe mode or a design that fails to load ignores them.
+- The server applies them when it registers a plugin's catalogs (`loadPluginModule()`); the root layout passes them to the client `I18nProvider`, which applies them before its first render. `setPluginTranslationOverrides()` from `@saas/plugins-core` merges them into catalogs registered before or after the call.
+- Keep the `{placeholders}` of the plugin's text: the plugin fills them in.
+- `skeleton` and the main app's own ID are reserved: the skeleton has `skeletonTranslations`, and the main app edits its own catalog. Overrides for them are ignored, with an error in the server log.
+- An `en` override also applies to navigation labels with a `labelKey`.
+- Catalogs and overrides can arrive after a component's first render. A component that renders catalog texts outside the host's `useI18n` re-renders on `subscribeToTranslations()` from `@saas/plugins-core`, as the MCP plugin's `useMcpI18n` does.
 
 ## Server Action Hooks
 
