@@ -340,7 +340,8 @@ with `"scope": "platform"`, and requests `core:db:platform` to reach it:
 ```
 
 Manifest validation refuses `"scope": "platform"` in a Tier A or Tier B plugin, a
-platform table that declares `hasTenantId`, and platform tables without `core:db:platform`.
+platform table that declares `hasTenantId` or is listed in `globalTables`, and platform tables
+without `core:db:platform`.
 Every other table keeps the tenant rules above.
 
 A platform table has no `tenant_id` requirement. Its migration calls

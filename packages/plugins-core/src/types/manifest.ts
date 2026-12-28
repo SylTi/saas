@@ -434,6 +434,10 @@ function validatePluginTables(manifest: PluginManifest, errors: string[]): void 
       if (hasTenantId !== undefined) {
         errors.push(`Table "${name}" has scope "platform" and cannot declare hasTenantId`)
       }
+      // A global table skips the boot RLS check, which a platform table must pass
+      if (Array.isArray(manifest.globalTables) && manifest.globalTables.includes(name)) {
+        errors.push(`Table "${name}" has scope "platform" and cannot be listed in globalTables`)
+      }
     } else if (scope !== undefined && scope !== 'tenant') {
       errors.push(`Table "${name}": scope must be "tenant" or "platform"`)
     } else if (hasTenantId !== true && !isGlobalPluginTable(manifest, name)) {

@@ -998,6 +998,27 @@ describe('validatePluginManifest', () => {
       ])
     })
 
+    it.each([
+      ['C', [PLATFORM_CAPABILITY]],
+      ['main-app', [{ capability: 'ui:design:global' as const, reason: 'Theme' }, PLATFORM_CAPABILITY]],
+    ] as const)(
+      'rejects a platform table listed in globalTables on tier %s',
+      (tier, requestedCapabilities) => {
+        const result = validatePluginManifest(
+          createBaseManifest({
+            tier,
+            tables: [PLATFORM_TABLE],
+            globalTables: [PLATFORM_TABLE.name],
+            requestedCapabilities: [...requestedCapabilities],
+          })
+        )
+
+        expect(result.errors).toEqual([
+          'Table "plugin_test-plugin_clients" has scope "platform" and cannot be listed in globalTables',
+        ])
+      }
+    )
+
     it('rejects an unknown scope', () => {
       const result = validatePluginManifest(
         createBaseManifest({
