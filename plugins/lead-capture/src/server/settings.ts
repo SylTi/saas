@@ -10,6 +10,8 @@ export const DEFAULT_RATE_LIMIT_PER_HOUR = 10
 export const DEFAULT_RETENTION_DAYS = 3 * 365
 export const PAYLOAD_MAX_BYTES = 4096
 export const ID_MAX_LENGTH = 64
+/** A shorter inbound token turns the inbound webhook off */
+export const INBOUND_TOKEN_MIN_LENGTH = 32
 
 export interface LeadCaptureSettings {
   /** Sources a lead may come from. Empty: the plugin stores nothing */
@@ -23,6 +25,8 @@ export interface LeadCaptureSettings {
   retentionDays: number
   /** Public origin of the API (APP_URL), for the unsubscribe links. Null: nothing is stored */
   apiOrigin: string | null
+  /** Secret of the inbound unsubscribe webhook. Null: the route answers 404 */
+  inboundToken: string | null
 }
 
 /** Settings of a plugin that collects leads */
@@ -79,6 +83,17 @@ function readOrigin(env: SettingsEnv): string | null {
   }
 }
 
+/** At least INBOUND_TOKEN_MIN_LENGTH characters, or null */
+function readInboundToken(env: SettingsEnv): string | null {
+  const token = env.LEAD_CAPTURE_INBOUND_TOKEN?.trim() ?? ''
+  return token.length >= INBOUND_TOKEN_MIN_LENGTH ? token : null
+}
+
+/** An inbound token is set but too short, so the inbound webhook is off */
+export function isInboundTokenTooShort(env: SettingsEnv = process.env): boolean {
+  return Boolean(env.LEAD_CAPTURE_INBOUND_TOKEN?.trim()) && readInboundToken(env) === null
+}
+
 export function readSettings(env: SettingsEnv = process.env): LeadCaptureSettings {
   return {
     sources: [
@@ -94,5 +109,6 @@ export function readSettings(env: SettingsEnv = process.env): LeadCaptureSetting
     notices: readNotices(env.LEAD_CAPTURE_NOTICES),
     retentionDays: positiveInteger(env.LEAD_CAPTURE_RETENTION_DAYS, DEFAULT_RETENTION_DAYS),
     apiOrigin: readOrigin(env),
+    inboundToken: readInboundToken(env),
   }
 }

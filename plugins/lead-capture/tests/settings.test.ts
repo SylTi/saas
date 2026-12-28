@@ -3,6 +3,7 @@ import {
   DEFAULT_RATE_LIMIT_PER_HOUR,
   DEFAULT_RETENTION_DAYS,
   isEnabled,
+  isInboundTokenTooShort,
   noticeText,
   readSettings,
 } from '../src/server/settings.js'
@@ -18,6 +19,7 @@ describe('settings', () => {
       notices: {},
       retentionDays: DEFAULT_RETENTION_DAYS,
       apiOrigin: null,
+      inboundToken: null,
     })
     expect(DEFAULT_RETENTION_DAYS).toBe(1095)
   })
@@ -30,6 +32,7 @@ describe('settings', () => {
       LEAD_CAPTURE_NOTICES: '{"v1":"You join the newsletter","bad id":"x","v2":3}',
       LEAD_CAPTURE_RETENTION_DAYS: '30',
       APP_URL: 'https://api.example.com/some/path',
+      LEAD_CAPTURE_INBOUND_TOKEN: ` ${'t'.repeat(32)} `,
     })
 
     expect(settings).toEqual({
@@ -39,6 +42,7 @@ describe('settings', () => {
       notices: { v1: 'You join the newsletter' },
       retentionDays: 30,
       apiOrigin: 'https://api.example.com',
+      inboundToken: 't'.repeat(32),
     })
   })
 
@@ -63,6 +67,17 @@ describe('settings', () => {
     expect(isEnabled(readSettings({ ...sources, APP_URL: 'javascript:alert(1)' }))).toBe(false)
     expect(isEnabled(readSettings({ APP_URL: 'https://api.example.com' }))).toBe(false)
     expect(isEnabled(readSettings({ ...sources, APP_URL: 'https://api.example.com' }))).toBe(true)
+  })
+
+  it('turns the inbound webhook off without a token of at least 32 characters', () => {
+    const short = { LEAD_CAPTURE_INBOUND_TOKEN: 't'.repeat(31) }
+
+    expect(readSettings(short).inboundToken).toBeNull()
+    expect(isInboundTokenTooShort(short)).toBe(true)
+    // Unset is not a mistake: nothing to log
+    expect(isInboundTokenTooShort({})).toBe(false)
+    expect(isInboundTokenTooShort({ LEAD_CAPTURE_INBOUND_TOKEN: '  ' })).toBe(false)
+    expect(isInboundTokenTooShort({ LEAD_CAPTURE_INBOUND_TOKEN: 't'.repeat(32) })).toBe(false)
   })
 
   it('reads a notice text only from the configured notices', () => {

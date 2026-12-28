@@ -15,10 +15,14 @@ import {
   loginAndGetCookie,
 } from './helpers/plugin_purchase_fixtures.js'
 
-// The lead-capture plugin: public submissions, unsubscribe links, admin API, event and webhook
+// The lead-capture plugin: public submissions, unsubscribe links, the inbound unsubscribe
+// webhook, admin API, event and webhook. The pages are checked by their state, not their
+// wording, which an app may override
 
 const LEADS = '/api/v1/apps/lead-capture/public/leads'
 const UNSUBSCRIBE = '/api/v1/apps/lead-capture/public/unsubscribe'
+const INBOUND = '/api/v1/apps/lead-capture/public/inbound/unsubscribe'
+const INBOUND_TOKEN = 'inbound-token-of-the-email-tool-0123456789'
 const ADMIN = '/api/v1/apps/lead-capture/admin/leads'
 const TABLE = 'plugin_lead-capture_leads'
 
@@ -74,8 +78,26 @@ const lead = (email: string, extra: Record<string, unknown> = {}): Record<string
   ...extra,
 })
 
+/** What the email tool posts: the token in a bearer header, else in the query */
+function inbound(
+  body: unknown,
+  auth: { bearer?: string; query?: string } = { bearer: INBOUND_TOKEN }
+): request.Test {
+  const call = request(BASE_URL)
+    .post(INBOUND)
+    .set('X-Forwarded-For', newIp())
+    .query(auth.query === undefined ? {} : { token: auth.query })
+  if (auth.bearer !== undefined) call.set('Authorization', `Bearer ${auth.bearer}`)
+  return call.send(body as object)
+}
+
 async function rows(): Promise<Array<Record<string, any>>> {
   return adminDb().from(TABLE).orderBy('email')
+}
+
+/** Long enough for an event that should not come */
+function settle(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 200))
 }
 
 async function eventually(check: () => boolean, label: string): Promise<void> {
@@ -94,6 +116,7 @@ test.group('Lead capture', (group) => {
       'LEAD_CAPTURE_WEBHOOK_URL',
       'LEAD_CAPTURE_NOTICES',
       'LEAD_CAPTURE_RETENTION_DAYS',
+      'LEAD_CAPTURE_INBOUND_TOKEN',
       'APP_URL',
     ]
     const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]))
@@ -102,6 +125,7 @@ test.group('Lead capture', (group) => {
     process.env.LEAD_CAPTURE_WEBHOOK_URL = WEBHOOK_URL
     process.env.LEAD_CAPTURE_NOTICES = JSON.stringify({ v1: 'You join the newsletter' })
     process.env.APP_URL = BASE_URL
+    process.env.LEAD_CAPTURE_INBOUND_TOKEN = INBOUND_TOKEN
     delete process.env.LEAD_CAPTURE_RETENTION_DAYS
     return () => {
       for (const [key, value] of Object.entries(previous)) {
@@ -282,7 +306,8 @@ test.group('Lead capture', (group) => {
         .set('Accept-Language', 'fr-FR,fr;q=0.9')
       assert.equal(response.status, 200)
       assert.match(response.headers['content-type'], /^text\/html/)
-      assert.include(response.text, 'Voulez-vous ne plus recevoir ces emails ?')
+      assert.include(response.text, '<html lang="fr">')
+      assert.include(response.text, 'data-state="confirm"')
       assert.include(response.text, `<form method="post" action="${link.search}">`)
       // The API's own policy forbids any form
       // The page's own policy replaces the global one: a second, appended header would show here
@@ -315,7 +340,8 @@ test.group('Lead capture', (group) => {
       .set('Accept-Language', 'fr-FR,fr;q=0.9')
     assert.equal(response.status, 200)
     assert.match(response.headers['content-type'], /^text\/html/)
-    assert.include(response.text, 'Vous êtes désinscrit')
+    assert.include(response.text, '<html lang="fr">')
+    assert.include(response.text, 'data-state="done"')
     assert.notInclude(response.text, '<form')
 
     const marked = await rows()
@@ -335,7 +361,7 @@ test.group('Lead capture', (group) => {
       .get(link.pathname + link.search)
       .set('Accept-Language', 'en')
     assert.equal(again.status, 200)
-    assert.include(again.text, 'You are unsubscribed')
+    assert.include(again.text, 'data-state="done"')
     assert.notInclude(again.text, '<form')
     await new Promise((resolve) => setTimeout(resolve, 200))
     assert.lengthOf(unsubscribes, 1)
@@ -380,6 +406,7 @@ test.group('Lead capture', (group) => {
     // CSRF is off in tests: check the exemption the shield config reads
     assert.isTrue(isCsrfExemptRoute(UNSUBSCRIBE, 'POST'))
     assert.isTrue(isCsrfExemptRoute(LEADS, 'POST'))
+    assert.isTrue(isCsrfExemptRoute(INBOUND, 'POST'))
   })
 
   test('unsubscribing applies to the person, across every source', async ({ assert }) => {
@@ -439,7 +466,7 @@ test.group('Lead capture', (group) => {
           .query({ token: bad })
           .set('Accept-Language', 'en')
         assert.equal(response.status, 400, `${method} ${bad}`)
-        assert.include(response.text, 'Invalid link')
+        assert.include(response.text, 'data-state="invalid"')
         assert.notInclude(response.text, '<form')
       }
       const oneClick = await request(BASE_URL)
@@ -452,6 +479,180 @@ test.group('Lead capture', (group) => {
     const [unchanged] = await rows()
     assert.isNull(unchanged.unsubscribed_at)
     await new Promise((resolve) => setTimeout(resolve, 200))
+    assert.lengthOf(unsubscribes, 0)
+  })
+
+  test('the inbound webhook is off without a token of at least 32 characters', async ({
+    assert,
+  }) => {
+    await submit(lead('jane@example.com')).expect(202)
+    try {
+      delete process.env.LEAD_CAPTURE_INBOUND_TOKEN
+      await inbound({ email: 'jane@example.com' }).expect(404)
+      process.env.LEAD_CAPTURE_INBOUND_TOKEN = INBOUND_TOKEN.slice(0, 31)
+      await inbound({ email: 'jane@example.com' }, { bearer: INBOUND_TOKEN.slice(0, 31) }).expect(
+        404
+      )
+    } finally {
+      process.env.LEAD_CAPTURE_INBOUND_TOKEN = INBOUND_TOKEN
+    }
+
+    const [row] = await rows()
+    assert.isNull(row.unsubscribed_at)
+  })
+
+  test('the inbound webhook refuses a wrong token, by header and by query', async ({ assert }) => {
+    await submit(lead('jane@example.com')).expect(202)
+    const body = { event: 'unsubscribe', email: 'jane@example.com' }
+
+    for (const auth of [
+      { bearer: 'wrong' },
+      { bearer: `${INBOUND_TOKEN}x` },
+      { query: 'wrong' },
+      { query: INBOUND_TOKEN.slice(1) },
+      {},
+    ]) {
+      const response = await inbound(body, auth)
+      assert.equal(response.status, 401, JSON.stringify(auth))
+    }
+
+    const [row] = await rows()
+    assert.isNull(row.unsubscribed_at)
+    await settle()
+    assert.lengthOf(unsubscribes, 0)
+  })
+
+  test('a Brevo unsubscribe marks every row of the person and dispatches once', async ({
+    assert,
+  }) => {
+    const ip = newIp()
+    await submit(lead('jane@example.com'), ip).expect(202)
+    await submit(lead('jane@example.com', { source: 'waitlist' }), ip).expect(202)
+    await submit(lead('john@example.com'), ip).expect(202)
+    // What Brevo's marketing webhook posts, here with the token in the URL
+    const brevo = {
+      id: 1234,
+      camp_id: 12,
+      email: 'Jane@Example.com',
+      campaign_name: 'My First Campaign',
+      date_sent: '2026-12-01 10:00:00',
+      date_event: '2026-12-02 09:30:00',
+      event: 'unsubscribe',
+      tag: '',
+      list_id: [3, 42],
+      ts_event: 1796203800,
+    }
+
+    const response = await inbound(brevo, { query: INBOUND_TOKEN }).expect(200)
+    assert.deepEqual(response.body, { processed: 1 })
+
+    const all = await rows()
+    const jane = all.filter((row) => row.email === 'jane@example.com')
+    assert.lengthOf(jane, 2)
+    for (const row of jane) assert.instanceOf(row.unsubscribed_at, Date)
+    assert.isNull(all.find((row) => row.email === 'john@example.com')!.unsubscribed_at)
+    await eventually(() => unsubscribes.length === 1, 'the unsubscribe event')
+    assert.deepEqual(unsubscribes[0], {
+      email: 'jane@example.com',
+      sources: ['calculator', 'waitlist'],
+      unsubscribedAt: jane[0].unsubscribed_at.toISOString(),
+    })
+
+    // Marked as spam afterwards: nothing left to do
+    const repeat = await inbound({ ...brevo, event: 'spam' }).expect(200)
+    assert.deepEqual(repeat.body, { processed: 0 })
+    await settle()
+    assert.lengthOf(unsubscribes, 1)
+    assert.deepEqual(await rows(), all)
+  })
+
+  test('the email tool echoing our unsubscribe back ends the loop', async ({ assert }) => {
+    await submit(lead('jane@example.com')).expect(202)
+    await eventually(() => events.length === 1, 'the event')
+    const link = new URL(events[0].unsubscribeUrl)
+
+    // The person unsubscribes by the link: the app blacklists them in the tool on the event...
+    await request(BASE_URL)
+      .post(link.pathname + link.search)
+      .type('form')
+      .send('List-Unsubscribe=One-Click')
+      .expect(200)
+    await eventually(() => unsubscribes.length === 1, 'the unsubscribe event')
+
+    // ...and the tool's webhook tells us back: no change, so no event to forward again
+    const echo = await inbound({ event: 'unsubscribed', email: unsubscribes[0].email }).expect(200)
+    assert.deepEqual(echo.body, { processed: 0 })
+    await settle()
+    assert.lengthOf(unsubscribes, 1)
+  })
+
+  test('the inbound webhook ignores other events and unknown emails', async ({ assert }) => {
+    await submit(lead('jane@example.com')).expect(202)
+
+    for (const event of ['opened', 'delivered', 'soft_bounce', 'list_addition']) {
+      const response = await inbound({ event, email: 'jane@example.com' }).expect(200)
+      assert.deepEqual(response.body, { processed: 0 }, event)
+    }
+    const unknown = await inbound({ event: 'unsubscribe', email: 'nobody@example.com' }).expect(200)
+    assert.deepEqual(unknown.body, { processed: 0 })
+
+    const all = await rows()
+    assert.lengthOf(all, 1)
+    assert.isNull(all[0].unsubscribed_at)
+    await settle()
+    assert.lengthOf(unsubscribes, 0)
+  })
+
+  test('the inbound webhook takes a batch of emails, one event per person', async ({ assert }) => {
+    const ip = newIp()
+    await submit(lead('jane@example.com'), ip).expect(202)
+    await submit(lead('jane@example.com', { source: 'waitlist' }), ip).expect(202)
+    await submit(lead('john@example.com'), ip).expect(202)
+    await submit(lead('kept@example.com'), ip).expect(202)
+
+    const response = await inbound({
+      emails: ['jane@example.com', 'JOHN@example.com', 'nobody@example.com', 'jane@example.com'],
+    }).expect(200)
+    assert.deepEqual(response.body, { processed: 2 })
+
+    const all = await rows()
+    for (const row of all) {
+      if (row.email === 'kept@example.com') assert.isNull(row.unsubscribed_at)
+      else assert.instanceOf(row.unsubscribed_at, Date, row.email)
+    }
+    await eventually(() => unsubscribes.length === 2, 'the unsubscribe events')
+    assert.deepEqual(unsubscribes.map(({ email, sources }) => [email, sources]).sort(), [
+      ['jane@example.com', ['calculator', 'waitlist']],
+      ['john@example.com', ['calculator']],
+    ])
+  })
+
+  test('the inbound webhook refuses a malformed body and changes nothing', async ({ assert }) => {
+    await submit(lead('jane@example.com')).expect(202)
+    const tooMany = Array.from({ length: 101 }, (_, index) => `p${index}@example.com`)
+
+    for (const body of [
+      {},
+      { email: 'not an email' },
+      { emails: [] },
+      { emails: tooMany },
+      { email: 'jane@example.com', emails: ['jane@example.com'] },
+      { event: 3, email: 'jane@example.com' },
+      ['jane@example.com'],
+    ]) {
+      const response = await inbound(body)
+      assert.equal(response.status, 400, JSON.stringify(body).slice(0, 80))
+    }
+    const notJson = await request(BASE_URL)
+      .post(INBOUND)
+      .set('Authorization', `Bearer ${INBOUND_TOKEN}`)
+      .set('Content-Type', 'application/json')
+      .send('{"email": ')
+    assert.equal(notJson.status, 400)
+
+    const [row] = await rows()
+    assert.isNull(row.unsubscribed_at)
+    await settle()
     assert.lengthOf(unsubscribes, 0)
   })
 

@@ -2,8 +2,9 @@
 
 The `lead-capture` plugin (Tier C, `plugins/lead-capture`) collects emails on the public pages
 of the app: waiting lists, calculators, downloads. It stores them in its own platform table,
-gives each lead an unsubscribe link (RFC 8058 one-click included), lists them in the admin area,
-and tells your app about each lead and each unsubscribe. It sends no email itself.
+gives each lead an unsubscribe link (RFC 8058 one-click included), takes the unsubscribes of your
+email tool through a webhook, lists them in the admin area, and tells your app about each lead and
+each unsubscribe. It sends no email itself.
 
 The plugin stores nothing until `LEAD_CAPTURE_SOURCES` lists at least one source and `APP_URL`
 gives the public URL of the API. Until then the public route accepts and drops every submission,
@@ -42,6 +43,7 @@ workspace, so there is no per-workspace config. Each request reads them again.
 | `LEAD_CAPTURE_WEBHOOK_URL` | none | Receives each new lead, see [Webhook](#webhook) |
 | `LEAD_CAPTURE_NOTICES` | none | JSON object of the notice texts by id, such as `{"newsletter-v1":"By giving your email you join our newsletter. One-click unsubscribe."}`. When set, a submission must name one of its ids. The admin page shows the text of each lead's notice |
 | `LEAD_CAPTURE_RETENTION_DAYS` | `1095` (3 years) | Leads without contact for longer are flagged *to delete* in the admin page |
+| `LEAD_CAPTURE_INBOUND_TOKEN` | none | Secret of the [inbound unsubscribe webhook](#inbound-unsubscribes-from-your-email-tool), at least 32 characters. Unset or shorter, the route answers `404`; shorter also logs `[lead-capture] The inbound unsubscribe webhook is off…` at boot. Generate it with `openssl rand -hex 32` |
 | `APP_URL` | none, required | Public URL of the API, for the unsubscribe links. Not the address the API listens on, such as `0.0.0.0` in a container: without it, nothing is stored |
 
 The unsubscribe links are signed with `APP_KEY`. Changing it invalidates the links already
@@ -168,6 +170,8 @@ interface LeadUnsubscribedEvent {
   source.
 - Like `lead-capture:lead.captured`, it belongs to no workspace, and a failing listener is
   logged without changing the answer. It is not sent to the webhook.
+- It is dispatched the same way when your email tool reports the unsubscribe, see
+  [Inbound unsubscribes](#inbound-unsubscribes-from-your-email-tool).
 
 ## Webhook
 
@@ -176,6 +180,71 @@ same body as the event, through the outbound HTTP service of the core (`app:http
 addresses are refused, and the request times out after 5 seconds. A failure is logged and not
 retried. Point it at an automation tool (Zapier, Make, n8n…) to forward leads to an email tool
 such as Brevo or Mailchimp.
+
+## Inbound unsubscribes from your email tool
+
+When the app syncs its leads to an email tool (Brevo, Mailchimp…), people also unsubscribe there,
+from the tool's own campaign link. Point the tool's webhook at this route so they are unsubscribed
+here too:
+
+```
+POST /api/v1/apps/lead-capture/public/inbound/unsubscribe
+Authorization: Bearer <LEAD_CAPTURE_INBOUND_TOKEN>
+Content-Type: application/json
+
+{ "event": "unsubscribe", "email": "jane@example.com" }
+```
+
+- **Off by default.** Set `LEAD_CAPTURE_INBOUND_TOKEN` to a secret of at least 32 characters;
+  until then the route answers `404`.
+- **Token.** In an `Authorization: Bearer` header, or in the URL as `?token=…` for tools that only
+  let you set a URL. Prefer the header: a URL ends up in the access logs of proxies. A wrong or
+  missing token gets `401`.
+- **Body.** A JSON object with a top-level `email`, the shape of Brevo's marketing webhooks (other
+  fields are ignored), or `{ "emails": [...] }` with up to 100 emails.
+- **Events.** When the body has an `event`, only these unsubscribe, compared case-insensitively:
+  `unsubscribe`, `unsubscribed`, `spam`, `hard_bounce`, `hardBounce`, `complaint`. Any other event,
+  such as `opened` or `soft_bounce`, gets `200` and changes nothing, so the tool may send every
+  event to the same URL. Without `event`, the emails are unsubscribed.
+- **Effect.** Each email is unsubscribed like with the link: every row of the email, whatever the
+  source, and `lead-capture:lead.unsubscribed` is dispatched once per person who was still
+  subscribed. An unknown email, or one already unsubscribed, changes nothing and dispatches
+  nothing.
+- **Answer.** `200` with `{ "processed": n }`, the number of people it unsubscribed. `400` for a
+  malformed body: not a JSON object, an `event` that is not a string, neither or both of `email`
+  and `emails`, more than 100 emails, or a value that is not an email.
+- **No loop.** An app that blacklists the person in the tool on `lead-capture:lead.unsubscribed`
+  may get the tool's webhook back. That second unsubscribe changes nothing and dispatches nothing,
+  so the loop ends there.
+- Like the other public routes, it needs no session and no CSRF token.
+
+### Rate limit
+
+The route has the core limit of public plugin routes: 20 requests per minute per sending address
+(`LEAD_CAPTURE_RATE_LIMIT` does not apply). Past it, the tool gets `429` until the minute ends.
+That is fine for the trickle of unsubscribes a list usually sees, but not for a burst: Brevo posts
+one request per event, so a campaign that gets more than 20 unsubscribes in a minute from the
+same Brevo address loses the rest unless Brevo retries them, and Brevo does not document a retry
+policy for its marketing webhooks. If you expect bursts, send batches through `emails` (100 per
+request, so 2,000 per minute) from an automation tool or a script that reads the tool's
+unsubscribed contacts, as a reconciliation next to the webhook.
+
+### Brevo
+
+1. Generate the token (`openssl rand -hex 32`) and set it as `LEAD_CAPTURE_INBOUND_TOKEN`.
+2. In Brevo, add a **marketing** webhook (not a transactional one) on the *Unsubscribed* event,
+   and on *Marked as spam* and *Hard bounce* if you want those to unsubscribe too. We have not
+   checked the current menu names: at the time of writing it is under the webhook settings of
+   the account (*Settings → Webhooks*), but Brevo moves things; see its help on marketing
+   webhooks.
+3. As the URL, give
+   `https://api.example.com/api/v1/apps/lead-capture/public/inbound/unsubscribe?token=<token>`.
+   The `?token=` form works wherever Brevo takes a URL. If you create the webhook through
+   Brevo's API, you can instead keep the URL plain and set a bearer token in the webhook's
+   authentication; both are accepted here.
+
+Brevo sends `"event": "unsubscribe"`, `"spam"` or `"hard_bounce"` with the contact's `email` at the
+top level, which is what the route reads.
 
 ## Unsubscribe
 
@@ -194,7 +263,8 @@ The `POST` needs no session and no CSRF token, like the lead form. The pages are
 of the `saas-locale` cookie or of the browser (English and French). An app can change their texts
 through the `pluginTranslations` of its design, under `lead-capture`, like those of the admin
 page (keys `unsubscribe.*`). A token that is invalid or was tampered with gets `400`, with an
-error page except for one-click requests. The token carries the lead id and an HMAC of it; it
+error page except for one-click requests. Each page names its state in a `data-state`
+attribute of its `<body>` (`confirm`, `done` or `invalid`), which no wording override changes. The token carries the lead id and an HMAC of it; it
 does not expire.
 
 Unsubscribing applies to the person, not to one source: it sets `unsubscribed_at` on every row

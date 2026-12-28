@@ -77,6 +77,22 @@ export function createLeadStore(platformDb: PluginPlatformDb) {
     return platformDb.transaction((trx) => callback(trx as TransactionClientContract))
   }
 
+  /** Set `unsubscribed_at` on the subscribed rows whose email is `emailSql` (one binding) */
+  function markUnsubscribed(
+    emailSql: string,
+    binding: string | string[]
+  ): Promise<UnsubscribedRow[]> {
+    return transaction(async (db) => {
+      const { rows } = await db.rawQuery<{ rows: UnsubscribedRow[] }>(
+        `UPDATE ${TABLE} SET unsubscribed_at = NOW()
+         WHERE email = ${emailSql} AND unsubscribed_at IS NULL
+         RETURNING email, source, unsubscribed_at`,
+        [binding]
+      )
+      return rows
+    })
+  }
+
   return {
     /**
      * Store a submission: a new row, or the existing row of the email and source with the new
@@ -131,15 +147,22 @@ export function createLeadStore(platformDb: PluginPlatformDb) {
      * meanwhile. Concurrent calls mark each row once, so only one of them gets rows.
      */
     unsubscribe(id: string): Promise<UnsubscribedRow[]> {
-      return transaction(async (db) => {
-        const { rows } = await db.rawQuery<{ rows: UnsubscribedRow[] }>(
-          `UPDATE ${TABLE} SET unsubscribed_at = NOW()
-           WHERE email = (SELECT email FROM ${TABLE} WHERE id = ?) AND unsubscribed_at IS NULL
-           RETURNING email, source, unsubscribed_at`,
-          [id]
-        )
-        return rows
-      })
+      return markUnsubscribed(`(SELECT email FROM ${TABLE} WHERE id = ?)`, id)
+    },
+
+    /**
+     * Unsubscribe these people, by email, as `unsubscribe` does for one lead. Returns the rows
+     * it marked, by person: an email without a subscribed row gets none.
+     */
+    async unsubscribeEmails(emails: string[]): Promise<UnsubscribedRow[][]> {
+      if (emails.length === 0) return []
+      const byEmail = new Map<string, UnsubscribedRow[]>()
+      for (const row of await markUnsubscribed('ANY(?::text[])', emails)) {
+        const person = byEmail.get(row.email)
+        if (person) person.push(row)
+        else byEmail.set(row.email, [row])
+      }
+      return [...byEmail.values()]
     },
 
     page(query: LeadQuery, page: number, perPage: number): Promise<LeadPage> {

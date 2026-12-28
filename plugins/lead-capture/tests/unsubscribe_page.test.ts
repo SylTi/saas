@@ -52,6 +52,12 @@ describe('unsubscribe page', () => {
     expect(unsubscribePage({ state: 'invalid' }, {})).not.toContain('<form')
   })
 
+  it('names its state in an attribute that no wording override changes', () => {
+    expect(unsubscribePage({ state: 'confirm', token: 't' }, {})).toContain('data-state="confirm"')
+    expect(unsubscribePage({ state: 'done' }, {})).toContain('data-state="done"')
+    expect(unsubscribePage({ state: 'invalid' }, {})).toContain('data-state="invalid"')
+  })
+
   it('allows its inline styles and same-origin form, and no script', () => {
     expect(UNSUBSCRIBE_PAGE_CSP).toContain("form-action 'self'")
     expect(UNSUBSCRIBE_PAGE_CSP).toContain("style-src 'unsafe-inline'")
