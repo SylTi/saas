@@ -3,10 +3,12 @@
  *
  * Collects emails from public pages (docs/lead-capture.md):
  * - POST /public/leads: always 202, one row per email and source
- * - GET /public/unsubscribe?token=: the one-click unsubscribe link
+ * - /public/unsubscribe?token=: the unsubscribe link. GET shows a button and changes nothing,
+ *   since mail scanners open every link; POST unsubscribes, RFC 8058 one-click included
  * - /admin/leads: list, search, CSV export and delete, for the app administrators; exports
  *   and deletions are audited
- * - the `lead-capture:lead.captured` event and an optional webhook
+ * - the `lead-capture:lead.captured` event and an optional webhook, and the
+ *   `lead-capture:lead.unsubscribed` event
  */
 
 import {
@@ -19,15 +21,29 @@ import { clientIpKey } from '@saas/plugins-core/network'
 import { leadsCsv } from './server/csv.js'
 import type { AdminLead, LeadFilter } from './contract.js'
 import { createLeadStore, toIso, type LeadQuery, type LeadRow } from './server/leads.js'
-import { capturedEvent, capturedLead, notifyCaptured } from './server/notify.js'
+import {
+  capturedEvent,
+  capturedLead,
+  notifyCaptured,
+  notifyUnsubscribed,
+  unsubscribedEvent,
+} from './server/notify.js'
 import { createRateLimiter } from './server/rate_limit.js'
 import { isEnabled, readSettings, type LeadCaptureSettings } from './server/settings.js'
 import { readSubmission } from './server/submission.js'
-import { unsubscribePage } from './server/unsubscribe_page.js'
-import { UUID_PATTERN, verifyUnsubscribeToken } from './server/unsubscribe_token.js'
+import {
+  UNSUBSCRIBE_PAGE_CSP,
+  unsubscribePage,
+  type UnsubscribeView,
+} from './server/unsubscribe_page.js'
+import {
+  UUID_PATTERN,
+  createUnsubscribeToken,
+  verifyUnsubscribeToken,
+} from './server/unsubscribe_token.js'
 import { translations } from './translations.js'
 
-export { LEAD_CAPTURED_HOOK } from './contract.js'
+export { LEAD_CAPTURED_HOOK, LEAD_UNSUBSCRIBED_HOOK } from './contract.js'
 export type * from './contract.js'
 
 const PER_PAGE = 50
@@ -90,6 +106,33 @@ function adminLead(lead: LeadRow, settings: LeadCaptureSettings): AdminLead {
   }
 }
 
+/** The body a mail client posts for an RFC 8058 one-click unsubscribe */
+function isOneClick(body: unknown): boolean {
+  return (
+    typeof body === 'object' &&
+    body !== null &&
+    (body as Record<string, unknown>)['List-Unsubscribe'] === 'One-Click'
+  )
+}
+
+function sendUnsubscribePage(
+  { request, response }: LeadHttpContext,
+  status: number,
+  view: UnsubscribeView
+): void {
+  response
+    .status(status)
+    .header('Content-Type', 'text/html; charset=utf-8')
+    .header('Cache-Control', 'no-store')
+    .header('Content-Security-Policy', UNSUBSCRIBE_PAGE_CSP)
+    .send(
+      unsubscribePage(view, {
+        cookie: request.header('cookie'),
+        acceptLanguage: request.header('accept-language'),
+      })
+    )
+}
+
 function readQuery(
   request: LeadHttpContext['request'],
   settings: LeadCaptureSettings
@@ -143,24 +186,45 @@ export async function register(context: ServerPluginContext): Promise<void> {
     { public: true, tenantless: true }
   )
 
+  // Opening the link changes nothing: mail scanners open every link of an email
   await routes.get(
+    '/public/unsubscribe',
+    async (ctx) => {
+      const leadId = verifyUnsubscribeToken(http(ctx).request.qs().token)
+      let view: UnsubscribeView = { state: 'invalid' }
+      if (leadId) {
+        view = (await leads.isSubscribed(leadId))
+          ? { state: 'confirm', token: createUnsubscribeToken(leadId) }
+          : { state: 'done' }
+      }
+      sendUnsubscribePage(http(ctx), leadId ? 200 : 400, view)
+    },
+    { public: true, tenantless: true }
+  )
+
+  // The button of the page, and the one-click POST of mail clients (RFC 8058)
+  await routes.post(
     '/public/unsubscribe',
     async (ctx) => {
       const { request, response } = http(ctx)
       const leadId = verifyUnsubscribeToken(request.qs().token)
       if (leadId) {
-        await leads.unsubscribe(leadId)
-      }
-      response
-        .status(leadId ? 200 : 400)
-        .header('Content-Type', 'text/html; charset=utf-8')
-        .header('Cache-Control', 'no-store')
-        .send(
-          unsubscribePage(leadId !== null, {
-            cookie: request.header('cookie'),
-            acceptLanguage: request.header('accept-language'),
+        // Null when the person had already unsubscribed: the event is sent once
+        const event = unsubscribedEvent(await leads.unsubscribe(leadId))
+        if (event) {
+          setImmediate(() => {
+            notifyUnsubscribed(event).catch((error: unknown) =>
+              console.error('[lead-capture] Notifying an unsubscribe failed:', error)
+            )
           })
-        )
+        }
+      }
+      if (isOneClick(request.body())) {
+        // The mail client only reads the status
+        response.status(leadId ? 200 : 400).send('')
+        return
+      }
+      sendUnsubscribePage(http(ctx), leadId ? 200 : 400, { state: leadId ? 'done' : 'invalid' })
     },
     { public: true, tenantless: true }
   )

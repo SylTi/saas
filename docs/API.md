@@ -3746,7 +3746,7 @@ MCP Streamable HTTP, stateless, with JSON answers: one JSON-RPC message per requ
 
 ## Plugin: Lead capture
 
-Collects emails on public pages. Stores nothing until `LEAD_CAPTURE_SOURCES` lists a source and `APP_URL` is set: see [the lead capture guide](./lead-capture.md) for the settings, the `lead-capture:lead.captured` event and the webhook.
+Collects emails on public pages. Stores nothing until `LEAD_CAPTURE_SOURCES` lists a source and `APP_URL` is set: see [the lead capture guide](./lead-capture.md) for the settings, the `lead-capture:lead.captured` and `lead-capture:lead.unsubscribed` events and the webhook.
 
 **Base URL:** `/api/v1/apps/lead-capture`
 
@@ -3779,9 +3779,21 @@ GET /api/v1/apps/lead-capture/public/unsubscribe?token=...
 
 **Authentication:** None. The link of the `unsubscribeUrl` of the event.
 
-**Response (200):** an HTML confirmation page; the person is unsubscribed: every lead of the email, whatever the source.
+**Response (200):** an HTML page with a button that posts to the same URL. Changes nothing, since mail scanners open every link; says the person is unsubscribed when they already are.
 
 **Errors:** `400` and an HTML error page for an invalid or tampered token.
+
+```
+POST /api/v1/apps/lead-capture/public/unsubscribe?token=...
+```
+
+**Authentication:** None, and no CSRF token. The token stays in the query string.
+
+**Request:** the form of the page (any form body), or the RFC 8058 one-click body `List-Unsubscribe=One-Click` (`application/x-www-form-urlencoded`) that mail clients send for the `List-Unsubscribe-Post` header.
+
+**Response (200):** the person is unsubscribed: every lead of the email, whatever the source. An HTML confirmation page, or no body for a one-click request. The first unsubscribe of the person dispatches `lead-capture:lead.unsubscribed`; a repeat changes nothing and dispatches nothing.
+
+**Errors:** `400` for an invalid or tampered token, with an HTML error page unless one-click.
 
 ### List Leads (Admin)
 
