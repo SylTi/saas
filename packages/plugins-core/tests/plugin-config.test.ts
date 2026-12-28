@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, it, expect, vi } from 'vitest'
 import { ALL_PLUGINS, MAIN_APP_PLUGIN } from '../../config/plugins.config.js'
+import { APP_PLUGINS } from '../../config/plugins.app.js'
 import { getMainAppClientDesign } from '../../config/main-app.client.ts'
 import {
   assertManifestIdentity,
@@ -25,7 +26,10 @@ describe('tracked plugin configuration', () => {
     const { dependencies } = JSON.parse(
       readFileSync(join(ROOT, 'packages/config/package.json'), 'utf-8')
     ) as { dependencies: Record<string, string> }
-    const configured = Object.values(ALL_PLUGINS).map((plugin) => plugin.packageName)
+    // App plugins (app-plugins.json) are added to @saas/config by the pnpm hook, not package.json
+    const configured = Object.values(ALL_PLUGINS)
+      .filter((plugin) => !(plugin.id in APP_PLUGINS))
+      .map((plugin) => plugin.packageName)
 
     expect(Object.keys(dependencies).filter((name) => name.startsWith('@plugins/')).sort()).toEqual(
       [...configured].sort()

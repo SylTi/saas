@@ -1384,30 +1384,65 @@ A handler that catches its own error counts as succeeded, unless that error came
 
 ## Registering Your Plugin
 
-Add your plugin to `packages/config/plugins.server.ts`:
+Plugins are installed statically: `@saas/config` depends on each plugin and imports it with literal `import()` calls. Nothing scans `plugins/` at runtime. The server, client and migration maps in `packages/config` are all derived from `ALL_PLUGINS` in `plugins.config.ts`.
 
-```typescript
-// 1. Add package name (required for sync migration resolution)
-export const serverPluginPackages = {
-  'my-plugin': '@my-org/my-plugin',  // Use your actual package name
-}
+**Bundled plugins** ship with the starter pack. Each one is an entry of `ADDITIONAL_PLUGINS` in `packages/config/plugins.config.ts` and a `dependencies` entry of `packages/config/package.json`.
 
-// 2. Add manifest loader
-export const serverPluginManifests = {
-  'my-plugin': async () => {
-    const mod = await import('@my-org/my-plugin/plugin.meta.json')
-    return mod.default
-  },
-}
+### Installing a plugin from its own repository (app plugins)
 
-// 3. Add server entrypoint loader (Tier B only)
-export const serverPluginLoaders = {
-  'my-plugin': () => import('@my-org/my-plugin'),
-}
+An app built on the starter pack installs other plugins, such as the ones in their own `SaasBackbone/plugin-*` repositories, without editing a file the starter pack tracks, so upstream merges never conflict over them.
+
+1. Put the plugin in `plugins/<id>/`, where `<id>` is its `pluginId`. As a git submodule:
+
+   ```bash
+   git submodule add git@github.com:SaasBackbone/plugin-webhooks.git plugins/webhooks
+   ```
+
+   Add `-f` when the starter pack's `.gitignore` lists that directory (the marketplace plugins are listed).
+
+2. List it in `app-plugins.json` at the monorepo root:
+
+   ```json
+   { "plugins": ["webhooks"] }
+   ```
+
+3. Once per app, create `.pnpmfile.cjs` at the monorepo root:
+
+   ```js
+   module.exports = require('./packages/app-plugins/index.cjs')
+   ```
+
+4. Run `pnpm install`, then commit `app-plugins.json`, `.pnpmfile.cjs`, `pnpm-lock.yaml` and the submodule.
+
+The starter pack never tracks `app-plugins.json` or `.pnpmfile.cjs`. To remove a plugin, take it out of `app-plugins.json`, run `pnpm install`, then remove its directory or submodule.
+
+`pnpm install` wires the listed plugins like bundled ones:
+
+- The `readPackage` hook of `.pnpmfile.cjs` adds each plugin to the dependencies of `@saas/config` (mandatory rule 2.1). pnpm links it and records it in `pnpm-lock.yaml`.
+- The root `postinstall` writes two gitignored files. `packages/config/plugins.app.ts` is the loader map of the listed plugins, spread into `ADDITIONAL_PLUGINS`. `packages/app-plugins/turbo.json` makes turbo build the plugins before `@saas/config`, so `turbo run build --filter=web^...` and the `^build` of `dev`, `test` and `typecheck` include them.
+- The API then loads the plugin's server entrypoint, runs its migrations, seeds its test data and runs its `tests/unit` and `tests/api` specs. The web app bundles its client entrypoint.
+
+The plugin package must:
+
+- declare `pluginId` equal to its directory name, and `packageName` equal to its `package.json` name, in `plugin.meta.json`
+- export `./plugin.meta.json`, and its client entrypoint as `./client`. A package without `./client` has its client at `.` and its server at `./server`, like nav-links.
+- have a `build` script that writes the `dist/` its exports point to
+- not be bundled with the starter pack already
+
+`pnpm install` fails with an explicit error when a listed plugin is missing from `plugins/<id>/`, when its manifest does not match, or when `.pnpmfile.cjs` is missing. Run `pnpm install` after each change to `app-plugins.json`. With `--frozen-lockfile`, the install fails until `pnpm-lock.yaml` matches the list.
+
+**Lockfile.** `pnpm-lock.yaml` is the only tracked file an app plugin changes, as for any dependency the app adds. When an upstream merge conflicts in it, run `pnpm install`: pnpm resolves the conflict.
+
+**Docker and CI.** The build context must contain `.pnpmfile.cjs`, `app-plugins.json` and the plugin sources. Check submodules out before building (`git submodule update --init`, or `submodules: recursive` in `actions/checkout`, with a token for private repositories). A `.dockerignore` that only allows listed paths needs:
+
+```
+!.pnpmfile.cjs
+!app-plugins.json
 ```
 
-> **Important:** The `serverPluginPackages` map must contain the authoritative package name
-> from your `plugin.meta.json`. This is used for synchronous migration resolution.
+`pnpm fetch` does not need them. `pnpm install --frozen-lockfile` does, and its `postinstall` writes the generated files. After an install with `--ignore-scripts`, run `node packages/app-plugins/index.cjs` before building.
+
+`pnpm run plugins:local:on|off|status` is only for switching the main-app plugin locally, which edits `plugins.config.ts` and `plugins.main-app.client.ts`. Other plugins need no local edit: list them in `app-plugins.json`.
 
 ## Running Migrations
 
@@ -1466,7 +1501,7 @@ Before releasing a plugin, verify:
 - [ ] Final migration bumps schema version
 - [ ] Server entrypoint exports `register` function
 - [ ] If using authz, exports `authzResolver` function
-- [ ] Plugin is added to loader maps in @saas/config
+- [ ] Plugin is registered: bundled in `packages/config/plugins.config.ts`, or listed in the app's `app-plugins.json`
 - [ ] UI components imported from `@saas/ui/*` (not `@/components/ui/*`)
 - [ ] Plugin auth uses `usePluginAuth()` from `@saas/plugins-core/framework`
 - [ ] Client entrypoint exports plugin `translations`

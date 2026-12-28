@@ -27,6 +27,7 @@
     "web:e2e:install": "pnpm --filter web run e2e:install",
     "web:e2e:report": "pnpm --filter web run e2e:report",
     "prepare": "husky",
+    "postinstall": "node packages/app-plugins/index.cjs",
     "db:test": "NODE_ENV=test pnpm --filter api db:reset && NODE_ENV=test pnpm --filter api db:seed",
     "db:dev": "pnpm --filter api db:reset && pnpm --filter api db:seed",
     "plugins:local:on": "bash scripts/plugins-local-config.sh on",

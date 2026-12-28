@@ -38,6 +38,7 @@
     "@plugins/mcp": "workspace:*",
     "@plugins/nav-links": "workspace:*",
     "@plugins/notes": "workspace:*",
+    "@saas/app-plugins": "workspace:*",
     "@saas/plugins-core": "workspace:*"
   },
   "devDependencies": {

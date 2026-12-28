@@ -295,6 +295,8 @@ importers:
         specifier: ^4.1.12
         version: 4.1.12(@opentelemetry/api@1.9.0)(@types/node@20.19.43)(@vitest/coverage-v8@4.1.12)(happy-dom@21.0.4)(jsdom@27.4.0(@noble/hashes@1.8.0))(vite@8.4.0(@types/node@20.19.43)(jiti@2.7.0)(yaml@2.9.1))
 
+  packages/app-plugins: {}
+
   packages/config:
     dependencies:
       '@plugins/lead-capture':
@@ -312,6 +314,9 @@ importers:
       '@plugins/notes':
         specifier: workspace:*
         version: link:../../plugins/notes
+      '@saas/app-plugins':
+        specifier: workspace:*
+        version: link:../app-plugins
       '@saas/plugins-core':
         specifier: workspace:*
         version: link:../plugins-core
