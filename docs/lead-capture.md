@@ -131,7 +131,8 @@ such as Brevo or Mailchimp.
 
 `GET /api/v1/apps/lead-capture/public/unsubscribe?token=…` marks the lead unsubscribed and shows
 a short confirmation page, in the language of the `saas-locale` cookie or of the browser
-(English and French). A token that is invalid or was tampered with gets `400` and an error page.
+(English and French). An app can change its texts through the `pluginTranslations` of its design,
+under `lead-capture`, like those of the admin page. A token that is invalid or was tampered with gets `400` and an error page.
 The token carries the lead id and an HMAC of it; it does not expire.
 
 Unsubscribing sets `unsubscribed_at` and keeps the row. Later submissions do not clear it. For

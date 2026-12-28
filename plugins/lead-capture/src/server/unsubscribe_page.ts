@@ -1,4 +1,10 @@
-import { resolveLocale, translatePlugin } from '@saas/plugins-core'
+import {
+  designRegistry,
+  resolveLocale,
+  setPluginTranslationOverrides,
+  translatePlugin,
+} from '@saas/plugins-core'
+import type { LeadCaptureTranslationKey } from '../translations.js'
 
 /** Cookie of the language the user picked in the web app */
 const LOCALE_COOKIE = 'saas-locale'
@@ -28,7 +34,10 @@ export function unsubscribePage(
     cookie: readCookie(headers.cookie, LOCALE_COOKIE),
     acceptLanguage: headers.acceptLanguage,
   })
-  const t = (key: string): string => escapeHtml(translatePlugin('lead-capture', key, { locale }))
+  // The API renders this page: apply the main-app's wording overrides, as the web app does
+  if (designRegistry.has()) setPluginTranslationOverrides(designRegistry.get().pluginTranslations)
+  const t = (key: LeadCaptureTranslationKey): string =>
+    escapeHtml(translatePlugin('lead-capture', key, { locale }))
   const title = t(valid ? 'unsubscribe.title' : 'unsubscribe.invalidTitle')
   const message = t(valid ? 'unsubscribe.done' : 'unsubscribe.invalid')
 
