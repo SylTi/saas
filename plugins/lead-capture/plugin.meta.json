@@ -1,0 +1,54 @@
+{
+  "pluginId": "lead-capture",
+  "packageName": "@plugins/lead-capture",
+  "version": "1.0.0",
+  "tier": "C",
+  "displayName": "Lead capture",
+  "description": "Collects emails from public pages, with unsubscribe links, an admin page, an event and a webhook",
+  "requestedCapabilities": [
+    {
+      "capability": "app:routes",
+      "reason": "Receive leads, serve the unsubscribe page and the admin API"
+    },
+    {
+      "capability": "app:http",
+      "reason": "Send new leads to the configured webhook"
+    },
+    {
+      "capability": "core:db:platform",
+      "reason": "Store the leads, which belong to the app and not to a workspace"
+    },
+    {
+      "capability": "core:hooks:define",
+      "reason": "Tell the app about each lead with the lead-capture:lead.captured event"
+    },
+    {
+      "capability": "ui:filter:nav",
+      "reason": "Link the leads page from the admin navigation"
+    }
+  ],
+  "definedHooks": [
+    "lead-capture:lead.captured"
+  ],
+  "hooks": [
+    {
+      "hook": "ui:nav:admin",
+      "handler": "adminNavFilter",
+      "tenantless": true
+    }
+  ],
+  "accessControl": {
+    "requiredRole": "admin"
+  },
+  "migrations": {
+    "dir": "./database/migrations",
+    "schemaVersion": 1
+  },
+  "tables": [
+    {
+      "name": "plugin_lead-capture_leads",
+      "scope": "platform"
+    }
+  ],
+  "routePrefix": "/api/v1/apps/lead-capture"
+}

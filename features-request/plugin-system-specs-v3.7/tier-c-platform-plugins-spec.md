@@ -1199,6 +1199,10 @@ clients registered with an MCP server, the leads captured on a public page.
   transaction of its own, on a small dedicated pool, with `app.platform_plugin` set to the
   plugin ID and no tenant or user. It is not a request facade: it works on tenantless routes,
   in tenantless listeners and in jobs, which have no tenant context for `forRequest()`.
+- **Admin routes:** a Tier C route registered with `admin: true`, under `/admin/`, serves the
+  administrators of the app (users with the `admin` role) without resolving a tenant, so an
+  admin page can manage the platform tables through `platformDb`. Its `audit.record()` events
+  have no tenant (`tenantId: null`) and the administrator as actor.
 - **Isolation:** `app.platform_plugin` is only set by the host, in that transaction. Tenant
   transactions, job transactions, the system identity (`app.user_id = 0`) and other plugins'
   platform clients read and write nothing in the table. The platform transaction, having no

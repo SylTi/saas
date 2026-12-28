@@ -1,0 +1,502 @@
+import { test } from '@japa/runner'
+import request from 'supertest'
+import type { HttpContext } from '@adonisjs/core/http'
+import { hookRegistry, pluginRegistry, type PluginManifest } from '@saas/plugins-core'
+import sinon from 'sinon'
+import { auditEventEmitter } from '#services/audit_event_emitter'
+import { AUDIT_EVENT_TYPES } from '#constants/audit_events'
+import { truncateAllTables } from '../bootstrap.js'
+import { mountPluginFixture } from './helpers/plugin_fixtures.js'
+import {
+  BASE_URL,
+  adminDb,
+  createUser,
+  loginAndGetCookie,
+} from './helpers/plugin_purchase_fixtures.js'
+
+// The lead-capture plugin: public submissions, unsubscribe links, admin API, event and webhook
+
+const LEADS = '/api/v1/apps/lead-capture/public/leads'
+const UNSUBSCRIBE = '/api/v1/apps/lead-capture/public/unsubscribe'
+const ADMIN = '/api/v1/apps/lead-capture/admin/leads'
+const TABLE = 'plugin_lead-capture_leads'
+
+// Receives the webhook and listens to the event
+const RECEIVER = 'lead-capture-receiver'
+const WEBHOOK_URL = `${BASE_URL}/api/v1/apps/${RECEIVER}/public/hook`
+const webhookBodies: Array<Record<string, unknown>> = []
+const events: Array<Record<string, any>> = []
+
+const receiverManifest: PluginManifest = {
+  pluginId: RECEIVER,
+  packageName: `@plugins/${RECEIVER}`,
+  version: '1.0.0',
+  tier: 'B',
+  requestedCapabilities: [{ capability: 'app:routes', reason: 'Test' }],
+}
+
+await mountPluginFixture(receiverManifest, async ({ routes, hooks }) => {
+  await routes.post(
+    '/public/hook',
+    (ctx) => {
+      const { request: req, response } = ctx as unknown as HttpContext
+      webhookBodies.push(req.body())
+      response.noContent()
+    },
+    { public: true, tenantless: true }
+  )
+  hooks.registerAction('lead-capture:lead.captured', (event: unknown) => {
+    events.push(event as Record<string, any>)
+  })
+})
+
+let ipCounter = 0
+/** A client address of its own, so the rate limit of one test does not reach the others */
+function newIp(): string {
+  ipCounter += 1
+  return `203.0.113.${ipCounter}`
+}
+
+function submit(body: Record<string, unknown>, ip: string = newIp()): request.Test {
+  return request(BASE_URL).post(LEADS).set('X-Forwarded-For', ip).send(body)
+}
+
+const lead = (email: string, extra: Record<string, unknown> = {}): Record<string, unknown> => ({
+  email,
+  source: 'calculator',
+  notice: 'v1',
+  payload: { hours: 3 },
+  ...extra,
+})
+
+async function rows(): Promise<Array<Record<string, any>>> {
+  return adminDb().from(TABLE).orderBy('email')
+}
+
+async function eventually(check: () => boolean, label: string): Promise<void> {
+  const deadline = Date.now() + 5000
+  while (!check()) {
+    if (Date.now() > deadline) throw new Error(`Timed out waiting for ${label}`)
+    await new Promise((resolve) => setTimeout(resolve, 25))
+  }
+}
+
+test.group('Lead capture', (group) => {
+  group.setup(() => {
+    const keys = [
+      'LEAD_CAPTURE_SOURCES',
+      'LEAD_CAPTURE_RATE_LIMIT',
+      'LEAD_CAPTURE_WEBHOOK_URL',
+      'LEAD_CAPTURE_NOTICES',
+      'LEAD_CAPTURE_RETENTION_DAYS',
+      'APP_URL',
+    ]
+    const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]))
+    process.env.LEAD_CAPTURE_SOURCES = 'calculator,waitlist'
+    process.env.LEAD_CAPTURE_RATE_LIMIT = '5'
+    process.env.LEAD_CAPTURE_WEBHOOK_URL = WEBHOOK_URL
+    process.env.LEAD_CAPTURE_NOTICES = JSON.stringify({ v1: 'You join the newsletter' })
+    process.env.APP_URL = BASE_URL
+    delete process.env.LEAD_CAPTURE_RETENTION_DAYS
+    return () => {
+      for (const [key, value] of Object.entries(previous)) {
+        if (value === undefined) delete process.env[key]
+        else process.env[key] = value
+      }
+    }
+  })
+
+  group.each.setup(async () => {
+    await truncateAllTables()
+    webhookBodies.length = 0
+    events.length = 0
+  })
+
+  group.teardown(() => {
+    hookRegistry.removeAllPluginHooks(RECEIVER)
+    pluginRegistry.unregister(RECEIVER)
+  })
+
+  test('the table is a platform table that passes the boot check', async ({ assert }) => {
+    const { rows: checked } = await adminDb().rawQuery(
+      `SELECT app.assert_platform_table('"${TABLE}"'::regclass, 'lead-capture') AS ok`
+    )
+    assert.lengthOf(checked, 1)
+  })
+
+  test('answers 202 with no body for a new and a repeated email, and keeps one row', async ({
+    assert,
+  }) => {
+    const first = await submit(lead(' Jane@Example.com '))
+    assert.equal(first.status, 202)
+    assert.equal(first.text, '')
+
+    const [created] = await rows()
+    assert.containsSubset(created, {
+      email: 'jane@example.com',
+      source: 'calculator',
+      notice_id: 'v1',
+      payload: { hours: 3 },
+      unsubscribed_at: null,
+    })
+    assert.instanceOf(created.notice_shown_at, Date)
+
+    await adminDb()
+      .from(TABLE)
+      .update({ last_seen_at: new Date('2025-01-01T00:00:00Z') })
+
+    const repeat = await submit(lead('jane@example.com', { payload: { hours: 5 } }))
+    assert.equal(repeat.status, 202)
+    assert.equal(repeat.text, '')
+
+    const all = await rows()
+    assert.lengthOf(all, 1)
+    assert.equal(all[0].id, created.id)
+    assert.deepEqual(all[0].payload, { hours: 5 })
+    assert.isAbove(all[0].last_seen_at.getTime(), new Date('2025-06-01T00:00:00Z').getTime())
+
+    // A submission without a payload keeps the last one
+    await submit({ email: 'jane@example.com', source: 'calculator', notice: 'v1' }).expect(202)
+    const [kept] = await rows()
+    assert.deepEqual(kept.payload, { hours: 5 })
+  })
+
+  test('keeps one row per email and source', async ({ assert }) => {
+    const ip = newIp()
+    await submit(lead('jane@example.com'), ip).expect(202)
+    await submit(lead('jane@example.com', { source: 'waitlist' }), ip).expect(202)
+
+    const all = await rows()
+    assert.deepEqual(all.map(({ source }) => source).sort(), ['calculator', 'waitlist'])
+  })
+
+  test('drops what the honeypot catches', async ({ assert }) => {
+    const response = await submit(lead('bot@example.com', { website: 'https://spam.example' }))
+
+    assert.equal(response.status, 202)
+    assert.lengthOf(await rows(), 0)
+  })
+
+  test('drops submissions over the rate limit of an address', async ({ assert }) => {
+    const ip = newIp()
+    for (let index = 0; index < 6; index++) {
+      await submit(lead(`person${index}@example.com`), ip).expect(202)
+    }
+
+    assert.lengthOf(await rows(), 5)
+    await submit(lead('other@example.com')).expect(202)
+    assert.lengthOf(await rows(), 6)
+  })
+
+  test('drops a payload over the cap, an unknown source and an unknown notice', async ({
+    assert,
+  }) => {
+    const ip = newIp()
+    await submit(lead('big@example.com', { payload: { text: 'x'.repeat(5000) } }), ip).expect(202)
+    await submit(lead('other@example.com', { source: 'elsewhere' }), ip).expect(202)
+    await submit(lead('notice@example.com', { notice: 'v9' }), ip).expect(202)
+
+    assert.lengthOf(await rows(), 0)
+  })
+
+  test('drops NUL characters and lone surrogates, which Postgres cannot store', async ({
+    assert,
+  }) => {
+    const ip = newIp()
+    await submit(lead('ja\u0000ne@example.com'), ip).expect(202)
+    await submit(lead('jane@example.com', { payload: { note: 'a\u0000b' } }), ip).expect(202)
+    await submit(lead('jane@example.com', { payload: { 'a\u0000b': 1 } }), ip).expect(202)
+    // A lone surrogate, which jsonb refuses too
+    await submit(lead('jane@example.com', { payload: { note: 'a\uD800b' } }), ip).expect(202)
+
+    assert.lengthOf(await rows(), 0)
+  })
+
+  test('stores nothing without APP_URL, which the unsubscribe links need', async ({ assert }) => {
+    const appUrl = process.env.APP_URL
+    delete process.env.APP_URL
+    try {
+      await submit(lead('jane@example.com')).expect(202)
+    } finally {
+      process.env.APP_URL = appUrl
+    }
+
+    assert.lengthOf(await rows(), 0)
+  })
+
+  test('stores nothing while no source is configured', async ({ assert }) => {
+    const sources = process.env.LEAD_CAPTURE_SOURCES
+    delete process.env.LEAD_CAPTURE_SOURCES
+    try {
+      await submit(lead('jane@example.com')).expect(202)
+    } finally {
+      process.env.LEAD_CAPTURE_SOURCES = sources
+    }
+
+    assert.lengthOf(await rows(), 0)
+  })
+
+  test('dispatches lead-capture:lead.captured each time and sends new leads to the webhook', async ({
+    assert,
+  }) => {
+    const ip = newIp()
+    await submit(lead('jane@example.com'), ip).expect(202)
+    await eventually(() => events.length === 1 && webhookBodies.length === 1, 'the first lead')
+
+    await submit(lead('jane@example.com'), ip).expect(202)
+    await eventually(() => events.length === 2, 'the repeated lead')
+
+    const [first, second] = events
+    assert.isTrue(first.isNew)
+    assert.isFalse(second.isNew)
+    assert.containsSubset(first.lead, {
+      email: 'jane@example.com',
+      source: 'calculator',
+      notice: 'v1',
+      noticeText: 'You join the newsletter',
+      payload: { hours: 3 },
+    })
+    assert.match(first.unsubscribeUrl, new RegExp(`^${BASE_URL}${UNSUBSCRIBE}\\?token=`))
+
+    // Only new leads reach the webhook
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    assert.lengthOf(webhookBodies, 1)
+    assert.deepEqual(webhookBodies[0], first)
+  })
+
+  test('the unsubscribe link marks the lead and shows a confirmation page', async ({ assert }) => {
+    await submit(lead('jane@example.com')).expect(202)
+    await eventually(() => events.length === 1, 'the event')
+    const link = new URL(events[0].unsubscribeUrl)
+
+    const response = await request(BASE_URL)
+      .get(link.pathname + link.search)
+      .set('Accept-Language', 'fr-FR,fr;q=0.9')
+    assert.equal(response.status, 200)
+    assert.match(response.headers['content-type'], /^text\/html/)
+    assert.include(response.text, 'Vous êtes désinscrit')
+
+    const [row] = await rows()
+    assert.instanceOf(row.unsubscribed_at, Date)
+
+    // Anyone can post an email: submitting again does not undo the opt-out
+    await submit(lead('jane@example.com')).expect(202)
+    const [still] = await rows()
+    assert.instanceOf(still.unsubscribed_at, Date)
+    await eventually(() => events.length === 2, 'the second event')
+    assert.isString(events[1].lead.unsubscribedAt)
+    assert.isNull(events[0].lead.unsubscribedAt)
+  })
+
+  test('unsubscribing applies to the person, across every source', async ({ assert }) => {
+    const ip = newIp()
+    await submit(lead('jane@example.com'), ip).expect(202)
+    await submit(lead('jane@example.com', { source: 'waitlist' }), ip).expect(202)
+    await submit(lead('john@example.com'), ip).expect(202)
+    await eventually(() => events.length === 3, 'the events')
+    const linkOf = (email: string): URL =>
+      new URL(
+        events.find((event) => event.lead.email === email && event.lead.source === 'calculator')!
+          .unsubscribeUrl
+      )
+
+    for (const email of ['jane@example.com', 'john@example.com']) {
+      const link = linkOf(email)
+      await request(BASE_URL)
+        .get(link.pathname + link.search)
+        .expect(200)
+    }
+    const unsubscribed = await rows()
+    assert.lengthOf(unsubscribed, 3)
+    for (const row of unsubscribed) assert.instanceOf(row.unsubscribed_at, Date)
+
+    // An existing row of another source, then a source the person never used
+    await submit(lead('jane@example.com', { source: 'waitlist' }), ip).expect(202)
+    await submit(lead('john@example.com', { source: 'waitlist' }), ip).expect(202)
+    await eventually(() => events.length === 5, 'the later events')
+    const [jane, john] = events.slice(3)
+    assert.containsSubset(jane, { isNew: false, lead: { source: 'waitlist' } })
+    assert.isString(jane.lead.unsubscribedAt)
+    assert.containsSubset(john, { isNew: true, lead: { source: 'waitlist' } })
+    assert.isString(john.lead.unsubscribedAt)
+    const later = await rows()
+    const johnWaitlist = later.find(
+      (row) => row.email === 'john@example.com' && row.source === 'waitlist'
+    )
+    assert.instanceOf(johnWaitlist?.unsubscribed_at, Date)
+  })
+
+  test('a tampered or malformed token changes nothing', async ({ assert }) => {
+    await submit(lead('jane@example.com')).expect(202)
+    await eventually(() => events.length === 1, 'the event')
+    const token = new URL(events[0].unsubscribeUrl).searchParams.get('token')!
+    const [leadId, signature] = token.split('.')
+    const flipped = signature.slice(0, -1) + (signature.endsWith('A') ? 'B' : 'A')
+
+    for (const bad of [
+      `${leadId}.${flipped}`,
+      `00000000-0000-4000-8000-000000000000.${signature}`,
+      leadId,
+      '',
+    ]) {
+      const response = await request(BASE_URL)
+        .get(UNSUBSCRIBE)
+        .query({ token: bad })
+        .set('Accept-Language', 'en')
+      assert.equal(response.status, 400)
+      assert.include(response.text, 'Invalid link')
+    }
+    const [unchanged] = await rows()
+    assert.isNull(unchanged.unsubscribed_at)
+  })
+
+  test('the admin API refuses visitors and users who are not administrators', async ({
+    assert,
+  }) => {
+    await request(BASE_URL).get(ADMIN).expect(401)
+
+    const user = await createUser()
+    const cookies = await loginAndGetCookie(user.email)
+    const listed = await request(BASE_URL).get(ADMIN).set('Cookie', cookies)
+    assert.equal(listed.status, 403)
+    const exported = await request(BASE_URL).get(`${ADMIN}/export`).set('Cookie', cookies)
+    assert.equal(exported.status, 403)
+    const deleted = await request(BASE_URL)
+      .delete(`${ADMIN}/00000000-0000-4000-8000-000000000000`)
+      .set('Cookie', cookies)
+    assert.equal(deleted.status, 403)
+  })
+
+  test('an administrator lists, searches, exports and deletes leads, audited', async ({
+    assert,
+    cleanup,
+  }) => {
+    const ip = newIp()
+    await submit(lead('jane@example.com'), ip).expect(202)
+    await submit(lead('john@example.com', { source: 'waitlist' }), ip).expect(202)
+    const admin = await createUser('admin')
+    const cookies = await loginAndGetCookie(admin.email)
+    const audit = sinon.spy(auditEventEmitter, 'emit')
+    cleanup(() => audit.restore())
+    const audited = (action: string) =>
+      audit.args
+        .map(([event]) => event)
+        .filter(
+          (event) => event.type === AUDIT_EVENT_TYPES.PLUGIN_CUSTOM && event.meta?.action === action
+        )
+
+    const listed = await request(BASE_URL).get(ADMIN).set('Cookie', cookies).expect(200)
+    assert.equal(listed.body.data.total, 2)
+    assert.equal(listed.body.data.retentionDays, 1095)
+    assert.containsSubset(listed.body.data.leads, [
+      { email: 'jane@example.com', noticeText: 'You join the newsletter', toDelete: false },
+    ])
+
+    const searched = await request(BASE_URL)
+      .get(ADMIN)
+      .query({ search: 'JOHN' })
+      .set('Cookie', cookies)
+      .expect(200)
+    assert.deepEqual(
+      searched.body.data.leads.map(({ email }: { email: string }) => email),
+      ['john@example.com']
+    )
+
+    const exported = await request(BASE_URL)
+      .get(`${ADMIN}/export`)
+      .set('Cookie', cookies)
+      .expect(200)
+    assert.match(exported.headers['content-type'], /^text\/csv/)
+    const lines = exported.text.trim().split('\r\n')
+    assert.lengthOf(lines, 3)
+    assert.isTrue(lines[0].startsWith('email,source,notice'))
+    await request(BASE_URL)
+      .get(`${ADMIN}/export`)
+      .query({ search: 'john@example.com' })
+      .set('Cookie', cookies)
+      .expect(200)
+    const exports = audited('leads.exported')
+    assert.lengthOf(exports, 2)
+    assert.containsSubset(exports, [
+      {
+        tenantId: null,
+        actor: { type: 'user', id: admin.id },
+        resource: { type: 'lead' },
+        meta: { count: 2, filter: 'all', searched: false, pluginId: 'lead-capture' },
+      },
+      { meta: { count: 1, searched: true } },
+    ])
+
+    const jane = listed.body.data.leads.find(
+      ({ email }: { email: string }) => email === 'jane@example.com'
+    )
+    await request(BASE_URL).delete(`${ADMIN}/${jane.id}`).set('Cookie', cookies).expect(204)
+    await request(BASE_URL).delete(`${ADMIN}/${jane.id}`).set('Cookie', cookies).expect(404)
+    const deletions = audited('lead.deleted')
+    assert.lengthOf(deletions, 1)
+    assert.containsSubset(deletions[0], {
+      tenantId: null,
+      actor: { type: 'user', id: admin.id },
+      resource: { type: 'lead', id: jane.id },
+    })
+    // Counts and ids only, never an email
+    assert.notInclude(JSON.stringify([...exports, ...deletions]), 'example.com')
+    const remaining = await rows()
+    assert.deepEqual(
+      remaining.map(({ email }) => email),
+      ['john@example.com']
+    )
+  })
+
+  test('flags leads without contact past the retention period, and never deletes them', async ({
+    assert,
+  }) => {
+    const ip = newIp()
+    await submit(lead('old@example.com'), ip).expect(202)
+    await submit(lead('recent@example.com'), ip).expect(202)
+    const fourYearsAgo = new Date(Date.now() - 4 * 365 * 24 * 60 * 60 * 1000)
+    await adminDb().from(TABLE).where('email', 'old@example.com').update({
+      last_seen_at: fourYearsAgo,
+    })
+    const admin = await createUser('admin')
+    const cookies = await loginAndGetCookie(admin.email)
+
+    const all = await request(BASE_URL).get(ADMIN).set('Cookie', cookies).expect(200)
+    assert.equal(all.body.data.toDeleteCount, 1)
+    assert.deepEqual(
+      all.body.data.leads.map(({ email, toDelete }: { email: string; toDelete: boolean }) => [
+        email,
+        toDelete,
+      ]),
+      [
+        ['recent@example.com', false],
+        ['old@example.com', true],
+      ]
+    )
+
+    const flagged = await request(BASE_URL)
+      .get(ADMIN)
+      .query({ filter: 'toDelete' })
+      .set('Cookie', cookies)
+      .expect(200)
+    assert.equal(flagged.body.data.total, 1)
+    assert.equal(flagged.body.data.leads[0].email, 'old@example.com')
+
+    // A shorter configured period flags more leads
+    process.env.LEAD_CAPTURE_RETENTION_DAYS = '1'
+    try {
+      await adminDb()
+        .from(TABLE)
+        .where('email', 'recent@example.com')
+        .update({
+          last_seen_at: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000),
+        })
+      const shorter = await request(BASE_URL).get(ADMIN).set('Cookie', cookies).expect(200)
+      assert.equal(shorter.body.data.toDeleteCount, 2)
+    } finally {
+      delete process.env.LEAD_CAPTURE_RETENTION_DAYS
+    }
+
+    assert.lengthOf(await rows(), 2)
+  })
+})

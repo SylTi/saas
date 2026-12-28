@@ -33,6 +33,7 @@
     "dev": "tsc --watch"
   },
   "dependencies": {
+    "@plugins/lead-capture": "workspace:*",
     "@plugins/main-app": "workspace:*",
     "@plugins/mcp": "workspace:*",
     "@plugins/nav-links": "workspace:*",

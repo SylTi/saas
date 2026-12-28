@@ -1,0 +1,225 @@
+/**
+ * Lead Capture Plugin - Server Entrypoint
+ *
+ * Collects emails from public pages (docs/lead-capture.md):
+ * - POST /public/leads: always 202, one row per email and source
+ * - GET /public/unsubscribe?token=: the one-click unsubscribe link
+ * - /admin/leads: list, search, CSV export and delete, for the app administrators; exports
+ *   and deletions are audited
+ * - the `lead-capture:lead.captured` event and an optional webhook
+ */
+
+import {
+  registerPluginTranslations,
+  type NavSection,
+  type PluginHttpContext,
+  type ServerPluginContext,
+} from '@saas/plugins-core'
+import { clientIpKey } from '@saas/plugins-core/network'
+import { leadsCsv } from './server/csv.js'
+import type { AdminLead, LeadFilter } from './contract.js'
+import { createLeadStore, toIso, type LeadQuery, type LeadRow } from './server/leads.js'
+import { capturedEvent, capturedLead, notifyCaptured } from './server/notify.js'
+import { createRateLimiter } from './server/rate_limit.js'
+import { isEnabled, readSettings, type LeadCaptureSettings } from './server/settings.js'
+import { readSubmission } from './server/submission.js'
+import { unsubscribePage } from './server/unsubscribe_page.js'
+import { UUID_PATTERN, verifyUnsubscribeToken } from './server/unsubscribe_token.js'
+import { translations } from './translations.js'
+
+export { LEAD_CAPTURED_HOOK } from './contract.js'
+export type * from './contract.js'
+
+const PER_PAGE = 50
+
+/** What the handlers use of the host context */
+interface LeadHttpContext {
+  request: {
+    body(): unknown
+    qs(): Record<string, unknown>
+    ip(): string
+    header(name: string): string | undefined
+  }
+  response: {
+    status(code: number): LeadHttpContext['response']
+    header(name: string, value: string): LeadHttpContext['response']
+    send(body: unknown): void
+    ok(body: unknown): void
+    noContent(): void
+    notFound(body: unknown): void
+  }
+  params: Record<string, string>
+}
+
+const http = (ctx: PluginHttpContext): LeadHttpContext => ctx as unknown as LeadHttpContext
+
+/**
+ * The leads link of the admin navigation, once the plugin collects leads: until then it stores
+ * nothing and the admin area does not change.
+ */
+export function adminNavFilter(sections: NavSection[]): NavSection[] {
+  if (!isEnabled(readSettings())) return sections
+  return [
+    ...sections,
+    {
+      id: 'lead-capture.admin',
+      label: 'Marketing',
+      labelKey: { namespace: 'lead-capture', key: 'nav.section' },
+      order: 500,
+      items: [
+        {
+          id: 'lead-capture.leads',
+          label: 'Leads',
+          labelKey: { namespace: 'lead-capture', key: 'nav.leads' },
+          href: '/apps/lead-capture',
+          icon: 'Mail',
+          order: 100,
+          requires: { capability: 'admin' },
+        },
+      ],
+    },
+  ]
+}
+
+/** The JSON of a lead in the admin API */
+function adminLead(lead: LeadRow, settings: LeadCaptureSettings): AdminLead {
+  return {
+    ...capturedLead(lead, settings),
+    noticeShownAt: toIso(lead.notice_shown_at),
+    toDelete: lead.to_delete,
+  }
+}
+
+function readQuery(
+  request: LeadHttpContext['request'],
+  settings: LeadCaptureSettings
+): { query: LeadQuery; page: number } {
+  const qs = request.qs()
+  const search = typeof qs.search === 'string' ? qs.search.slice(0, 200) : ''
+  const filter: LeadFilter = qs.filter === 'toDelete' ? 'toDelete' : 'all'
+  const page = Math.max(1, Math.min(Number.parseInt(String(qs.page ?? '1'), 10) || 1, 100_000))
+  return { query: { search, filter, retentionDays: settings.retentionDays }, page }
+}
+
+export async function register(context: ServerPluginContext): Promise<void> {
+  const { routes, hooks, platformDb } = context
+  if (!platformDb) {
+    throw new Error('The lead-capture plugin needs the "core:db:platform" capability')
+  }
+  hooks.registerAction('app:boot', () => {
+    const settings = readSettings()
+    if (settings.sources.length > 0 && !isEnabled(settings)) {
+      console.error(
+        '[lead-capture] Leads are not collected: set APP_URL, the public URL of the API, for the unsubscribe links'
+      )
+    }
+  })
+  // The unsubscribe page is rendered by the API
+  registerPluginTranslations('lead-capture', translations)
+
+  const leads = createLeadStore(platformDb)
+  const limiter = createRateLimiter()
+
+  await routes.post(
+    '/public/leads',
+    async (ctx) => {
+      const { request, response } = http(ctx)
+      const settings = readSettings()
+      if (isEnabled(settings)) {
+        const result = readSubmission(request.body(), settings)
+        if (result.ok && limiter.hit(clientIpKey(request.ip()), settings.rateLimitPerHour)) {
+          const { lead, isNew } = await leads.capture(result.submission)
+          const event = capturedEvent(lead, isNew, settings)
+          setImmediate(() => {
+            notifyCaptured(event, { http: context.http, webhookUrl: settings.webhookUrl }).catch(
+              (error: unknown) => console.error('[lead-capture] Notifying a lead failed:', error)
+            )
+          })
+        }
+      }
+      // The same answer whatever happened: nobody can tell which emails are on the list
+      response.status(202).send('')
+    },
+    { public: true, tenantless: true }
+  )
+
+  await routes.get(
+    '/public/unsubscribe',
+    async (ctx) => {
+      const { request, response } = http(ctx)
+      const leadId = verifyUnsubscribeToken(request.qs().token)
+      if (leadId) {
+        await leads.unsubscribe(leadId)
+      }
+      response
+        .status(leadId ? 200 : 400)
+        .header('Content-Type', 'text/html; charset=utf-8')
+        .header('Cache-Control', 'no-store')
+        .send(
+          unsubscribePage(leadId !== null, {
+            cookie: request.header('cookie'),
+            acceptLanguage: request.header('accept-language'),
+          })
+        )
+    },
+    { public: true, tenantless: true }
+  )
+
+  await routes.get(
+    '/admin/leads',
+    async (ctx) => {
+      const { request, response } = http(ctx)
+      const settings = readSettings()
+      const { query, page } = readQuery(request, settings)
+      const result = await leads.page(query, page, PER_PAGE)
+      response.ok({
+        data: {
+          leads: result.leads.map((lead) => adminLead(lead, settings)),
+          total: result.total,
+          toDeleteCount: result.toDeleteCount,
+          page,
+          perPage: PER_PAGE,
+          retentionDays: settings.retentionDays,
+        },
+      })
+    },
+    { admin: true }
+  )
+
+  await routes.get(
+    '/admin/leads/export',
+    async (ctx) => {
+      const { request, response } = http(ctx)
+      const { query } = readQuery(request, readSettings())
+      const rows = await leads.all(query)
+      // Counts only: the search may be an email
+      await context.audit.record(ctx, {
+        action: 'leads.exported',
+        resourceType: 'lead',
+        metadata: { count: rows.length, filter: query.filter, searched: query.search.trim() !== '' },
+      })
+      const csv = leadsCsv(rows)
+      response
+        .header('Content-Type', 'text/csv; charset=utf-8')
+        .header('Content-Disposition', 'attachment; filename="leads.csv"')
+        .header('Cache-Control', 'no-store')
+        .send(csv)
+    },
+    { admin: true }
+  )
+
+  await routes.delete(
+    '/admin/leads/:id',
+    async (ctx) => {
+      const { params, response } = http(ctx)
+      const id = String(params.id ?? '')
+      if (!UUID_PATTERN.test(id) || !(await leads.remove(id))) {
+        return response.notFound({ error: 'LeadNotFound', message: 'No such lead' })
+      }
+      // The id only: the email is gone, as the person asked
+      await context.audit.record(ctx, { action: 'lead.deleted', resourceType: 'lead', resourceId: id })
+      response.noContent()
+    },
+    { admin: true }
+  )
+}

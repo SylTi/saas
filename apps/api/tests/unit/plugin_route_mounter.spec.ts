@@ -4,7 +4,11 @@ import type router from '@adonisjs/core/services/router'
 import { pluginRegistry, type PluginRuntimeState } from '@saas/plugins-core'
 import sinon from 'sinon'
 import { pluginBootService } from '#services/plugins/plugin_boot_service'
-import { createRoutesRegistrar, type RouteHandler } from '#services/plugins/routes_registrar'
+import {
+  createRoutesRegistrar,
+  getTrustedPluginAdminScope,
+  type RouteHandler,
+} from '#services/plugins/routes_registrar'
 import { auditEventEmitter } from '#services/audit_event_emitter'
 import {
   createAuditAdapter,
@@ -115,6 +119,129 @@ test.group('PluginRouteMounter audit adapter', (group) => {
 
     assert.equal(emit.firstCall.args[0].tenantId, 9)
     assert.deepEqual(emit.firstCall.args[0].actor, { type: 'plugin', id: 'demo' })
+  })
+
+  test('records the event of an admin route for the app, done by the administrator', async ({
+    assert,
+  }) => {
+    const emit = sandbox.stub(auditEventEmitter, 'emit')
+    let routeHandler: RouteHandler = () => {}
+    const registrar = createRoutesRegistrar(
+      'demo',
+      {
+        delete: (_path: string, handler: RouteHandler) => {
+          routeHandler = handler
+          return { use: () => {} }
+        },
+      } as unknown as typeof router,
+      undefined,
+      {
+        pluginId: 'demo',
+        packageName: '@plugins/demo',
+        version: '1.0.0',
+        tier: 'C',
+        requestedCapabilities: [],
+      }
+    )
+    await registrar.delete(
+      '/admin/items/:id',
+      (ctx) =>
+        createAuditAdapter('demo').record(ctx, {
+          action: 'item.deleted',
+          resourceType: 'item',
+          resourceId: 'a1',
+          metadata: { pluginId: 'other' },
+        }),
+      { admin: true }
+    )
+    await registrar.commit()
+
+    await routeHandler({
+      auth: { user: { id: 3 } },
+      request: { ip: () => '203.0.113.5', header: () => undefined },
+    } as unknown as HttpContext)
+
+    const event = emit.firstCall.args[0]
+    assert.isNull(event.tenantId)
+    assert.include(event.actor, { type: 'user', id: 3 })
+    assert.deepEqual(event.resource, { type: 'item', id: 'a1' })
+    assert.deepEqual(event.meta, { action: 'item.deleted', pluginId: 'demo' })
+  })
+
+  test('a client that leaves before the handler ends does not cancel its audit', async ({
+    assert,
+  }) => {
+    const emit = sandbox.stub(auditEventEmitter, 'emit')
+    let routeHandler: RouteHandler = () => {}
+    const registrar = createRoutesRegistrar(
+      'demo',
+      {
+        delete: (_path: string, handler: RouteHandler) => {
+          routeHandler = handler
+          return { use: () => {} }
+        },
+      } as unknown as typeof router,
+      undefined,
+      {
+        pluginId: 'demo',
+        packageName: '@plugins/demo',
+        version: '1.0.0',
+        tier: 'C',
+        requestedCapabilities: [],
+      }
+    )
+    const listeners: Array<() => void> = []
+    const ctx = {
+      auth: { user: { id: 3 } },
+      request: {},
+      response: {
+        response: { once: (_event: string, listener: () => void) => listeners.push(listener) },
+      },
+    }
+    await registrar.delete(
+      '/admin/items/:id',
+      async (pluginCtx) => {
+        // The connection closes while the work runs
+        for (const listener of listeners) listener()
+        await createAuditAdapter('demo').record(pluginCtx, {
+          action: 'item.deleted',
+          resourceType: 'item',
+        })
+      },
+      { admin: true }
+    )
+    await registrar.commit()
+
+    await routeHandler(ctx as unknown as HttpContext)
+
+    assert.isTrue(emit.calledOnce)
+    // Trust ends with the handler
+    assert.isNull(getTrustedPluginAdminScope(ctx))
+  })
+
+  test('refuses a tenantless public context, which names no administrator', async ({ assert }) => {
+    const emit = sandbox.stub(auditEventEmitter, 'emit')
+    let routeHandler: RouteHandler = () => {}
+    const registrar = createRoutesRegistrar('demo', {
+      get: (_path: string, handler: RouteHandler) => {
+        routeHandler = handler
+        return { use: () => {} }
+      },
+    } as unknown as typeof router)
+    let recorded: Promise<void> = Promise.resolve()
+    await registrar.get(
+      '/public/items',
+      (ctx) => {
+        recorded = createAuditAdapter('demo').record(ctx, { action: 'x', resourceType: 'item' })
+      },
+      { public: true, tenantless: true }
+    )
+    await registrar.commit()
+
+    await routeHandler({ auth: { user: { id: 3 } }, request: {} } as unknown as HttpContext)
+
+    await assert.rejects(() => recorded, 'audit operations require trusted plugin route context')
+    assert.isFalse(emit.called)
   })
 
   test('refuses a context the host did not issue', async ({ assert }) => {

@@ -90,6 +90,12 @@ export const ADDITIONAL_PLUGINS: Record<string, PluginConfig> = {
     clientImport: () => import('@plugins/mcp/client'),
     manifestImport: () => import('@plugins/mcp/plugin.meta.json'),
   },
+  'lead-capture': {
+    id: 'lead-capture',
+    packageName: '@plugins/lead-capture',
+    clientImport: () => import('@plugins/lead-capture/client'),
+    manifestImport: () => import('@plugins/lead-capture/plugin.meta.json'),
+  },
 }
 
 // =============================================================================
