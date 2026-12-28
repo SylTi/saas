@@ -29,8 +29,8 @@
     "./plugins/types": "./plugins.types.d.ts"
   },
   "scripts": {
-    "build": "tsc",
-    "dev": "tsc --watch"
+    "build": "node ../app-plugins/index.cjs && tsc",
+    "dev": "node ../app-plugins/index.cjs && tsc --watch"
   },
   "dependencies": {
     "@plugins/lead-capture": "workspace:*",
@@ -38,6 +38,7 @@
     "@plugins/mcp": "workspace:*",
     "@plugins/nav-links": "workspace:*",
     "@plugins/notes": "workspace:*",
+    "@saas/app-plugins": "workspace:*",
     "@saas/plugins-core": "workspace:*"
   },
   "devDependencies": {

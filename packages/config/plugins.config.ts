@@ -8,6 +8,7 @@
 /// <reference path="./plugins-modules.d.ts" />
 
 import type { AppDesign, PluginManifest } from '@saas/plugins-core'
+import { APP_PLUGINS } from './plugins.app.js'
 
 // The API type-checks this module without the DOM library.
 declare const window: unknown
@@ -69,6 +70,8 @@ export function importMainAppServer(): Promise<{ design: AppDesign }> {
 
 /**
  * Additional plugins to load (besides main-app).
+ * Bundled plugins are listed here. An app adds its own plugins in app-plugins.json
+ * (see docs/plugin-development.md), never in this file.
  */
 export const ADDITIONAL_PLUGINS: Record<string, PluginConfig> = {
   'nav-links': {
@@ -96,6 +99,7 @@ export const ADDITIONAL_PLUGINS: Record<string, PluginConfig> = {
     clientImport: () => import('@plugins/lead-capture/client'),
     manifestImport: () => import('@plugins/lead-capture/plugin.meta.json'),
   },
+  ...APP_PLUGINS,
 }
 
 // =============================================================================
