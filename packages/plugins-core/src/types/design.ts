@@ -345,7 +345,8 @@ export interface AppDesign {
    * Optional wording overrides for the catalogs of plugins, by plugin ID (translation
    * namespace), then per locale, key → text. E.g. `{ mcp: { fr: { 'connect.failed': '…' } } }`.
    * Merged key by key over the plugin's catalogs; missing keys keep the plugin's text.
-   * Read from the server design and ignored in safe mode.
+   * Read from the server design and ignored in safe mode. `skeleton` (see
+   * `skeletonTranslations`) and the main app's own ID are reserved and ignored.
    */
   pluginTranslations?: Record<string, PluginTranslations>
 

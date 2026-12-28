@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, render, screen } from '@testing-library/react'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import {
   registerPluginTranslations,
@@ -108,5 +108,31 @@ describe('OAuth connect page', () => {
     // The keys the app leaves alone keep the plugin's French
     expect(screen.getByRole('heading', { name: 'Connecter Claude' })).toBeTruthy()
     expect(screen.getByText(/Vous pourrez le déconnecter/)).toBeTruthy()
+  })
+
+  it('translates the scopes when their catalog is registered after they render', async () => {
+    setActiveLocale('fr')
+    checkAuthorization.mockResolvedValue(
+      connectRequest([
+        {
+          ...readScope,
+          labelKey: { namespace: 'late-app', key: 'scopes.read' },
+          descriptionKey: { namespace: 'late-app', key: 'scopes.readDescription' },
+        },
+      ])
+    )
+
+    render(<OAuthConnectPage query={{}} />)
+    expect(await screen.findByText('Read your notes')).toBeTruthy()
+
+    act(() => {
+      registerPluginTranslations('late-app', {
+        en: { 'scopes.read': 'Read your notes' },
+        fr: { 'scopes.read': 'Lire vos notes', 'scopes.readDescription': 'Lister vos notes' },
+      })
+    })
+
+    expect(screen.getByText('Lire vos notes')).toBeTruthy()
+    expect(screen.getByText('Lister vos notes')).toBeTruthy()
   })
 })

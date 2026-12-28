@@ -1056,6 +1056,9 @@ export const design: AppDesign = {
 - Same rules as `skeletonTranslations`: merged key by key over the plugin's catalogs, keys and locales you do not list keep the plugin's text, and safe mode or a design that fails to load ignores them.
 - The server applies them when it registers a plugin's catalogs (`loadPluginModule()`); the root layout passes them to the client `I18nProvider`, which applies them before its first render. `setPluginTranslationOverrides()` from `@saas/plugins-core` merges them into catalogs registered before or after the call.
 - Keep the `{placeholders}` of the plugin's text: the plugin fills them in.
+- `skeleton` and the main app's own ID are reserved: the skeleton has `skeletonTranslations`, and the main app edits its own catalog. Overrides for them are ignored, with an error in the server log.
+- An `en` override also applies to navigation labels with a `labelKey`.
+- Catalogs and overrides can arrive after a component's first render. A component that renders catalog texts outside the host's `useI18n` re-renders on `subscribeToTranslations()` from `@saas/plugins-core`, as the MCP plugin's `useMcpI18n` does.
 
 ## Server Action Hooks
 

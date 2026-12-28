@@ -9,6 +9,7 @@ import {
   resolveLocale,
   setDefaultLocale,
   setPluginTranslationOverrides,
+  subscribeToTranslations,
   translateDeclaredText,
   translatePlugin,
 } from '../src/i18n/index.js'
@@ -146,5 +147,23 @@ describe('setPluginTranslationOverrides', () => {
 
     setPluginTranslationOverrides(undefined)
     expect(translatePlugin('restore-test', 'hello', { locale: 'en' })).toBe('Hello')
+  })
+})
+
+describe('subscribeToTranslations', () => {
+  it('tells listeners when catalogs are registered or the overrides change, until unsubscribed', () => {
+    let calls = 0
+    const unsubscribe = subscribeToTranslations(() => {
+      calls += 1
+    })
+
+    registerPluginTranslations('listened-test', { en: { hello: 'Hello' } })
+    setPluginTranslationOverrides({ 'listened-test': { en: { hello: 'Hi' } } })
+    setPluginTranslationOverrides(undefined)
+    expect(calls).toBe(3)
+
+    unsubscribe()
+    registerPluginTranslations('listened-test', { en: { hello: 'Hello' } })
+    expect(calls).toBe(3)
   })
 })

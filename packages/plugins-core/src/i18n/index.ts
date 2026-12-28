@@ -10,6 +10,7 @@ import { BASE_LOCALE, getDefaultLocale } from './locales.js'
 export * from './locales.js'
 
 type LocaleListener = (locale: string) => void
+type TranslationsListener = () => void
 
 const LOCALE_SPLIT_PATTERN = /[-_]/
 const INTERPOLATION_PATTERN = /\{(\w+)\}/g
@@ -21,6 +22,7 @@ const registeredTranslations = new Map<string, PluginTranslations>()
 const NO_OVERRIDES: Record<string, PluginTranslations> = {}
 let translationOverrides = NO_OVERRIDES
 const localeListeners = new Set<LocaleListener>()
+const translationsListeners = new Set<TranslationsListener>()
 
 /** Null until a locale is set: until then the active locale is the app's default locale. */
 let activeLocale: string | null = null
@@ -71,10 +73,28 @@ function storeCatalogs(pluginId: string, translations: PluginTranslations): void
   translationRegistry.set(pluginId, localeMap)
 }
 
+function notifyTranslationsChanged(): void {
+  for (const listener of translationsListeners) {
+    listener()
+  }
+}
+
 export function registerPluginTranslations(pluginId: string, translations: PluginTranslations): void {
   ensureEnglishCatalog(pluginId, translations)
   registeredTranslations.set(pluginId, translations)
   storeCatalogs(pluginId, translations)
+  notifyTranslationsChanged()
+}
+
+/**
+ * Listen to changes of the catalogs: a plugin registers its catalogs or the overrides change.
+ * Components that render catalog texts subscribe to show the catalogs that arrive after them.
+ */
+export function subscribeToTranslations(listener: TranslationsListener): () => void {
+  translationsListeners.add(listener)
+  return () => {
+    translationsListeners.delete(listener)
+  }
 }
 
 /**
@@ -94,6 +114,7 @@ export function setPluginTranslationOverrides(
   for (const [pluginId, translations] of registeredTranslations) {
     storeCatalogs(pluginId, translations)
   }
+  notifyTranslationsChanged()
 }
 
 export function hasPluginTranslations(pluginId: string): boolean {
@@ -156,10 +177,19 @@ export function translatePlugin(
   return interpolate(template, options.values)
 }
 
+/** Base-locale text of a key as the plugin registered it, before the overrides */
+function registeredBaseText(namespace: string, key: string): string | undefined {
+  const translations = registeredTranslations.get(namespace) ?? {}
+  const locale = Object.keys(translations).find((tag) => normalizeLocale(tag) === BASE_LOCALE)
+  return locale === undefined ? undefined : translations[locale]?.[key]
+}
+
 /**
  * Resolve the label of a navigation item or section for a locale.
  * Falls back to the label when it has no key, when the catalog is not registered,
  * or when a plugin filter replaced the label and the key no longer describes it.
+ * The label is compared with the plugin's own English text, so that an `en` override of
+ * the main-app design (AppDesign.pluginTranslations) still applies.
  */
 export function translateNavLabel(
   entry: { label: string; labelKey?: NavLabelKey },
@@ -170,7 +200,7 @@ export function translateNavLabel(
   }
 
   const { namespace, key } = entry.labelKey
-  if (translatePlugin(namespace, key, { locale: BASE_LOCALE }) !== entry.label) {
+  if (registeredBaseText(namespace, key) !== entry.label) {
     return entry.label
   }
   return translatePlugin(namespace, key, { locale })

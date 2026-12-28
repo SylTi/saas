@@ -70,4 +70,28 @@ describe('plugin translation overrides', () => {
     const { getPluginTranslationOverrides } = await import('@/lib/i18n/server')
     await expect(getPluginTranslationOverrides()).resolves.toBeUndefined()
   })
+
+  it('ignore the skeleton and the main app, which have their own wording, and say so', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const { getMainAppPluginId } = await import('@saas/config/plugins/client')
+    loadMainAppDesign.mockResolvedValue({
+      pluginTranslations: {
+        ...overrides,
+        skeleton: { en: { 'user.team': 'Workspace' } },
+        [getMainAppPluginId()]: { en: { 'nav.dashboard': 'Home' } },
+      },
+    })
+    const { getPluginTranslationOverrides } = await import('@/lib/i18n/server')
+
+    await expect(getPluginTranslationOverrides()).resolves.toEqual(overrides)
+    await expect(getPluginTranslationOverrides()).resolves.toEqual(overrides)
+    expect(error).toHaveBeenCalledTimes(2)
+    expect(error).toHaveBeenCalledWith(
+      '[main-app] Ignoring pluginTranslations["skeleton"]: use skeletonTranslations'
+    )
+    expect(error).toHaveBeenCalledWith(
+      `[main-app] Ignoring pluginTranslations["${getMainAppPluginId()}"]: edit the main app's own translations`
+    )
+    error.mockRestore()
+  })
 })
