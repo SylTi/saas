@@ -7,6 +7,9 @@
 /** Action hook dispatched after each accepted submission, new email or not */
 export const LEAD_CAPTURED_HOOK = 'lead-capture:lead.captured'
 
+/** Action hook dispatched once when a person unsubscribes, not when they confirm again */
+export const LEAD_UNSUBSCRIBED_HOOK = 'lead-capture:lead.unsubscribed'
+
 export interface CapturedLead {
   id: string
   /** Trimmed and lower-cased */
@@ -40,6 +43,20 @@ export interface LeadCapturedEvent {
   lead: CapturedLead
   /** False when the email had already been captured for this source */
   isNew: boolean
-  /** The one-click unsubscribe link to put in every email sent to the lead */
+  /**
+   * The unsubscribe link to put in every email sent to the lead. Opening it shows a
+   * confirmation page; it also takes RFC 8058 one-click POSTs, so it is the URL of the
+   * `List-Unsubscribe` header
+   */
   unsubscribeUrl: string
+}
+
+/** The argument of `lead-capture:lead.unsubscribed` */
+export interface LeadUnsubscribedEvent {
+  /** Trimmed and lower-cased */
+  email: string
+  /** The sources of the leads this unsubscribe marked: unsubscribing applies to every source */
+  sources: string[]
+  /** ISO 8601 */
+  unsubscribedAt: string
 }

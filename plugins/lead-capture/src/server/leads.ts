@@ -30,6 +30,13 @@ export interface LeadRow {
   to_delete: boolean
 }
 
+/** A row an unsubscribe marked */
+export interface UnsubscribedRow {
+  email: string
+  source: string
+  unsubscribed_at: Date
+}
+
 export interface LeadQuery {
   search: string
   filter: LeadFilter
@@ -103,17 +110,36 @@ export function createLeadStore(platformDb: PluginPlatformDb) {
     },
 
     /**
-     * Unsubscribe the person of the lead: every row of the email, whatever the source. A lead
-     * deleted meanwhile has nothing left to unsubscribe.
+     * False once the person of the lead unsubscribed, or when the lead was deleted: there is
+     * nothing left to unsubscribe.
      */
-    async unsubscribe(id: string): Promise<void> {
-      await transaction((db) =>
-        db.rawQuery(
-          `UPDATE ${TABLE} SET unsubscribed_at = NOW()
-           WHERE email = (SELECT email FROM ${TABLE} WHERE id = ?) AND unsubscribed_at IS NULL`,
+    isSubscribed(id: string): Promise<boolean> {
+      return transaction(async (db) => {
+        const { rows } = await db.rawQuery<{ rows: Array<{ subscribed: boolean }> }>(
+          `SELECT EXISTS (SELECT 1 FROM ${TABLE}
+             WHERE email = (SELECT email FROM ${TABLE} WHERE id = ?) AND unsubscribed_at IS NULL
+           ) AS subscribed`,
           [id]
         )
-      )
+        return rows[0].subscribed
+      })
+    },
+
+    /**
+     * Unsubscribe the person of the lead: every row of the email, whatever the source. Returns
+     * the rows it marked: none when the person had already unsubscribed or the lead was deleted
+     * meanwhile. Concurrent calls mark each row once, so only one of them gets rows.
+     */
+    unsubscribe(id: string): Promise<UnsubscribedRow[]> {
+      return transaction(async (db) => {
+        const { rows } = await db.rawQuery<{ rows: UnsubscribedRow[] }>(
+          `UPDATE ${TABLE} SET unsubscribed_at = NOW()
+           WHERE email = (SELECT email FROM ${TABLE} WHERE id = ?) AND unsubscribed_at IS NULL
+           RETURNING email, source, unsubscribed_at`,
+          [id]
+        )
+        return rows
+      })
     },
 
     page(query: LeadQuery, page: number, perPage: number): Promise<LeadPage> {

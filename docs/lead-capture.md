@@ -2,8 +2,8 @@
 
 The `lead-capture` plugin (Tier C, `plugins/lead-capture`) collects emails on the public pages
 of the app: waiting lists, calculators, downloads. It stores them in its own platform table,
-gives each lead a one-click unsubscribe link, lists them in the admin area, and tells your app
-about each one. It sends no email itself.
+gives each lead an unsubscribe link (RFC 8058 one-click included), lists them in the admin area,
+and tells your app about each lead and each unsubscribe. It sends no email itself.
 
 The plugin stores nothing until `LEAD_CAPTURE_SOURCES` lists at least one source and `APP_URL`
 gives the public URL of the API. Until then the public route accepts and drops every submission,
@@ -123,6 +123,50 @@ interface LeadCapturedEvent {
   `lead.unsubscribedAt` is set. What the person asked for on the page, such as the result of a
   calculator, is up to you.
 
+### One-click unsubscribe headers
+
+Gmail and Yahoo require bulk senders to offer a one-click unsubscribe in the mail client
+(RFC 8058). `unsubscribeUrl` takes those requests: set these two headers on each marketing email,
+with the link of the lead between angle brackets:
+
+```
+List-Unsubscribe: <https://api.example.com/api/v1/apps/lead-capture/public/unsubscribe?token=…>
+List-Unsubscribe-Post: List-Unsubscribe=One-Click
+```
+
+The mail must be DKIM-signed and the signature must cover both headers: most providers do it
+when they add them. The `mail.send()` of the core (`core:service:mail:send`) cannot set headers
+yet: send these emails through your provider's API or your email tool, or keep the link in the
+body only.
+
+## Unsubscribes: the event
+
+Listen to `lead-capture:lead.unsubscribed` to forward each unsubscribe, for example to your
+newsletter tool:
+
+```typescript
+import type { LeadUnsubscribedEvent } from '@plugins/lead-capture/contract'
+
+export function register({ hooks }: ServerPluginContext): void {
+  hooks.registerAction('lead-capture:lead.unsubscribed', async (event: LeadUnsubscribedEvent) => {
+    await newsletter.unsubscribe(event.email)
+  })
+}
+```
+
+```typescript
+interface LeadUnsubscribedEvent {
+  email: string // trimmed and lower-cased
+  sources: string[] // the sources of the leads it marked, sorted: every source of the email
+  unsubscribedAt: string // ISO 8601
+}
+```
+
+- It is dispatched once per person who unsubscribes, after the answer: confirming again, or a
+  second one-click request, dispatches nothing.
+- Like `lead-capture:lead.captured`, it belongs to no workspace, and a failing listener is
+  logged without changing the answer. It is not sent to the webhook.
+
 ## Webhook
 
 When `LEAD_CAPTURE_WEBHOOK_URL` is set, each **new** lead is posted to it as JSON, with the
@@ -133,11 +177,23 @@ such as Brevo or Mailchimp.
 
 ## Unsubscribe
 
-`GET /api/v1/apps/lead-capture/public/unsubscribe?token=…` unsubscribes the person and shows a
-short confirmation page, in the language of the `saas-locale` cookie or of the browser (English
-and French). An app can change its texts through the `pluginTranslations` of its design, under
-`lead-capture`, like those of the admin page. A token that is invalid or was tampered with gets
-`400` and an error page. The token carries the lead id and an HMAC of it; it does not expire.
+Mail security scanners (Outlook Safe Links, Gmail, company gateways) open every link of an
+email, so opening the link changes nothing:
+
+- `GET /api/v1/apps/lead-capture/public/unsubscribe?token=…` shows a short page with an
+  *Unsubscribe* button, or says the person is unsubscribed when they already are.
+- The button posts a form to the same URL, which unsubscribes the person and shows the
+  confirmation.
+- A mail client's one-click request, a `POST` to the same URL with the form body
+  `List-Unsubscribe=One-Click`, unsubscribes and gets `200` with no body. See
+  [One-click unsubscribe headers](#one-click-unsubscribe-headers).
+
+The `POST` needs no session and no CSRF token, like the lead form. The pages are in the language
+of the `saas-locale` cookie or of the browser (English and French). An app can change their texts
+through the `pluginTranslations` of its design, under `lead-capture`, like those of the admin
+page (keys `unsubscribe.*`). A token that is invalid or was tampered with gets `400`, with an
+error page except for one-click requests. The token carries the lead id and an HMAC of it; it
+does not expire.
 
 Unsubscribing applies to the person, not to one source: it sets `unsubscribed_at` on every row
 of the email and keeps them. A later submission from any source, a new one included, is stored

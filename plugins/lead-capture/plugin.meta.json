@@ -4,11 +4,11 @@
   "version": "1.0.0",
   "tier": "C",
   "displayName": "Lead capture",
-  "description": "Collects emails from public pages, with unsubscribe links, an admin page, an event and a webhook",
+  "description": "Collects emails from public pages, with unsubscribe links, an admin page, events and a webhook",
   "requestedCapabilities": [
     {
       "capability": "app:routes",
-      "reason": "Receive leads, serve the unsubscribe page and the admin API"
+      "reason": "Receive leads and unsubscribes, serve the unsubscribe page and the admin API"
     },
     {
       "capability": "app:http",
@@ -20,7 +20,7 @@
     },
     {
       "capability": "core:hooks:define",
-      "reason": "Tell the app about each lead with the lead-capture:lead.captured event"
+      "reason": "Tell the app about each lead and each unsubscribe with the lead-capture:lead.captured and lead-capture:lead.unsubscribed events"
     },
     {
       "capability": "ui:filter:nav",
@@ -28,7 +28,8 @@
     }
   ],
   "definedHooks": [
-    "lead-capture:lead.captured"
+    "lead-capture:lead.captured",
+    "lead-capture:lead.unsubscribed"
   ],
   "hooks": [
     {

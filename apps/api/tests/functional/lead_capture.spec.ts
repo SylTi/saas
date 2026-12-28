@@ -5,6 +5,7 @@ import { hookRegistry, pluginRegistry, type PluginManifest } from '@saas/plugins
 import sinon from 'sinon'
 import { auditEventEmitter } from '#services/audit_event_emitter'
 import { AUDIT_EVENT_TYPES } from '#constants/audit_events'
+import { isCsrfExemptRoute } from '#utils/csrf_exempt_routes'
 import { truncateAllTables } from '../bootstrap.js'
 import { mountPluginFixture } from './helpers/plugin_fixtures.js'
 import {
@@ -26,6 +27,7 @@ const RECEIVER = 'lead-capture-receiver'
 const WEBHOOK_URL = `${BASE_URL}/api/v1/apps/${RECEIVER}/public/hook`
 const webhookBodies: Array<Record<string, unknown>> = []
 const events: Array<Record<string, any>> = []
+const unsubscribes: Array<Record<string, any>> = []
 
 const receiverManifest: PluginManifest = {
   pluginId: RECEIVER,
@@ -47,6 +49,9 @@ await mountPluginFixture(receiverManifest, async ({ routes, hooks }) => {
   )
   hooks.registerAction('lead-capture:lead.captured', (event: unknown) => {
     events.push(event as Record<string, any>)
+  })
+  hooks.registerAction('lead-capture:lead.unsubscribed', (event: unknown) => {
+    unsubscribes.push(event as Record<string, any>)
   })
 })
 
@@ -110,6 +115,7 @@ test.group('Lead capture', (group) => {
     await truncateAllTables()
     webhookBodies.length = 0
     events.length = 0
+    unsubscribes.length = 0
   })
 
   group.teardown(() => {
@@ -264,28 +270,112 @@ test.group('Lead capture', (group) => {
     assert.deepEqual(webhookBodies[0], first)
   })
 
-  test('the unsubscribe link marks the lead and shows a confirmation page', async ({ assert }) => {
+  test('opening the unsubscribe link only shows a button that posts to it', async ({ assert }) => {
+    await submit(lead('jane@example.com')).expect(202)
+    await eventually(() => events.length === 1, 'the event')
+    const link = new URL(events[0].unsubscribeUrl)
+
+    // Mail scanners open every link: twice, to be sure
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const response = await request(BASE_URL)
+        .get(link.pathname + link.search)
+        .set('Accept-Language', 'fr-FR,fr;q=0.9')
+      assert.equal(response.status, 200)
+      assert.match(response.headers['content-type'], /^text\/html/)
+      assert.include(response.text, 'Voulez-vous ne plus recevoir ces emails ?')
+      assert.include(response.text, `<form method="post" action="${link.search}">`)
+      // The API's own policy forbids any form
+      assert.include(response.headers['content-security-policy'], "form-action 'self'")
+    }
+
+    const [row] = await rows()
+    assert.isNull(row.unsubscribed_at)
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    assert.lengthOf(unsubscribes, 0)
+  })
+
+  test('the button unsubscribes once and dispatches lead-capture:lead.unsubscribed once', async ({
+    assert,
+  }) => {
+    const ip = newIp()
+    await submit(lead('jane@example.com'), ip).expect(202)
+    await submit(lead('jane@example.com', { source: 'waitlist' }), ip).expect(202)
+    await eventually(() => events.length === 2, 'the events')
+    const link = new URL(events[0].unsubscribeUrl)
+
+    // What the browser sends for the form: a form body with no field, and no CSRF token
+    const response = await request(BASE_URL)
+      .post(link.pathname + link.search)
+      .type('form')
+      .send('')
+      .set('Accept-Language', 'fr-FR,fr;q=0.9')
+    assert.equal(response.status, 200)
+    assert.match(response.headers['content-type'], /^text\/html/)
+    assert.include(response.text, 'Vous êtes désinscrit')
+    assert.notInclude(response.text, '<form')
+
+    const marked = await rows()
+    for (const row of marked) assert.instanceOf(row.unsubscribed_at, Date)
+    await eventually(() => unsubscribes.length === 1, 'the unsubscribe event')
+    assert.deepEqual(unsubscribes[0], {
+      email: 'jane@example.com',
+      sources: ['calculator', 'waitlist'],
+      unsubscribedAt: marked[0].unsubscribed_at.toISOString(),
+    })
+
+    // Posting again, or opening the link again, changes nothing and says it is done
+    await request(BASE_URL)
+      .post(link.pathname + link.search)
+      .expect(200)
+    const again = await request(BASE_URL)
+      .get(link.pathname + link.search)
+      .set('Accept-Language', 'en')
+    assert.equal(again.status, 200)
+    assert.include(again.text, 'You are unsubscribed')
+    assert.notInclude(again.text, '<form')
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    assert.lengthOf(unsubscribes, 1)
+    assert.deepEqual(await rows(), marked)
+
+    // Anyone can post an email: submitting again does not undo the opt-out
+    await submit(lead('jane@example.com'), ip).expect(202)
+    const [still] = await rows()
+    assert.instanceOf(still.unsubscribed_at, Date)
+    await eventually(() => events.length === 3, 'the third event')
+    assert.isString(events[2].lead.unsubscribedAt)
+    assert.isNull(events[0].lead.unsubscribedAt)
+  })
+
+  test('takes the RFC 8058 one-click POST of mail clients', async ({ assert }) => {
     await submit(lead('jane@example.com')).expect(202)
     await eventually(() => events.length === 1, 'the event')
     const link = new URL(events[0].unsubscribeUrl)
 
     const response = await request(BASE_URL)
-      .get(link.pathname + link.search)
-      .set('Accept-Language', 'fr-FR,fr;q=0.9')
+      .post(link.pathname + link.search)
+      .type('form')
+      .send('List-Unsubscribe=One-Click')
     assert.equal(response.status, 200)
-    assert.match(response.headers['content-type'], /^text\/html/)
-    assert.include(response.text, 'Vous êtes désinscrit')
+    assert.equal(response.text, '')
 
     const [row] = await rows()
     assert.instanceOf(row.unsubscribed_at, Date)
+    await eventually(() => unsubscribes.length === 1, 'the unsubscribe event')
 
-    // Anyone can post an email: submitting again does not undo the opt-out
-    await submit(lead('jane@example.com')).expect(202)
-    const [still] = await rows()
-    assert.instanceOf(still.unsubscribed_at, Date)
-    await eventually(() => events.length === 2, 'the second event')
-    assert.isString(events[1].lead.unsubscribedAt)
-    assert.isNull(events[0].lead.unsubscribedAt)
+    // A repeat is still a success, and tells nobody
+    await request(BASE_URL)
+      .post(link.pathname + link.search)
+      .type('form')
+      .send('List-Unsubscribe=One-Click')
+      .expect(200)
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    assert.lengthOf(unsubscribes, 1)
+  })
+
+  test('the unsubscribe POST needs no CSRF token', async ({ assert }) => {
+    // CSRF is off in tests: check the exemption the shield config reads
+    assert.isTrue(isCsrfExemptRoute(UNSUBSCRIBE, 'POST'))
+    assert.isTrue(isCsrfExemptRoute(LEADS, 'POST'))
   })
 
   test('unsubscribing applies to the person, across every source', async ({ assert }) => {
@@ -303,7 +393,7 @@ test.group('Lead capture', (group) => {
     for (const email of ['jane@example.com', 'john@example.com']) {
       const link = linkOf(email)
       await request(BASE_URL)
-        .get(link.pathname + link.search)
+        .post(link.pathname + link.search)
         .expect(200)
     }
     const unsubscribed = await rows()
@@ -326,7 +416,7 @@ test.group('Lead capture', (group) => {
     assert.instanceOf(johnWaitlist?.unsubscribed_at, Date)
   })
 
-  test('a tampered or malformed token changes nothing', async ({ assert }) => {
+  test('a tampered or malformed token is refused and changes nothing', async ({ assert }) => {
     await submit(lead('jane@example.com')).expect(202)
     await eventually(() => events.length === 1, 'the event')
     const token = new URL(events[0].unsubscribeUrl).searchParams.get('token')!
@@ -339,15 +429,26 @@ test.group('Lead capture', (group) => {
       leadId,
       '',
     ]) {
-      const response = await request(BASE_URL)
-        .get(UNSUBSCRIBE)
+      for (const method of ['get', 'post'] as const) {
+        const response = await request(BASE_URL)
+          [method](UNSUBSCRIBE)
+          .query({ token: bad })
+          .set('Accept-Language', 'en')
+        assert.equal(response.status, 400, `${method} ${bad}`)
+        assert.include(response.text, 'Invalid link')
+        assert.notInclude(response.text, '<form')
+      }
+      const oneClick = await request(BASE_URL)
+        .post(UNSUBSCRIBE)
         .query({ token: bad })
-        .set('Accept-Language', 'en')
-      assert.equal(response.status, 400)
-      assert.include(response.text, 'Invalid link')
+        .type('form')
+        .send('List-Unsubscribe=One-Click')
+      assert.equal(oneClick.status, 400, `one-click ${bad}`)
     }
     const [unchanged] = await rows()
     assert.isNull(unchanged.unsubscribed_at)
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    assert.lengthOf(unsubscribes, 0)
   })
 
   test('the admin API refuses visitors and users who are not administrators', async ({

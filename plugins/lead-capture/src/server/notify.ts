@@ -1,6 +1,12 @@
 import { hookRegistry, type PluginHttpService } from '@saas/plugins-core'
-import { LEAD_CAPTURED_HOOK, type CapturedLead, type LeadCapturedEvent } from '../contract.js'
-import { toIso, type LeadRow } from './leads.js'
+import {
+  LEAD_CAPTURED_HOOK,
+  LEAD_UNSUBSCRIBED_HOOK,
+  type CapturedLead,
+  type LeadCapturedEvent,
+  type LeadUnsubscribedEvent,
+} from '../contract.js'
+import { toIso, type LeadRow, type UnsubscribedRow } from './leads.js'
 import { noticeText, type EnabledSettings, type LeadCaptureSettings } from './settings.js'
 import { unsubscribeUrl } from './unsubscribe_token.js'
 
@@ -60,4 +66,20 @@ export async function notifyCaptured(
       `[lead-capture] The webhook failed: ${error instanceof Error ? error.message : String(error)}`
     )
   }
+}
+
+/** The event of the rows one unsubscribe marked, null when it marked none */
+export function unsubscribedEvent(rows: UnsubscribedRow[]): LeadUnsubscribedEvent | null {
+  if (rows.length === 0) return null
+  return {
+    email: rows[0].email,
+    sources: rows.map((row) => row.source).sort(),
+    unsubscribedAt: toIso(rows[0].unsubscribed_at),
+  }
+}
+
+/** Tell the `lead-capture:lead.unsubscribed` listeners, such as a sync to a newsletter tool */
+export async function notifyUnsubscribed(event: LeadUnsubscribedEvent): Promise<void> {
+  // No tenant, as for the captured leads
+  await hookRegistry.dispatchActionForTenant(null, LEAD_UNSUBSCRIBED_HOOK, event)
 }
