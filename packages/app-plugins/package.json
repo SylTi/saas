@@ -1,0 +1,6 @@
+{
+  "name": "@saas/app-plugins",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Installs the plugins an app lists in app-plugins.json, on top of the bundled ones"
+}

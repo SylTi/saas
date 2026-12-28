@@ -68,6 +68,11 @@ packages/config/main-app.client.js
 packages/config/main-app.client.d.ts
 packages/config/main-app.client.d.ts.map
 
+# Generated from app-plugins.json by packages/app-plugins/index.cjs (postinstall)
+packages/config/plugins.app.ts
+packages/config/plugins.app.d.ts
+packages/app-plugins/turbo.json
+
 # accidental generated artifacts under source trees
 packages/plugins-core/src/**/*.js
 packages/plugins-core/src/**/*.js.map
@@ -106,7 +111,7 @@ plugins/webhooks/
 plugins/wiki/
 plugins/workers/
 
-# Custom main-app plugins (local development only)
+# Switching the main-app plugin locally (other plugins go in app-plugins.json, see docs/plugin-development.md)
 # To keep local plugin registry edits out of commits:
 #   pnpm run plugins:local:on
 #   pnpm run plugins:local:status
