@@ -4,7 +4,8 @@
  * Collects emails from public pages (docs/lead-capture.md):
  * - POST /public/leads: always 202, one row per email and source
  * - GET /public/unsubscribe?token=: the one-click unsubscribe link
- * - /admin/leads: list, search, CSV export and delete, for the app administrators
+ * - /admin/leads: list, search, CSV export and delete, for the app administrators; exports
+ *   and deletions are audited
  * - the `lead-capture:lead.captured` event and an optional webhook
  */
 
@@ -20,7 +21,7 @@ import type { AdminLead, LeadFilter } from './contract.js'
 import { createLeadStore, toIso, type LeadQuery, type LeadRow } from './server/leads.js'
 import { capturedEvent, capturedLead, notifyCaptured } from './server/notify.js'
 import { createRateLimiter } from './server/rate_limit.js'
-import { readSettings, type LeadCaptureSettings } from './server/settings.js'
+import { isEnabled, readSettings, type LeadCaptureSettings } from './server/settings.js'
 import { readSubmission } from './server/submission.js'
 import { unsubscribePage } from './server/unsubscribe_page.js'
 import { UUID_PATTERN, verifyUnsubscribeToken } from './server/unsubscribe_token.js'
@@ -53,11 +54,11 @@ interface LeadHttpContext {
 const http = (ctx: PluginHttpContext): LeadHttpContext => ctx as unknown as LeadHttpContext
 
 /**
- * The leads link of the admin navigation, once a source is configured: until then the plugin
- * stores nothing and the admin area does not change.
+ * The leads link of the admin navigation, once the plugin collects leads: until then it stores
+ * nothing and the admin area does not change.
  */
 export function adminNavFilter(sections: NavSection[]): NavSection[] {
-  if (readSettings().sources.length === 0) return sections
+  if (!isEnabled(readSettings())) return sections
   return [
     ...sections,
     {
@@ -101,10 +102,18 @@ function readQuery(
 }
 
 export async function register(context: ServerPluginContext): Promise<void> {
-  const { routes, platformDb } = context
+  const { routes, hooks, platformDb } = context
   if (!platformDb) {
     throw new Error('The lead-capture plugin needs the "core:db:platform" capability')
   }
+  hooks.registerAction('app:boot', () => {
+    const settings = readSettings()
+    if (settings.sources.length > 0 && !isEnabled(settings)) {
+      console.error(
+        '[lead-capture] Leads are not collected: set APP_URL, the public URL of the API, for the unsubscribe links'
+      )
+    }
+  })
   // The unsubscribe page is rendered by the API
   registerPluginTranslations('lead-capture', translations)
 
@@ -116,15 +125,17 @@ export async function register(context: ServerPluginContext): Promise<void> {
     async (ctx) => {
       const { request, response } = http(ctx)
       const settings = readSettings()
-      const result = readSubmission(request.body(), settings)
-      if (result.ok && limiter.hit(clientIpKey(request.ip()), settings.rateLimitPerHour)) {
-        const { lead, isNew } = await leads.capture(result.submission)
-        const event = capturedEvent(lead, isNew, settings)
-        setImmediate(() => {
-          notifyCaptured(event, { http: context.http, webhookUrl: settings.webhookUrl }).catch(
-            (error: unknown) => console.error('[lead-capture] Notifying a lead failed:', error)
-          )
-        })
+      if (isEnabled(settings)) {
+        const result = readSubmission(request.body(), settings)
+        if (result.ok && limiter.hit(clientIpKey(request.ip()), settings.rateLimitPerHour)) {
+          const { lead, isNew } = await leads.capture(result.submission)
+          const event = capturedEvent(lead, isNew, settings)
+          setImmediate(() => {
+            notifyCaptured(event, { http: context.http, webhookUrl: settings.webhookUrl }).catch(
+              (error: unknown) => console.error('[lead-capture] Notifying a lead failed:', error)
+            )
+          })
+        }
       }
       // The same answer whatever happened: nobody can tell which emails are on the list
       response.status(202).send('')
@@ -180,7 +191,14 @@ export async function register(context: ServerPluginContext): Promise<void> {
     async (ctx) => {
       const { request, response } = http(ctx)
       const { query } = readQuery(request, readSettings())
-      const csv = leadsCsv(await leads.all(query))
+      const rows = await leads.all(query)
+      // Counts only: the search may be an email
+      await context.audit.record(ctx, {
+        action: 'leads.exported',
+        resourceType: 'lead',
+        metadata: { count: rows.length, filter: query.filter, searched: query.search.trim() !== '' },
+      })
+      const csv = leadsCsv(rows)
       response
         .header('Content-Type', 'text/csv; charset=utf-8')
         .header('Content-Disposition', 'attachment; filename="leads.csv"')
@@ -198,6 +216,8 @@ export async function register(context: ServerPluginContext): Promise<void> {
       if (!UUID_PATTERN.test(id) || !(await leads.remove(id))) {
         return response.notFound({ error: 'LeadNotFound', message: 'No such lead' })
       }
+      // The id only: the email is gone, as the person asked
+      await context.audit.record(ctx, { action: 'lead.deleted', resourceType: 'lead', resourceId: id })
       response.noContent()
     },
     { admin: true }

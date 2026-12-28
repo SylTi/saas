@@ -22,6 +22,7 @@ import { serverPluginLoaders } from '@saas/config/plugins/server'
 import {
   RoutesRegistrar,
   createRoutesRegistrar,
+  getTrustedPluginAdminScope,
   getTrustedPluginRequestScope,
   getTrustedPluginTenantId,
   resolveHostContext,
@@ -118,15 +119,22 @@ export function createAuditAdapter(pluginId: string): PluginAuditService {
         metadata?: Record<string, unknown>
       }
     ): Promise<void> => {
-      const tenantId = getTrustedPluginTenantId(ctx)
-      if (tenantId === null) {
+      // An `admin` route has no tenant: the event belongs to the app, done by the administrator
+      const admin = getTrustedPluginAdminScope(ctx)
+      const tenantId = admin ? null : getTrustedPluginTenantId(ctx)
+      if (tenantId === null && admin === null) {
         throw new Error('audit operations require trusted plugin route context')
       }
 
       await auditEventEmitter.emit({
         tenantId,
         type: AUDIT_EVENT_TYPES.PLUGIN_CUSTOM,
-        actor: { type: 'plugin', id: pluginId },
+        actor: admin
+          ? auditEventEmitter.createUserActor(admin.actorUserId, {
+              ip: admin.requestIp,
+              userAgent: admin.requestUserAgent,
+            })
+          : { type: 'plugin', id: pluginId },
         resource: {
           type: event.resourceType,
           id: event.resourceId?.toString() ?? '',
@@ -134,6 +142,8 @@ export function createAuditAdapter(pluginId: string): PluginAuditService {
         meta: {
           action: event.action,
           ...(event.metadata ?? {}),
+          // After the metadata, which cannot name another plugin
+          ...(admin ? { pluginId } : {}),
         },
       })
     },

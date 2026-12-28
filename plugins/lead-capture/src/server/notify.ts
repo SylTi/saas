@@ -1,7 +1,7 @@
 import { hookRegistry, type PluginHttpService } from '@saas/plugins-core'
 import { LEAD_CAPTURED_HOOK, type CapturedLead, type LeadCapturedEvent } from '../contract.js'
 import { toIso, type LeadRow } from './leads.js'
-import type { LeadCaptureSettings } from './settings.js'
+import { noticeText, type EnabledSettings, type LeadCaptureSettings } from './settings.js'
 import { unsubscribeUrl } from './unsubscribe_token.js'
 
 const WEBHOOK_TIMEOUT_MS = 5000
@@ -12,7 +12,7 @@ export function capturedLead(lead: LeadRow, settings: LeadCaptureSettings): Capt
     email: lead.email,
     source: lead.source,
     notice: lead.notice_id,
-    noticeText: settings.notices[lead.notice_id] ?? null,
+    noticeText: noticeText(settings, lead.notice_id),
     payload: lead.payload,
     createdAt: toIso(lead.created_at),
     lastSeenAt: toIso(lead.last_seen_at),
@@ -23,7 +23,7 @@ export function capturedLead(lead: LeadRow, settings: LeadCaptureSettings): Capt
 export function capturedEvent(
   lead: LeadRow,
   isNew: boolean,
-  settings: LeadCaptureSettings
+  settings: EnabledSettings
 ): LeadCapturedEvent {
   return {
     lead: capturedLead(lead, settings),

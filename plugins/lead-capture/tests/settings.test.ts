@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest'
 import {
   DEFAULT_RATE_LIMIT_PER_HOUR,
   DEFAULT_RETENTION_DAYS,
+  isEnabled,
+  noticeText,
   readSettings,
 } from '../src/server/settings.js'
 
@@ -15,7 +17,7 @@ describe('settings', () => {
       webhookUrl: null,
       notices: {},
       retentionDays: DEFAULT_RETENTION_DAYS,
-      apiOrigin: 'http://localhost:3333',
+      apiOrigin: null,
     })
     expect(DEFAULT_RETENTION_DAYS).toBe(1095)
   })
@@ -45,13 +47,29 @@ describe('settings', () => {
       LEAD_CAPTURE_RATE_LIMIT: '-1',
       LEAD_CAPTURE_RETENTION_DAYS: 'soon',
       LEAD_CAPTURE_NOTICES: 'not json',
-      HOST: '127.0.0.1',
-      PORT: '4000',
     })
 
     expect(settings.rateLimitPerHour).toBe(DEFAULT_RATE_LIMIT_PER_HOUR)
     expect(settings.retentionDays).toBe(DEFAULT_RETENTION_DAYS)
     expect(settings.notices).toEqual({})
-    expect(settings.apiOrigin).toBe('http://127.0.0.1:4000')
+  })
+
+  it('collects leads only with a source and APP_URL, never the address the API listens on', () => {
+    const sources = { LEAD_CAPTURE_SOURCES: 'calculator', HOST: '0.0.0.0', PORT: '3333' }
+
+    expect(isEnabled(readSettings(sources))).toBe(false)
+    expect(readSettings(sources).apiOrigin).toBeNull()
+    expect(isEnabled(readSettings({ ...sources, APP_URL: 'not a url' }))).toBe(false)
+    expect(isEnabled(readSettings({ ...sources, APP_URL: 'javascript:alert(1)' }))).toBe(false)
+    expect(isEnabled(readSettings({ APP_URL: 'https://api.example.com' }))).toBe(false)
+    expect(isEnabled(readSettings({ ...sources, APP_URL: 'https://api.example.com' }))).toBe(true)
+  })
+
+  it('reads a notice text only from the configured notices', () => {
+    const settings = readSettings({ LEAD_CAPTURE_NOTICES: '{"v1":"Newsletter"}' })
+
+    expect(noticeText(settings, 'v1')).toBe('Newsletter')
+    expect(noticeText(settings, 'constructor')).toBeNull()
+    expect(noticeText(settings, 'toString')).toBeNull()
   })
 })

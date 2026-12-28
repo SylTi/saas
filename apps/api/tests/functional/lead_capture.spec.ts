@@ -2,6 +2,9 @@ import { test } from '@japa/runner'
 import request from 'supertest'
 import type { HttpContext } from '@adonisjs/core/http'
 import { hookRegistry, pluginRegistry, type PluginManifest } from '@saas/plugins-core'
+import sinon from 'sinon'
+import { auditEventEmitter } from '#services/audit_event_emitter'
+import { AUDIT_EVENT_TYPES } from '#constants/audit_events'
 import { truncateAllTables } from '../bootstrap.js'
 import { mountPluginFixture } from './helpers/plugin_fixtures.js'
 import {
@@ -196,6 +199,31 @@ test.group('Lead capture', (group) => {
     assert.lengthOf(await rows(), 0)
   })
 
+  test('drops NUL characters and lone surrogates, which Postgres cannot store', async ({
+    assert,
+  }) => {
+    const ip = newIp()
+    await submit(lead('ja\u0000ne@example.com'), ip).expect(202)
+    await submit(lead('jane@example.com', { payload: { note: 'a\u0000b' } }), ip).expect(202)
+    await submit(lead('jane@example.com', { payload: { 'a\u0000b': 1 } }), ip).expect(202)
+    // A lone surrogate, which jsonb refuses too
+    await submit(lead('jane@example.com', { payload: { note: 'a\uD800b' } }), ip).expect(202)
+
+    assert.lengthOf(await rows(), 0)
+  })
+
+  test('stores nothing without APP_URL, which the unsubscribe links need', async ({ assert }) => {
+    const appUrl = process.env.APP_URL
+    delete process.env.APP_URL
+    try {
+      await submit(lead('jane@example.com')).expect(202)
+    } finally {
+      process.env.APP_URL = appUrl
+    }
+
+    assert.lengthOf(await rows(), 0)
+  })
+
   test('stores nothing while no source is configured', async ({ assert }) => {
     const sources = process.env.LEAD_CAPTURE_SOURCES
     delete process.env.LEAD_CAPTURE_SOURCES
@@ -260,6 +288,44 @@ test.group('Lead capture', (group) => {
     assert.isNull(events[0].lead.unsubscribedAt)
   })
 
+  test('unsubscribing applies to the person, across every source', async ({ assert }) => {
+    const ip = newIp()
+    await submit(lead('jane@example.com'), ip).expect(202)
+    await submit(lead('jane@example.com', { source: 'waitlist' }), ip).expect(202)
+    await submit(lead('john@example.com'), ip).expect(202)
+    await eventually(() => events.length === 3, 'the events')
+    const linkOf = (email: string): URL =>
+      new URL(
+        events.find((event) => event.lead.email === email && event.lead.source === 'calculator')!
+          .unsubscribeUrl
+      )
+
+    for (const email of ['jane@example.com', 'john@example.com']) {
+      const link = linkOf(email)
+      await request(BASE_URL)
+        .get(link.pathname + link.search)
+        .expect(200)
+    }
+    const unsubscribed = await rows()
+    assert.lengthOf(unsubscribed, 3)
+    for (const row of unsubscribed) assert.instanceOf(row.unsubscribed_at, Date)
+
+    // An existing row of another source, then a source the person never used
+    await submit(lead('jane@example.com', { source: 'waitlist' }), ip).expect(202)
+    await submit(lead('john@example.com', { source: 'waitlist' }), ip).expect(202)
+    await eventually(() => events.length === 5, 'the later events')
+    const [jane, john] = events.slice(3)
+    assert.containsSubset(jane, { isNew: false, lead: { source: 'waitlist' } })
+    assert.isString(jane.lead.unsubscribedAt)
+    assert.containsSubset(john, { isNew: true, lead: { source: 'waitlist' } })
+    assert.isString(john.lead.unsubscribedAt)
+    const later = await rows()
+    const johnWaitlist = later.find(
+      (row) => row.email === 'john@example.com' && row.source === 'waitlist'
+    )
+    assert.instanceOf(johnWaitlist?.unsubscribed_at, Date)
+  })
+
   test('a tampered or malformed token changes nothing', async ({ assert }) => {
     await submit(lead('jane@example.com')).expect(202)
     await eventually(() => events.length === 1, 'the event')
@@ -301,12 +367,23 @@ test.group('Lead capture', (group) => {
     assert.equal(deleted.status, 403)
   })
 
-  test('an administrator lists, searches, exports and deletes leads', async ({ assert }) => {
+  test('an administrator lists, searches, exports and deletes leads, audited', async ({
+    assert,
+    cleanup,
+  }) => {
     const ip = newIp()
     await submit(lead('jane@example.com'), ip).expect(202)
     await submit(lead('john@example.com', { source: 'waitlist' }), ip).expect(202)
     const admin = await createUser('admin')
     const cookies = await loginAndGetCookie(admin.email)
+    const audit = sinon.spy(auditEventEmitter, 'emit')
+    cleanup(() => audit.restore())
+    const audited = (action: string) =>
+      audit.args
+        .map(([event]) => event)
+        .filter(
+          (event) => event.type === AUDIT_EVENT_TYPES.PLUGIN_CUSTOM && event.meta?.action === action
+        )
 
     const listed = await request(BASE_URL).get(ADMIN).set('Cookie', cookies).expect(200)
     assert.equal(listed.body.data.total, 2)
@@ -333,12 +410,37 @@ test.group('Lead capture', (group) => {
     const lines = exported.text.trim().split('\r\n')
     assert.lengthOf(lines, 3)
     assert.isTrue(lines[0].startsWith('email,source,notice'))
+    await request(BASE_URL)
+      .get(`${ADMIN}/export`)
+      .query({ search: 'john@example.com' })
+      .set('Cookie', cookies)
+      .expect(200)
+    const exports = audited('leads.exported')
+    assert.lengthOf(exports, 2)
+    assert.containsSubset(exports, [
+      {
+        tenantId: null,
+        actor: { type: 'user', id: admin.id },
+        resource: { type: 'lead' },
+        meta: { count: 2, filter: 'all', searched: false, pluginId: 'lead-capture' },
+      },
+      { meta: { count: 1, searched: true } },
+    ])
 
     const jane = listed.body.data.leads.find(
       ({ email }: { email: string }) => email === 'jane@example.com'
     )
     await request(BASE_URL).delete(`${ADMIN}/${jane.id}`).set('Cookie', cookies).expect(204)
     await request(BASE_URL).delete(`${ADMIN}/${jane.id}`).set('Cookie', cookies).expect(404)
+    const deletions = audited('lead.deleted')
+    assert.lengthOf(deletions, 1)
+    assert.containsSubset(deletions[0], {
+      tenantId: null,
+      actor: { type: 'user', id: admin.id },
+      resource: { type: 'lead', id: jane.id },
+    })
+    // Counts and ids only, never an email
+    assert.notInclude(JSON.stringify([...exports, ...deletions]), 'example.com')
     const remaining = await rows()
     assert.deepEqual(
       remaining.map(({ email }) => email),

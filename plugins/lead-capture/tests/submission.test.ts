@@ -54,6 +54,39 @@ describe('readSubmission', () => {
     expect(readSubmission({ ...valid, notice: '' }, settings).ok).toBe(false)
   })
 
+  it('refuses a notice id named after an Object.prototype key', () => {
+    const withNotices = readSettings({
+      LEAD_CAPTURE_SOURCES: 'calculator',
+      LEAD_CAPTURE_NOTICES: '{"v2":"Newsletter"}',
+    })
+    for (const notice of ['constructor', 'toString', 'hasOwnProperty']) {
+      expect(readSubmission({ ...valid, notice }, withNotices)).toEqual({
+        ok: false,
+        reason: 'notice',
+      })
+    }
+  })
+
+  it('refuses NUL characters and lone surrogates, which Postgres cannot store', () => {
+    expect(readSubmission({ ...valid, email: 'ja\u0000ne@example.com' }, settings)).toEqual({
+      ok: false,
+      reason: 'email',
+    })
+    for (const payload of [{ note: 'a\u0000b' }, { 'a\u0000b': 1 }, { list: [{ deep: '\u0000' }] }]) {
+      expect(readSubmission({ ...valid, payload }, settings)).toEqual({
+        ok: false,
+        reason: 'payload',
+      })
+    }
+    // Lone surrogates, which jsonb refuses too
+    expect(readSubmission({ ...valid, payload: { note: 'a\uD800b' } }, settings).ok).toBe(false)
+    expect(readSubmission({ ...valid, payload: { note: '\uDC00' } }, settings).ok).toBe(false)
+    expect(readSubmission({ ...valid, email: 'ja\uD800ne@example.com' }, settings).ok).toBe(false)
+    expect(readSubmission({ ...valid, payload: { note: '😀' } }, settings).ok).toBe(true)
+    // The text of an escape is not a NUL
+    expect(readSubmission({ ...valid, payload: { note: '\\u0000' } }, settings).ok).toBe(true)
+  })
+
   it('refuses a body that is not a submission', () => {
     expect(readSubmission(null, settings)).toEqual({ ok: false, reason: 'email' })
     expect(readSubmission({ ...valid, email: 'not-an-email' }, settings).ok).toBe(false)

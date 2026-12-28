@@ -73,14 +73,16 @@ export function createLeadStore(platformDb: PluginPlatformDb) {
   return {
     /**
      * Store a submission: a new row, or the existing row of the email and source with the new
-     * notice, payload (kept when none is sent) and `last_seen_at`. An unsubscribed lead stays
-     * unsubscribed: anyone can post an email, so a submission cannot undo an opt-out.
+     * notice, payload (kept when none is sent) and `last_seen_at`. An unsubscribed person stays
+     * unsubscribed, a new source included: anyone can post an email, so a submission cannot
+     * undo an opt-out.
      */
     capture(submission: LeadSubmission): Promise<{ lead: LeadRow; isNew: boolean }> {
       return transaction(async (db) => {
         const { rows } = await db.rawQuery<{ rows: Array<LeadRow & { inserted: boolean }> }>(
-          `INSERT INTO ${TABLE} (email, source, notice_id, notice_shown_at, payload)
-           VALUES (?, ?, ?, NOW(), NULLIF(?, '')::jsonb)
+          `INSERT INTO ${TABLE} (email, source, notice_id, notice_shown_at, payload, unsubscribed_at)
+           VALUES (?, ?, ?, NOW(), NULLIF(?, '')::jsonb,
+             (SELECT MIN(unsubscribed_at) FROM ${TABLE} WHERE email = ?))
            ON CONFLICT (email, source) DO UPDATE SET
              notice_id = EXCLUDED.notice_id,
              notice_shown_at = EXCLUDED.notice_shown_at,
@@ -92,6 +94,7 @@ export function createLeadStore(platformDb: PluginPlatformDb) {
             submission.source,
             submission.notice,
             submission.payload === null ? '' : JSON.stringify(submission.payload),
+            submission.email,
           ]
         )
         const { inserted, ...lead } = rows[0]
@@ -99,11 +102,15 @@ export function createLeadStore(platformDb: PluginPlatformDb) {
       })
     },
 
-    /** A lead deleted meanwhile has nothing left to unsubscribe */
+    /**
+     * Unsubscribe the person of the lead: every row of the email, whatever the source. A lead
+     * deleted meanwhile has nothing left to unsubscribe.
+     */
     async unsubscribe(id: string): Promise<void> {
       await transaction((db) =>
         db.rawQuery(
-          `UPDATE ${TABLE} SET unsubscribed_at = COALESCE(unsubscribed_at, NOW()) WHERE id = ?`,
+          `UPDATE ${TABLE} SET unsubscribed_at = NOW()
+           WHERE email = (SELECT email FROM ${TABLE} WHERE id = ?) AND unsubscribed_at IS NULL`,
           [id]
         )
       )

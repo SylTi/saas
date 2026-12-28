@@ -3746,7 +3746,7 @@ MCP Streamable HTTP, stateless, with JSON answers: one JSON-RPC message per requ
 
 ## Plugin: Lead capture
 
-Collects emails on public pages. Stores nothing until `LEAD_CAPTURE_SOURCES` lists a source: see [the lead capture guide](./lead-capture.md) for the settings, the `lead-capture:lead.captured` event and the webhook.
+Collects emails on public pages. Stores nothing until `LEAD_CAPTURE_SOURCES` lists a source and `APP_URL` is set: see [the lead capture guide](./lead-capture.md) for the settings, the `lead-capture:lead.captured` event and the webhook.
 
 **Base URL:** `/api/v1/apps/lead-capture`
 
@@ -3769,7 +3769,7 @@ POST /api/v1/apps/lead-capture/public/leads
 }
 ```
 
-**Response (202):** no body, whatever was sent. A new email for the source creates a lead; the same email again updates its `last_seen_at`, notice and payload (kept when none is sent); a lead that unsubscribed stays unsubscribed. Submissions with a filled honeypot, an unknown source or notice, an invalid email or payload, or over the rate limit of the address (`LEAD_CAPTURE_RATE_LIMIT` per hour) are dropped.
+**Response (202):** no body, whatever was sent. A new email for the source creates a lead; the same email again updates its `last_seen_at`, notice and payload (kept when none is sent); a person who unsubscribed stays unsubscribed, from every source. Submissions with a filled honeypot, an unknown source or notice, an invalid email or payload (NUL characters included), or over the rate limit of the address (`LEAD_CAPTURE_RATE_LIMIT` per hour) are dropped.
 
 ### Unsubscribe
 
@@ -3779,7 +3779,7 @@ GET /api/v1/apps/lead-capture/public/unsubscribe?token=...
 
 **Authentication:** None. The link of the `unsubscribeUrl` of the event.
 
-**Response (200):** an HTML confirmation page; the lead is marked unsubscribed.
+**Response (200):** an HTML confirmation page; the person is unsubscribed: every lead of the email, whatever the source.
 
 **Errors:** `400` and an HTML error page for an invalid or tampered token.
 
@@ -3833,7 +3833,7 @@ GET /api/v1/apps/lead-capture/admin/leads/export?search=&filter=all
 
 **Authentication:** Same as the list.
 
-**Response (200):** `text/csv`, every lead that matches, with the columns `email`, `source`, `notice`, `notice_shown_at`, `created_at`, `last_seen_at`, `unsubscribed_at`, `to_delete` and `payload`.
+**Response (200):** `text/csv`, every lead that matches, with the columns `email`, `source`, `notice`, `notice_shown_at`, `created_at`, `last_seen_at`, `unsubscribed_at`, `to_delete` and `payload`. Recorded in the audit log (`plugin.custom`, action `leads.exported`) with the number of leads, not the search.
 
 ### Delete a Lead (Admin)
 
@@ -3843,7 +3843,7 @@ DELETE /api/v1/apps/lead-capture/admin/leads/:id
 
 **Authentication:** Same as the list, with the CSRF token of the session.
 
-**Response (204):** the lead is erased.
+**Response (204):** the lead is erased. Recorded in the audit log (`plugin.custom`, action `lead.deleted`) with its id, not its email.
 
 **Errors:** `404` `LeadNotFound`.
 

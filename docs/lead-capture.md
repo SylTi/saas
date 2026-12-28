@@ -5,8 +5,10 @@ of the app: waiting lists, calculators, downloads. It stores them in its own pla
 gives each lead a one-click unsubscribe link, lists them in the admin area, and tells your app
 about each one. It sends no email itself.
 
-The plugin stores nothing until `LEAD_CAPTURE_SOURCES` lists at least one source. Until then
-the public route accepts and drops every submission, and the admin navigation does not change.
+The plugin stores nothing until `LEAD_CAPTURE_SOURCES` lists at least one source and `APP_URL`
+gives the public URL of the API. Until then the public route accepts and drops every submission,
+and the admin navigation does not change. With sources but no valid `APP_URL`, the API logs an
+error at boot: `[lead-capture] Leads are not collected: set APP_URL…`.
 To remove the plugin entirely, take it out of `packages/config/plugins.config.ts`.
 
 ## How it works
@@ -19,10 +21,12 @@ To remove the plugin entirely, take it out of `packages/config/plugins.config.ts
    - a source outside `LEAD_CAPTURE_SOURCES`;
    - an unknown notice id, when `LEAD_CAPTURE_NOTICES` is set;
    - a payload that is not a JSON object or is over 4 KB;
+   - a NUL character in the email or the payload, which Postgres cannot store;
    - an address over its rate limit.
 3. It keeps one row per email and source. The same email again updates `last_seen_at`, the
-   notice and the payload (kept when none is sent). A lead that unsubscribed stays
-   unsubscribed: anyone can post an email, so a submission never undoes an opt-out.
+   notice and the payload (kept when none is sent). A person who unsubscribed stays
+   unsubscribed, for every source, new ones included: anyone can post an email, so a
+   submission never undoes an opt-out.
 4. After answering, it dispatches the `lead-capture:lead.captured` event, and posts new leads to
    the webhook.
 
@@ -34,11 +38,11 @@ workspace, so there is no per-workspace config. Each request reads them again.
 | Variable | Default | Meaning |
 |----------|---------|---------|
 | `LEAD_CAPTURE_SOURCES` | none | Comma-separated sources a lead may come from, such as `calculator,waitlist`. Letters, digits, `.`, `_` and `-`, at most 64 characters each. Without it, nothing is stored |
-| `LEAD_CAPTURE_RATE_LIMIT` | `10` | Submissions kept per client address (IPv6: per /64) and hour. Each API process counts its own; the core limit of public plugin routes (20 per minute) applies on top |
+| `LEAD_CAPTURE_RATE_LIMIT` | `10` | Submissions kept per client address (IPv6: per /64) and hour. Each API process counts its own; the core limit of public plugin routes (20 per minute) applies on top. Behind a reverse proxy that is not on the loopback, set `TRUST_PROXY`: otherwise every visitor has the proxy's address, they all share one count, and the leads past the limit are dropped without a word |
 | `LEAD_CAPTURE_WEBHOOK_URL` | none | Receives each new lead, see [Webhook](#webhook) |
 | `LEAD_CAPTURE_NOTICES` | none | JSON object of the notice texts by id, such as `{"newsletter-v1":"By giving your email you join our newsletter. One-click unsubscribe."}`. When set, a submission must name one of its ids. The admin page shows the text of each lead's notice |
 | `LEAD_CAPTURE_RETENTION_DAYS` | `1095` (3 years) | Leads without contact for longer are flagged *to delete* in the admin page |
-| `APP_URL` | `http://HOST:PORT` | Public URL of the API, for the unsubscribe links |
+| `APP_URL` | none, required | Public URL of the API, for the unsubscribe links. Not the address the API listens on, such as `0.0.0.0` in a container: without it, nothing is stored |
 
 The unsubscribe links are signed with `APP_KEY`. Changing it invalidates the links already
 sent.
@@ -105,7 +109,7 @@ interface LeadCapturedEvent {
     payload: Record<string, unknown> | null
     createdAt: string // ISO 8601
     lastSeenAt: string
-    unsubscribedAt: string | null // set when the lead unsubscribed earlier
+    unsubscribedAt: string | null // set when the person unsubscribed earlier, from any source
   }
   isNew: boolean // false when the email was already captured for this source
   unsubscribeUrl: string
@@ -129,21 +133,30 @@ such as Brevo or Mailchimp.
 
 ## Unsubscribe
 
-`GET /api/v1/apps/lead-capture/public/unsubscribe?token=…` marks the lead unsubscribed and shows
-a short confirmation page, in the language of the `saas-locale` cookie or of the browser
-(English and French). An app can change its texts through the `pluginTranslations` of its design,
-under `lead-capture`, like those of the admin page. A token that is invalid or was tampered with gets `400` and an error page.
-The token carries the lead id and an HMAC of it; it does not expire.
+`GET /api/v1/apps/lead-capture/public/unsubscribe?token=…` unsubscribes the person and shows a
+short confirmation page, in the language of the `saas-locale` cookie or of the browser (English
+and French). An app can change its texts through the `pluginTranslations` of its design, under
+`lead-capture`, like those of the admin page. A token that is invalid or was tampered with gets
+`400` and an error page. The token carries the lead id and an HMAC of it; it does not expire.
 
-Unsubscribing sets `unsubscribed_at` and keeps the row. Later submissions do not clear it. For
-later mailings, leave out the leads the admin page and the CSV show as unsubscribed.
+Unsubscribing applies to the person, not to one source: it sets `unsubscribed_at` on every row
+of the email and keeps them. A later submission from any source, a new one included, is stored
+unsubscribed and its event carries `unsubscribedAt`. For later mailings, leave out the leads the
+admin page and the CSV show as unsubscribed.
 
 ## Admin page
 
 Administrators of the app (users with the `admin` role) find the leads at `/apps/lead-capture`,
-linked from the admin navigation under *Marketing → Leads* once a source is configured. The page
+linked from the admin navigation under *Marketing → Leads* once the plugin collects leads. The page
 lists the leads, searches them by email or source, exports them as CSV (the search and the filter
-apply), and deletes one, for example after an erasure request.
+apply), and deletes one, for example after an erasure request. A person who signed up from
+several sources has one lead per source: delete each.
+
+Each export and each deletion is recorded in the audit log as `plugin.custom`, with the
+administrator as actor and no workspace:
+
+- `leads.exported`: the number of leads, the filter, and whether a search applied, not its text;
+- `lead.deleted`: the id of the lead, not its email.
 
 ### Retention
 

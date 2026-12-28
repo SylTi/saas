@@ -21,8 +21,16 @@ export interface LeadCaptureSettings {
   notices: Record<string, string>
   /** Leads without contact for longer are flagged to delete */
   retentionDays: number
-  /** Public origin of the API, for the unsubscribe links */
-  apiOrigin: string
+  /** Public origin of the API (APP_URL), for the unsubscribe links. Null: nothing is stored */
+  apiOrigin: string | null
+}
+
+/** Settings of a plugin that collects leads */
+export type EnabledSettings = LeadCaptureSettings & { apiOrigin: string }
+
+/** A source to collect leads from, and APP_URL for their unsubscribe links */
+export function isEnabled(settings: LeadCaptureSettings): settings is EnabledSettings {
+  return settings.sources.length > 0 && settings.apiOrigin !== null
 }
 
 export type SettingsEnv = Record<string, string | undefined>
@@ -32,6 +40,11 @@ const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
 /** Ids of sources and notices: letters, digits, `.`, `_` and `-`, at most 64 characters */
 export function isValidId(value: unknown): value is string {
   return typeof value === 'string' && value.length <= ID_MAX_LENGTH && ID_PATTERN.test(value)
+}
+
+/** Text of a configured notice, or null: never a key inherited from Object.prototype */
+export function noticeText(settings: LeadCaptureSettings, id: string): string | null {
+  return Object.hasOwn(settings.notices, id) ? settings.notices[id] : null
 }
 
 function positiveInteger(value: string | undefined, fallback: number): number {
@@ -54,16 +67,16 @@ function readNotices(value: string | undefined): Record<string, string> {
   }
 }
 
-function readOrigin(env: SettingsEnv): string {
+/** Not the address the API listens on, such as 0.0.0.0 in a container: links must work */
+function readOrigin(env: SettingsEnv): string | null {
   const configured = env.APP_URL?.trim()
-  if (configured) {
-    try {
-      return new URL(configured).origin
-    } catch {
-      // Fall back to the address the API listens on
-    }
+  if (!configured) return null
+  try {
+    const url = new URL(configured)
+    return url.protocol === 'https:' || url.protocol === 'http:' ? url.origin : null
+  } catch {
+    return null
   }
-  return `http://${env.HOST || 'localhost'}:${env.PORT || '3333'}`
 }
 
 export function readSettings(env: SettingsEnv = process.env): LeadCaptureSettings {

@@ -36,9 +36,17 @@ export type TrustedPluginRequestScope = {
   requestUserAgent: string | null
 }
 
+/** App administrator calling an `admin` route, which has no tenant */
+export type TrustedPluginAdminScope = Omit<TrustedPluginRequestScope, 'tenantId' | 'actorRole'>
+
 const trustedPluginRequestScopes = new WeakMap<object, TrustedPluginRequestScope>()
 /** Tenant of each plugin request, public tenant routes included */
 const trustedPluginTenants = new WeakMap<object, number>()
+const trustedPluginAdmins = new WeakMap<object, TrustedPluginAdminScope>()
+/** Contexts whose handler still runs: a client that disconnects does not end their trust */
+const runningPluginHandlers = new WeakSet<object>()
+/** Contexts whose response ended while their handler ran */
+const endedPluginResponses = new WeakSet<object>()
 
 type PluginAwareHttpContext = HttpContext & {
   tenant?: { id?: number; membership?: { role?: string } }
@@ -54,7 +62,8 @@ type PluginAwareHttpContext = HttpContext & {
   }
 }
 
-function captureTrustedPluginRequestScope(ctx: HttpContext): void {
+/** `admin`: the route's middleware checked that the user is an app administrator */
+function captureTrustedPluginRequestScope(ctx: HttpContext, admin: boolean): void {
   const pluginCtx = ctx as PluginAwareHttpContext
   const tenantId = pluginCtx.tenant?.id
   const actorUserId = pluginCtx.auth?.user?.id
@@ -65,32 +74,45 @@ function captureTrustedPluginRequestScope(ctx: HttpContext): void {
     forgetTrustWhenSent(pluginCtx)
   }
 
-  if (typeof tenantId !== 'number' || typeof actorUserId !== 'number') {
+  if (typeof actorUserId !== 'number') {
     return
   }
-
-  const requestIp =
-    typeof pluginCtx.request.ip === 'function' ? (pluginCtx.request.ip() ?? null) : null
-  const requestUserAgent =
-    typeof pluginCtx.request.header === 'function'
-      ? (pluginCtx.request.header('user-agent') ?? null)
-      : null
-
-  trustedPluginRequestScopes.set(ctx, {
-    tenantId,
-    actorUserId,
-    actorRole: pluginCtx.tenant?.membership?.role,
-    requestIp,
-    requestUserAgent,
-  })
+  if (admin) {
+    trustedPluginAdmins.set(ctx, { actorUserId, ...requestClient(pluginCtx) })
+    forgetTrustWhenSent(pluginCtx)
+  } else if (typeof tenantId === 'number') {
+    trustedPluginRequestScopes.set(ctx, {
+      tenantId,
+      actorUserId,
+      actorRole: pluginCtx.tenant?.membership?.role,
+      ...requestClient(pluginCtx),
+    })
+  }
 }
 
+function requestClient(
+  ctx: PluginAwareHttpContext
+): Pick<TrustedPluginRequestScope, 'requestIp' | 'requestUserAgent'> {
+  return {
+    requestIp: typeof ctx.request.ip === 'function' ? (ctx.request.ip() ?? null) : null,
+    requestUserAgent:
+      typeof ctx.request.header === 'function' ? (ctx.request.header('user-agent') ?? null) : null,
+  }
+}
+
+function forgetTrust(ctx: object): void {
+  trustedPluginRequestScopes.delete(ctx)
+  trustedPluginTenants.delete(ctx)
+  trustedPluginAdmins.delete(ctx)
+}
+
+/** Once the response ends, or the handler, when the client left before it ended */
 function forgetTrustWhenSent(ctx: PluginAwareHttpContext): void {
   const response = ctx.response?.response
   if (response && typeof response.once === 'function') {
     const cleanup = (): void => {
-      trustedPluginRequestScopes.delete(ctx)
-      trustedPluginTenants.delete(ctx)
+      if (runningPluginHandlers.has(ctx)) endedPluginResponses.add(ctx)
+      else forgetTrust(ctx)
     }
     response.once('finish', cleanup)
     response.once('close', cleanup)
@@ -102,6 +124,14 @@ export function getTrustedPluginRequestScope(ctx: unknown): TrustedPluginRequest
     return null
   }
   return trustedPluginRequestScopes.get(resolveHostContext(ctx)) ?? null
+}
+
+/** App administrator of an `admin` route context the host issued, or null */
+export function getTrustedPluginAdminScope(ctx: unknown): TrustedPluginAdminScope | null {
+  if (typeof ctx !== 'object' || ctx === null) {
+    return null
+  }
+  return trustedPluginAdmins.get(resolveHostContext(ctx)) ?? null
 }
 
 /**
@@ -502,9 +532,15 @@ export class RoutesRegistrar {
     // - grantedCapabilities: from registry
     // We don't modify ctx.plugin here - the middleware handles it securely.
     const wrappedHandler: RouteHandler = async (ctx: HttpContext) => {
-      captureTrustedPluginRequestScope(ctx)
-      await handler(createPluginContext(ctx, pluginId))
-      await settleDispatches(ctx.tenantDb)
+      captureTrustedPluginRequestScope(ctx, options.admin === true)
+      runningPluginHandlers.add(ctx)
+      try {
+        await handler(createPluginContext(ctx, pluginId))
+        await settleDispatches(ctx.tenantDb)
+      } finally {
+        runningPluginHandlers.delete(ctx)
+        if (endedPluginResponses.delete(ctx)) forgetTrust(ctx)
+      }
     }
     const route = this.router[method](fullPath, wrappedHandler)
 

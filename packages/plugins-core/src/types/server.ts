@@ -524,7 +524,8 @@ export type PluginAuditEvent = {
 
 /**
  * Records audit events of the plugin. Only accepts the host-issued route context, which
- * names the tenant.
+ * names the tenant, or, on an `admin` route, the app administrator: the event then has no
+ * tenant and the administrator as actor.
  */
 export interface PluginAuditService {
   record(ctx: PluginHttpContext, event: PluginAuditEvent): Promise<void>
