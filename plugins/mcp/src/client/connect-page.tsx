@@ -12,6 +12,7 @@ import {
 } from '@saas/ui/card'
 import { Label } from '@saas/ui/label'
 import { Loader2 } from 'lucide-react'
+import { translateDeclaredText } from '@saas/plugins-core'
 import { McpApiError, mcpApi, type ConnectRequest, type Workspace } from './api'
 import { useMcpI18n } from '../use_mcp_i18n'
 
@@ -26,7 +27,7 @@ type State =
  * permissions, then allows or denies. `query` holds the authorization request.
  */
 export function OAuthConnectPage({ query }: { query: Record<string, string> }): React.ReactElement {
-  const { t } = useMcpI18n()
+  const { locale, t } = useMcpI18n()
   const [state, setState] = useState<State>({ status: 'loading' })
   const [tenantId, setTenantId] = useState<number | null>(null)
   const [scopes, setScopes] = useState<Set<string>>(new Set())
@@ -161,36 +162,43 @@ export function OAuthConnectPage({ query }: { query: Record<string, string> }): 
 
           <fieldset className="space-y-3">
             <legend className="text-sm font-medium">{t('connect.permissions', { client })}</legend>
-            {request.scopes.map((scope) => (
-              <div key={scope.id} className="flex items-start gap-3">
-                <input
-                  id={`mcp-scope-${scope.id}`}
-                  type="checkbox"
-                  className="mt-1"
-                  checked={scope.required || scopes.has(scope.id)}
-                  disabled={scope.required || submitting}
-                  onChange={(event) => {
-                    const next = new Set(scopes)
-                    if (event.target.checked) next.add(scope.id)
-                    else next.delete(scope.id)
-                    setScopes(next)
-                  }}
-                />
-                <Label htmlFor={`mcp-scope-${scope.id}`} className="flex-col items-start gap-0.5">
-                  <span>
-                    {scope.label}
-                    {scope.required && (
-                      <span className="text-muted-foreground"> ({t('connect.required')})</span>
-                    )}
-                  </span>
-                  {scope.description && (
-                    <span className="text-muted-foreground text-xs font-normal">
-                      {scope.description}
+            {request.scopes.map((scope) => {
+              const description = translateDeclaredText(
+                scope.description,
+                scope.descriptionKey,
+                locale
+              )
+              return (
+                <div key={scope.id} className="flex items-start gap-3">
+                  <input
+                    id={`mcp-scope-${scope.id}`}
+                    type="checkbox"
+                    className="mt-1"
+                    checked={scope.required || scopes.has(scope.id)}
+                    disabled={scope.required || submitting}
+                    onChange={(event) => {
+                      const next = new Set(scopes)
+                      if (event.target.checked) next.add(scope.id)
+                      else next.delete(scope.id)
+                      setScopes(next)
+                    }}
+                  />
+                  <Label htmlFor={`mcp-scope-${scope.id}`} className="flex-col items-start gap-0.5">
+                    <span>
+                      {translateDeclaredText(scope.label, scope.labelKey, locale)}
+                      {scope.required && (
+                        <span className="text-muted-foreground"> ({t('connect.required')})</span>
+                      )}
                     </span>
-                  )}
-                </Label>
-              </div>
-            ))}
+                    {description && (
+                      <span className="text-muted-foreground text-xs font-normal">
+                        {description}
+                      </span>
+                    )}
+                  </Label>
+                </div>
+              )
+            })}
           </fieldset>
 
           <p className="text-muted-foreground text-xs">{t('connect.manageLater')}</p>

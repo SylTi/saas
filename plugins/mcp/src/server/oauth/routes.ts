@@ -308,13 +308,18 @@ export async function registerOAuthServer(deps: OAuthServerDeps): Promise<{
             title: oauth.catalogue.kind.title,
             description: oauth.catalogue.kind.description,
           },
-          scopes: scopes.map(({ id, label, description, required, defaultChecked }) => ({
-            id,
-            label,
-            description: description ?? null,
-            required: required === true,
-            defaultChecked: defaultChecked !== false,
-          })),
+          // The page resolves the keys in the user's locale, falling back to the plain texts
+          scopes: scopes.map(
+            ({ id, label, labelKey, description, descriptionKey, required, defaultChecked }) => ({
+              id,
+              label,
+              labelKey: labelKey ?? null,
+              description: description ?? null,
+              descriptionKey: descriptionKey ?? null,
+              required: required === true,
+              defaultChecked: defaultChecked !== false,
+            })
+          ),
         },
       })
     },

@@ -7,6 +7,7 @@
 import type { CapabilityRequirement } from './capabilities.js'
 import { getRequiredHookCapability } from './capabilities.js'
 import type { HookRegistration } from './hooks.js'
+import type { TranslationRef } from './i18n.js'
 
 /**
  * User role for plugin access control.
@@ -39,10 +40,14 @@ export interface PluginAccessControl {
 export interface PluginAuthTokenScope {
   /** Unique scope identifier (e.g., "mcp:read") */
   id: string
-  /** Human-readable label */
+  /** Human-readable label, shown when `labelKey` is absent or does not resolve */
   label: string
-  /** Optional description for UI */
+  /** Translation of the label. Resolve it with translateDeclaredText() */
+  labelKey?: TranslationRef
+  /** Optional description for UI, shown when `descriptionKey` is absent or does not resolve */
   description?: string
+  /** Translation of the description. Resolve it with translateDeclaredText() */
+  descriptionKey?: TranslationRef
   /** Whether this scope is checked by default */
   defaultChecked?: boolean
   /** Always granted: required at issuance and cannot be unticked in the UI */
@@ -583,6 +588,14 @@ function validatePurchasables(
   }
 }
 
+function isTranslationRef(value: unknown): value is TranslationRef {
+  if (!value || typeof value !== 'object') return false
+  const { namespace, key } = value as Record<string, unknown>
+  return (
+    typeof namespace === 'string' && namespace !== '' && typeof key === 'string' && key !== ''
+  )
+}
+
 const AUTH_TOKEN_ROUTE_METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE'])
 
 function validateAuthTokenRoutes(
@@ -731,6 +744,14 @@ function validateAuthTokens(
 
         if (scope.description !== undefined && typeof scope.description !== 'string') {
           errors.push('authTokens.kinds[].scopes[].description must be a string if provided')
+        }
+
+        for (const field of ['labelKey', 'descriptionKey'] as const) {
+          if (scope[field] !== undefined && !isTranslationRef(scope[field])) {
+            errors.push(
+              `authTokens.kinds[].scopes[].${field} must be { namespace, key } with non-empty strings if provided`
+            )
+          }
         }
 
         if (scope.defaultChecked !== undefined && typeof scope.defaultChecked !== 'boolean') {

@@ -1,6 +1,11 @@
 import type { Metadata } from 'next'
 import { clientPluginLoaders } from '@saas/config/plugins/client'
-import { registerPluginTranslations, type PluginTranslations } from '@saas/plugins-core'
+import {
+  registerPluginTranslations,
+  setPluginTranslationOverrides,
+  type PluginTranslations,
+} from '@saas/plugins-core'
+import { getPluginTranslationOverrides } from '@/lib/i18n/server'
 
 interface PageMatch {
   component: React.ComponentType<{ params: Record<string, string> }>
@@ -53,6 +58,7 @@ export async function loadPluginModule(
     const pluginModule = await loader()
     const translations = (pluginModule as { translations?: unknown }).translations
     if (translations && typeof translations === 'object') {
+      setPluginTranslationOverrides(await getPluginTranslationOverrides())
       registerPluginTranslations(pluginId, translations as PluginTranslations)
     }
 

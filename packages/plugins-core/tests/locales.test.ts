@@ -8,6 +8,9 @@ import {
   resolveDesignDefaultLocale,
   resolveLocale,
   setDefaultLocale,
+  setPluginTranslationOverrides,
+  subscribeToTranslations,
+  translateDeclaredText,
   translatePlugin,
 } from '../src/i18n/index.js'
 
@@ -77,5 +80,90 @@ describe('catalogs and active locale', () => {
     expect(getActiveLocale()).toBe('fr')
     expect(translatePlugin('locales-test', 'hello')).toBe('Bonjour')
     expect(translatePlugin('locales-test', 'only')).toBe('English only')
+  })
+})
+
+describe('translateDeclaredText', () => {
+  registerPluginTranslations('declared-test', {
+    en: { read: 'Read your notes', enOnly: 'English only' },
+    fr: { read: 'Lire vos notes', frOnly: 'Français seulement' },
+  })
+  const key = (k: string) => ({ namespace: 'declared-test', key: k })
+
+  it('resolves the key in the requested locale and in its language', () => {
+    expect(translateDeclaredText('Read', key('read'), 'fr')).toBe('Lire vos notes')
+    expect(translateDeclaredText('Read', key('read'), 'fr-CA')).toBe('Lire vos notes')
+    expect(translateDeclaredText('Read', key('read'), 'en')).toBe('Read your notes')
+  })
+
+  it('reads the active locale when no locale is given', () => {
+    setDefaultLocale('fr')
+    expect(translateDeclaredText('Read', key('read'))).toBe('Lire vos notes')
+  })
+
+  it('falls back to the default locale, then the base locale, then the plain text', () => {
+    setDefaultLocale('fr')
+    expect(translateDeclaredText('Fallback', key('frOnly'), 'de')).toBe('Français seulement')
+    expect(translateDeclaredText('Fallback', key('enOnly'), 'fr')).toBe('English only')
+    expect(translateDeclaredText('Fallback', key('missing'), 'fr')).toBe('Fallback')
+    expect(translateDeclaredText('Fallback', { namespace: 'unregistered', key: 'read' }, 'fr')).toBe('Fallback')
+  })
+
+  it('keeps a plain text without a key unchanged', () => {
+    expect(translateDeclaredText('Read your notes', undefined, 'fr')).toBe('Read your notes')
+    expect(translateDeclaredText(null, null, 'fr')).toBeNull()
+    expect(translateDeclaredText(undefined, key('missing'), 'fr')).toBeUndefined()
+  })
+})
+
+describe('setPluginTranslationOverrides', () => {
+  afterEach(() => {
+    setPluginTranslationOverrides(undefined)
+  })
+
+  it('rewords keys of a plugin catalog registered before or after, and keeps the others', () => {
+    registerPluginTranslations('before-test', {
+      en: { hello: 'Hello', bye: 'Bye' },
+      fr: { hello: 'Bonjour', bye: 'Au revoir' },
+    })
+    setPluginTranslationOverrides({
+      'before-test': { FR: { hello: 'Salut' } },
+      'after-test': { en: { title: 'Workshop' }, de: { title: 'Werkstatt' } },
+    })
+    registerPluginTranslations('after-test', { en: { title: 'Notes', body: 'Body' } })
+
+    expect(translatePlugin('before-test', 'hello', { locale: 'fr' })).toBe('Salut')
+    expect(translatePlugin('before-test', 'bye', { locale: 'fr' })).toBe('Au revoir')
+    expect(translatePlugin('before-test', 'hello', { locale: 'en' })).toBe('Hello')
+    expect(translatePlugin('after-test', 'title', { locale: 'en' })).toBe('Workshop')
+    expect(translatePlugin('after-test', 'title', { locale: 'de' })).toBe('Werkstatt')
+    expect(translatePlugin('after-test', 'body', { locale: 'en' })).toBe('Body')
+  })
+
+  it('restores the plugin texts when the overrides are removed', () => {
+    registerPluginTranslations('restore-test', { en: { hello: 'Hello' } })
+    setPluginTranslationOverrides({ 'restore-test': { en: { hello: 'Hi' } } })
+    expect(translatePlugin('restore-test', 'hello', { locale: 'en' })).toBe('Hi')
+
+    setPluginTranslationOverrides(undefined)
+    expect(translatePlugin('restore-test', 'hello', { locale: 'en' })).toBe('Hello')
+  })
+})
+
+describe('subscribeToTranslations', () => {
+  it('tells listeners when catalogs are registered or the overrides change, until unsubscribed', () => {
+    let calls = 0
+    const unsubscribe = subscribeToTranslations(() => {
+      calls += 1
+    })
+
+    registerPluginTranslations('listened-test', { en: { hello: 'Hello' } })
+    setPluginTranslationOverrides({ 'listened-test': { en: { hello: 'Hi' } } })
+    setPluginTranslationOverrides(undefined)
+    expect(calls).toBe(3)
+
+    unsubscribe()
+    registerPluginTranslations('listened-test', { en: { hello: 'Hello' } })
+    expect(calls).toBe(3)
   })
 })

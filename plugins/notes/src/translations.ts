@@ -76,6 +76,8 @@ const NOTES_EN_CATALOG = {
   'ui.edit.saving': 'Saving...',
   'ui.edit.saveChanges': 'Save Changes',
   'ui.edit.cancel': 'Cancel',
+  'scopes.read': 'Read your notes',
+  'scopes.write': 'Create, edit and delete your notes',
 } as const
 
 type NotesTranslationKey = keyof typeof NOTES_EN_CATALOG
@@ -162,6 +164,8 @@ export const translations: PluginTranslations = {
     'ui.edit.saving': 'Enregistrement...',
     'ui.edit.saveChanges': 'Enregistrer',
     'ui.edit.cancel': 'Annuler',
+    'scopes.read': 'Lire vos notes',
+    'scopes.write': 'Créer, modifier et supprimer vos notes',
   },
 }
 

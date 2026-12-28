@@ -8,6 +8,7 @@ import {
   type SupportedLocale,
 } from '@saas/plugins-core'
 import { loadMainAppDesign } from '@saas/config/main-app'
+import { getMainAppPluginId } from '@saas/config/plugins/client'
 import { LOCALE_COOKIE_NAME } from '@/lib/i18n/constants'
 import { registerSkeletonTranslations } from '@/lib/i18n/skeleton-catalog'
 import { isSafeMode } from '@/lib/server/safe-mode'
@@ -27,6 +28,57 @@ export async function getSkeletonTranslationOverrides(): Promise<PluginTranslati
   } catch {
     return undefined
   }
+}
+
+const checkedPluginOverrides = new WeakMap<
+  Record<string, PluginTranslations>,
+  Record<string, PluginTranslations>
+>()
+
+/**
+ * The overrides without the namespaces that have their own wording: the skeleton
+ * (`skeletonTranslations`) and the main app, which owns its catalog. Logged once per design.
+ */
+function withoutReservedNamespaces(
+  overrides: Record<string, PluginTranslations>
+): Record<string, PluginTranslations> {
+  const checked = checkedPluginOverrides.get(overrides)
+  if (checked) {
+    return checked
+  }
+  const reasons: Record<string, string> = {
+    skeleton: 'use skeletonTranslations',
+    [getMainAppPluginId()]: "edit the main app's own translations",
+  }
+  const allowed = { ...overrides }
+  for (const [namespace, reason] of Object.entries(reasons)) {
+    if (namespace in allowed) {
+      delete allowed[namespace]
+      console.error(`[main-app] Ignoring pluginTranslations["${namespace}"]: ${reason}`)
+    }
+  }
+  checkedPluginOverrides.set(overrides, allowed)
+  return allowed
+}
+
+/**
+ * Plugin wording overrides of the main-app design (`pluginTranslations`), by namespace.
+ * None in safe mode or when the design fails to load. The server registration and the
+ * client provider both read them here, so they apply the same overrides.
+ */
+export async function getPluginTranslationOverrides(): Promise<
+  Record<string, PluginTranslations> | undefined
+> {
+  if (isSafeMode()) {
+    return undefined
+  }
+  let overrides: Record<string, PluginTranslations> | undefined
+  try {
+    overrides = (await loadMainAppDesign()).pluginTranslations
+  } catch {
+    return undefined
+  }
+  return overrides && withoutReservedNamespaces(overrides)
 }
 
 /**

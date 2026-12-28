@@ -254,6 +254,45 @@ describe('validatePluginManifest', () => {
       expect(result.errors.some(e => e.includes('required must be a boolean'))).toBe(true)
     })
 
+    it('accepts translation keys on a scope label and description and rejects malformed ones', () => {
+      const scope: Record<string, unknown> = {
+        id: 'notes:read',
+        label: 'Read your notes',
+        labelKey: { namespace: 'notes', key: 'scopes.read' },
+        description: 'List and open notes',
+        descriptionKey: { namespace: 'notes', key: 'scopes.readDescription' },
+      }
+      const manifest = createBaseManifest({
+        authTokens: {
+          kinds: [{ id: 'integration', title: 'Integration tokens', scopes: [scope as never] }],
+        },
+      })
+
+      expect(validatePluginManifest(manifest).valid).toBe(true)
+
+      for (const value of ['scopes.read', { namespace: 'notes' }, { namespace: '', key: 'k' }, null]) {
+        for (const field of ['labelKey', 'descriptionKey']) {
+          const result = validatePluginManifest(
+            createBaseManifest({
+              authTokens: {
+                kinds: [
+                  {
+                    id: 'integration',
+                    title: 'Integration tokens',
+                    scopes: [{ ...scope, [field]: value } as never],
+                  },
+                ],
+              },
+            })
+          )
+          expect(result.valid).toBe(false)
+          expect(result.errors).toContain(
+            `authTokens.kinds[].scopes[].${field} must be { namespace, key } with non-empty strings if provided`
+          )
+        }
+      }
+    })
+
     it('accepts a kind page that is an app path and rejects any other value', () => {
       const kind: Record<string, unknown> = {
         id: 'integration',

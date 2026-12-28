@@ -4,12 +4,17 @@
  * Self-contained, like the API clients of the other plugins.
  */
 
+import type { TranslationRef } from '@saas/plugins-core'
+
 const MCP = '/api/v1/apps/mcp'
 
 export interface ConnectScope {
   id: string
   label: string
+  /** Translation of the label: resolve it with translateDeclaredText() */
+  labelKey: TranslationRef | null
   description: string | null
+  descriptionKey: TranslationRef | null
   required: boolean
   defaultChecked: boolean
 }

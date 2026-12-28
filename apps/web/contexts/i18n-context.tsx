@@ -16,6 +16,7 @@ import {
   registerPluginTranslations,
   setActiveLocale,
   setDefaultLocale,
+  setPluginTranslationOverrides,
   subscribeToLocale,
   translatePlugin,
   type PluginTranslations,
@@ -60,6 +61,8 @@ interface I18nProviderProps {
   initialLocale?: string
   /** Main-app design overrides of the skeleton catalog, resolved on the server. */
   skeletonTranslations?: PluginTranslations
+  /** Main-app design overrides of plugin catalogs, by namespace, resolved on the server. */
+  pluginTranslations?: Record<string, PluginTranslations>
   /** App default locale from the main-app design, applied before the first render. */
   defaultLocale?: SupportedLocale
 }
@@ -68,10 +71,13 @@ export function I18nProvider({
   children,
   initialLocale,
   skeletonTranslations,
+  pluginTranslations,
   defaultLocale,
 }: I18nProviderProps): React.ReactElement {
   // Built-in strings are needed during server rendering and the first client render.
   useState(() => registerSkeletonTranslations(skeletonTranslations))
+  // Merged into the plugin catalogs whether they are registered before or after
+  useState(() => setPluginTranslationOverrides(pluginTranslations))
   // The server already resolved the locale: adopt it so that hydration renders the same language.
   const [locale, setLocaleState] = useState<string>(() => {
     if (defaultLocale) {
