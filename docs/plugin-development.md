@@ -1295,7 +1295,7 @@ Register through the `hooks` argument: the shared `hookRegistry` skips the capab
 
 | Hook | Payload | Notes |
 |------|---------|-------|
-| `app:boot` | `{ active: string[], quarantined: { pluginId, error }[] }` | Awaited. Fired after plugin boot completes. |
+| `app:boot` | `{ active: string[], quarantined: { pluginId, error }[] }` | Awaited. Fired once, after every plugin's `register()` has run and its routes are mounted, before the server accepts requests. A listener added in `register()` receives it. `quarantined` includes the plugins quarantined while mounting. |
 | `app:ready` | `{}` | Awaited. App is ready to accept requests. |
 | `app:shutdown` | `{}` | Awaited. App is shutting down. |
 

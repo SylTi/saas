@@ -69,7 +69,7 @@ export function detachActionHandler(
       try {
         await handler(...args)
       } catch (error) {
-        // Not the logger service: it is not set yet when the 'app:boot' handlers run
+        // Not the logger service: it is not set yet while the providers boot
         const logger = await app.container.make('logger')
         logger.error({ err: error, pluginId, hook }, 'Plugin action handler failed')
       }

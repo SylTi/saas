@@ -94,6 +94,9 @@ export interface PluginBootResult {
  * Plugin Boot Service.
  */
 export default class PluginBootService {
+  /** 'app:boot' payload of the last boot. mountRoutes() moves the plugins it quarantines. */
+  private appBootPayload: Pick<PluginBootResult, 'active' | 'quarantined'> | null = null
+
   /**
    * Boot all registered plugins.
    * This is called during application startup.
@@ -123,6 +126,7 @@ export default class PluginBootService {
 
     if (manifests.size === 0) {
       console.log('[PluginBootService] No plugins found')
+      this.appBootPayload = { active: [], quarantined: [] }
       return result
     }
 
@@ -262,6 +266,7 @@ export default class PluginBootService {
       `[PluginBootService] Boot complete: ${result.active.length} active, ${result.quarantined.length} quarantined`
     )
 
+    this.appBootPayload = { active: [...result.active], quarantined: [...result.quarantined] }
     return result
   }
 
@@ -612,9 +617,27 @@ export default class PluginBootService {
     }
     this.emitQuarantineEvents(quarantined)
 
+    if (this.appBootPayload) {
+      const ids = new Set(quarantined.map(({ pluginId }) => pluginId))
+      const { active } = this.appBootPayload
+      this.appBootPayload.active = active.filter((pluginId) => !ids.has(pluginId))
+      this.appBootPayload.quarantined.push(...quarantined)
+    }
+
     logger.info(`[PluginBootService] Mounted routes for ${mounted} plugins`)
 
     return { mounted, warnings }
+  }
+
+  /**
+   * Fire 'app:boot' with the plugins active and quarantined at the end of startup.
+   * Call it once routes are mounted: plugins add their listeners in register(), which
+   * mountRoutes() calls. Does nothing if the boot did not complete.
+   */
+  async emitAppBoot(): Promise<void> {
+    if (this.appBootPayload) {
+      await hookRegistry.doAction('app:boot', this.appBootPayload)
+    }
   }
 }
 
