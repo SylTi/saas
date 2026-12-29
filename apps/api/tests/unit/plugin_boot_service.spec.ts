@@ -458,6 +458,49 @@ test.group('PluginBootService isolation', (group) => {
     assert.lengthOf(pluginRouteMounter.getAllRoutes(), 0)
   })
 
+  test('app:boot reaches the listeners added in register() and reports mount quarantines', async ({
+    assert,
+  }) => {
+    const routesCapability = { capability: 'app:routes', reason: 'Routes' } as const
+    const received: unknown[] = []
+    install([
+      mainApp(),
+      plugin(
+        'listener',
+        { requestedCapabilities: [routesCapability] },
+        {
+          register: (context: unknown) => {
+            const { hooks } = context as ServerPluginContext
+            hooks.registerAction('app:boot', (payload) => {
+              received.push(payload)
+            })
+          },
+        }
+      ),
+      plugin(
+        'broken',
+        { requestedCapabilities: [routesCapability] },
+        {
+          register: () => {
+            throw new Error('register failure')
+          },
+        }
+      ),
+    ])
+    const service = new PluginBootService()
+    await service.boot()
+    await service.mountRoutes()
+
+    await service.emitAppBoot()
+
+    assert.deepEqual(received, [
+      {
+        active: ['test-app', 'listener'],
+        quarantined: [{ pluginId: 'broken', error: 'register failure' }],
+      },
+    ])
+  })
+
   test('a declared table that is not tenant-scoped stops the boot in production', async ({
     assert,
   }) => {

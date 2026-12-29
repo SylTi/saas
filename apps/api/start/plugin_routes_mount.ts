@@ -8,7 +8,8 @@
  * The AdonisJS lifecycle is:
  * 1. Provider register
  * 2. Provider boot <- plugins are registered and capabilities granted here
- * 3. Preloads (kernel.ts, then this file) <- routes are mounted here
+ * 3. Preloads (kernel.ts, then this file) <- plugins' register() runs, routes are mounted
+ *    and 'app:boot' is fired here
  * 4. Ready
  *
  * If we try to mount routes during boot, the named middleware don't exist yet.
@@ -34,4 +35,7 @@ if (nodeEnv !== 'test' || bootInTests) {
   }
 
   logger.info(`[PluginRouteMount] Successfully mounted routes for ${mounted} plugins`)
+
+  // After register(), where plugins add their 'app:boot' listeners
+  await pluginBootService.emitAppBoot()
 }

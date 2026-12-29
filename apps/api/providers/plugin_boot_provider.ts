@@ -69,12 +69,7 @@ export default class PluginBootProvider {
         },
         'Plugin system boot completed'
       )
-
-      // Emit lifecycle hook (awaited — plugins may need to initialize)
-      await hookRegistry.doAction('app:boot', {
-        active: result.active,
-        quarantined: result.quarantined,
-      })
+      // 'app:boot' is fired by start/plugin_routes_mount.ts, once plugins have registered
     } catch (error) {
       await this.handleFatalBootError(error, nodeEnv, logger)
     }

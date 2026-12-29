@@ -81,7 +81,8 @@ test.group('PluginBootProvider', (group) => {
     await createProvider().boot()
 
     assert.isFalse(exitStub.called)
-    assert.isTrue(hookStub.calledOnceWith('app:boot', { active: ['notes'], quarantined }))
+    // Fired by the routes preload, once plugins have registered their listeners
+    assert.isFalse(hookStub.called)
   })
 
   test('does not exit on a fatal error in test mode', async ({ assert }) => {
