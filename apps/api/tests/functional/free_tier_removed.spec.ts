@@ -169,13 +169,7 @@ for (const [state, removeFreeTier] of Object.entries(FREE_TIER_REMOVALS)) {
         manifest: { ...manifest, tier: 'B', requestedCapabilities: [] },
         deps: {
           hasCapability: () => true,
-          getRequestScope: () => ({
-            tenantId: tenant.id,
-            actorUserId: 1,
-            actorRole: 'member',
-            requestIp: null,
-            requestUserAgent: null,
-          }),
+          getTenantId: () => tenant.id,
         },
       })
 

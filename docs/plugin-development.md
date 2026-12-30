@@ -548,8 +548,9 @@ Keep the handler short. It holds a database connection until it ends, and one AP
 | `core.forRequest(ctx).notifications`: the recipient must be a member of the tenant | `core.forRequest(ctx).resources` (`getRegisteredTypes()` works) |
 | `audit.record(ctx, ...)`: the actor is the plugin | `authTokens` |
 | `featurePolicy`, `entitlements` | |
+| `billing.getSubscription(ctx)`: the plan of the tenant of the request | `billing.listPurchasables()`, `billing.createPurchaseCheckout()` (`E_BILLING_UNTRUSTED_CONTEXT`) |
 
-The usual capabilities still apply: a facade without its capability is `null`, and `ctx.tenantDb` needs `app:db:read` or `app:db:write`. `billing` refuses public routes with `E_BILLING_UNTRUSTED_CONTEXT`. If you let a `PluginActorRequiredError` propagate, the host answers `403` with `E_PLUGIN_ACTOR_REQUIRED`.
+The usual capabilities still apply: a facade without its capability is `null`, and `ctx.tenantDb` needs `app:db:read` or `app:db:write`. Anyone can call a public route, and the tenant is the one the request names: return only what the visitor may know, such as "this workspace cannot accept quotes right now" rather than its plan. If you let a `PluginActorRequiredError` propagate, the host answers `403` with `E_PLUGIN_ACTOR_REQUIRED`.
 
 On a `tenantless` route every facade is `null` and `audit` throws.
 
@@ -750,7 +751,7 @@ The command loads the plugins and calls `register()`, but does not fire `app:boo
 
 ## Billing (Subscription Tier and One-off Purchases)
 
-`register()` receives a `billing` service (`PluginBillingService` from `@saas/plugins-core`). Request-scoped methods only accept the `ctx` the host passes to your route handler; a hand-built context is rejected (`E_BILLING_UNTRUSTED_CONTEXT`). Errors are `PluginBillingError`s; if you let one propagate, the host answers with its HTTP status and `{ error, message }`.
+`register()` receives a `billing` service (`PluginBillingService` from `@saas/plugins-core`). Request-scoped methods only accept a `ctx` the host issued; a hand-built context is rejected (`E_BILLING_UNTRUSTED_CONTEXT`). Errors are `PluginBillingError`s; if you let one propagate, the host answers with its HTTP status and `{ error, message }`.
 
 ### Reading the tenant's plan (`app:billing:read`)
 
@@ -764,6 +765,10 @@ routes.get('/limits', async (ctx) => {
 ```
 
 `source: 'default'` means the tenant has no active, unexpired subscription and is on the host free tier, or on "No plan" (also `isFree: true`, slug `free`, level 0) when the administrator removed the free tier. Map tier slugs (or `level`) to your plugin's plans in your own config.
+
+Reading the plan acts for nobody, so `getSubscription()` also accepts the contexts without a signed-in user: a [public tenant route](#public-tenant-routes), a [background job](#background-jobs-appjobs) and the `ctx` that `platformDb.tenantTransaction()` passes to its callback. It reads the plan of the tenant the host bound to that context, never another one. A `tenantless` route has no tenant, so there it throws `E_BILLING_UNTRUSTED_CONTEXT`; open a `platformDb.tenantTransaction()` and pass its `ctx` instead.
+
+Everything under `app:billing:purchase` (`listPurchasables()`, `createPurchaseCheckout()`) acts for a buyer, so it needs the context of a private route with a signed-in member, and throws `E_BILLING_UNTRUSTED_CONTEXT` anywhere else.
 
 ### Selling one-off purchases (`app:billing:purchase`)
 

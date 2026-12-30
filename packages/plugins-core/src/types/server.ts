@@ -480,12 +480,18 @@ export type PluginPurchaseRefundedHandler = (
 
 /**
  * Billing service passed to plugin register().
- * Request-scoped methods only accept the host-issued route context.
+ * Request-scoped methods only accept a context the host issued.
  */
 export interface PluginBillingService {
-  /** Requires "app:billing:read". */
+  /**
+   * Requires "app:billing:read". Plan of the tenant of the context: a private route, and also a
+   * public tenant route, a job or `platformDb.tenantTransaction()`, which have no signed-in user.
+   */
   getSubscription(ctx: PluginHttpContext): Promise<PluginTenantSubscriptionDTO>
-  /** Requires "app:billing:purchase". Active offers for the configured provider. */
+  /**
+   * Requires "app:billing:purchase" and a private route context with a signed-in member, like
+   * createPurchaseCheckout(). Active offers for the configured provider.
+   */
   listPurchasables(ctx: PluginHttpContext): Promise<PluginPurchasableOfferDTO[]>
   /** Requires "app:billing:purchase" and the caller's billing-manage permission. */
   createPurchaseCheckout(

@@ -28,6 +28,7 @@ import {
 } from '#services/plugin_purchases/purchase_handler_registry'
 import {
   getTrustedPluginRequestScope,
+  getTrustedPluginTenantId,
   type TrustedPluginRequestScope,
 } from '#services/plugins/routes_registrar'
 import { isValidReturnUrl } from '#utils/return_url'
@@ -70,6 +71,7 @@ type PaymentGateway = Pick<PaymentService, 'providerName' | 'createPurchaseCheck
 export type PluginBillingDeps = {
   hasCapability: (pluginId: string, capability: string) => boolean
   getRequestScope: (ctx: unknown) => TrustedPluginRequestScope | null
+  getTenantId: (ctx: unknown) => number | null
   resolveSubscription: (tenantId: number) => Promise<ResolvedTenantSubscription>
   listActivePrices: (pluginId: string, provider: string) => Promise<PluginPurchasablePrice[]>
   findActivePrice: (
@@ -88,6 +90,7 @@ export type PluginBillingDeps = {
 const defaultDeps: PluginBillingDeps = {
   hasCapability: (pluginId, capability) => pluginRegistry.hasCapability(pluginId, capability),
   getRequestScope: getTrustedPluginRequestScope,
+  getTenantId: getTrustedPluginTenantId,
   resolveSubscription: resolveTenantSubscription,
   listActivePrices: (pluginId, provider) =>
     PluginPurchasablePrice.listActiveForPlugin(pluginId, provider),
@@ -116,10 +119,17 @@ class DefaultPluginBillingService implements PluginBillingService {
     this.purchasables = new Map((manifest.purchasables ?? []).map((item) => [item.sku, item]))
   }
 
+  /** Reading the plan acts for nobody: public tenant routes, jobs and tenant transactions may */
   async getSubscription(ctx: PluginHttpContext): Promise<PluginTenantSubscriptionDTO> {
     this.requireCapability(READ_CAPABILITY)
-    const scope = this.requireScope(ctx)
-    const { tier, subscription } = await this.deps.resolveSubscription(scope.tenantId)
+    const tenantId = this.deps.getTenantId(ctx)
+    if (tenantId === null) {
+      throw new PluginBillingError(
+        'E_BILLING_UNTRUSTED_CONTEXT',
+        'Reading the plan requires a host-issued context that acts for a tenant'
+      )
+    }
+    const { tier, subscription } = await this.deps.resolveSubscription(tenantId)
 
     return {
       tier: {
@@ -211,7 +221,7 @@ class DefaultPluginBillingService implements PluginBillingService {
     if (!scope) {
       throw new PluginBillingError(
         'E_BILLING_UNTRUSTED_CONTEXT',
-        'Billing operations require the host-issued plugin route context'
+        'Purchases require the host-issued context of a signed-in tenant member'
       )
     }
     return scope
