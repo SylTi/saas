@@ -10,6 +10,7 @@ import {
   type PluginHttpContext,
   type PluginManifest,
   type PluginStateService,
+  type PluginTenantSubscriptionDTO,
 } from '@saas/plugins-core'
 import DiscountCode from '#models/discount_code'
 import DiscountCodeUsage from '#models/discount_code_usage'
@@ -84,12 +85,12 @@ await mountPluginFixture(manifest, async (context) => {
   await context.routes.post(
     '/public/:tenantId/probe',
     async (ctx) => {
-      await probe(ctx.tenantDb as TransactionClientContract)
+      await probe(ctx.tenantDb as TransactionClientContract, ctx)
       ;(ctx as unknown as HttpContext).response.noContent()
     },
     { public: true }
   )
-  context.jobs.register('probe', (job) => probe(job.tenantDb as TransactionClientContract))
+  context.jobs.register('probe', (job) => probe(job.tenantDb as TransactionClientContract, job))
 })
 
 /** Core tables whose policies give the system identity access to every tenant */
@@ -390,6 +391,44 @@ test.group('Plugin work without a user stays in its tenant', (group) => {
 
       assert.equal(plan, `free of tenant ${own.tenant.id}`)
     })
+
+  test('billing.getSubscription() from a {$self} reads the plan of its own tenant only')
+    .with(['public route', 'job'])
+    .run(async ({ assert }, entryPoint) => {
+      const expiresAt = DateTime.now().plus({ days: 30 }).startOf('second')
+      await adminDb()
+        .from('subscriptions')
+        .where('tenant_id', own.tenant.id)
+        .update({ expires_at: expiresAt.toJSDate() })
+      await adminDb()
+        .from('subscriptions')
+        .where('tenant_id', other.tenant.id)
+        .update({ expires_at: expiresAt.plus({ days: 30 }).toJSDate() })
+      let plan: PluginTenantSubscriptionDTO | null = null
+
+      await run(entryPoint, async (tenantDb, ctx) => {
+        await useRuntimeRole(tenantDb)
+        plan = await billing.getSubscription(ctx!)
+      })
+
+      assert.equal(plan!.source, 'subscription')
+      assert.equal(DateTime.fromISO(plan!.expiresAt!).toMillis(), expiresAt.toMillis())
+    })
+
+  test('billing.getSubscription() refuses a hand-built context naming another tenant', async ({
+    assert,
+  }) => {
+    let code: unknown = null
+
+    await run('public route', async () => {
+      const forged: PluginHttpContext = {
+        plugin: { id: PLUGIN_ID, tenantId: other.tenant.id, grantedCapabilities: [] },
+      }
+      code = await billing.getSubscription(forged).catch((error) => error.code)
+    })
+
+    assert.equal(code, 'E_BILLING_UNTRUSTED_CONTEXT')
+  })
 
   test('{service} on a private route leaves its parallel queries to the signed-in user')
     .with([

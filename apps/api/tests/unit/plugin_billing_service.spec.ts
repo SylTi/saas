@@ -21,6 +21,10 @@ const SCOPE: TrustedPluginRequestScope = {
 }
 
 const CTX: PluginHttpContext = { tenant: { id: 5 }, auth: { user: { id: 21 } } }
+/** Context the host issued for a public tenant route, a job or a tenant transaction */
+const TENANT_ONLY_CTX: PluginHttpContext = {
+  plugin: { id: 'shop', tenantId: 7, grantedCapabilities: [] },
+}
 const CHECKOUT = {
   sku: 'credits-500',
   successUrl: 'http://localhost:3000/apps/shop?purchase=ok',
@@ -67,6 +71,12 @@ test.group('Plugin billing service', (group) => {
     deps = {
       hasCapability: (_pluginId, capability) => granted.has(capability),
       getRequestScope: (ctx) => (ctx === CTX ? SCOPE : null),
+      getTenantId: (ctx) =>
+        ctx === CTX
+          ? SCOPE.tenantId
+          : ctx === TENANT_ONLY_CTX
+            ? TENANT_ONLY_CTX.plugin!.tenantId!
+            : null,
       resolveSubscription: sandbox.stub().resolves({
         tier: { slug: 'pro', name: 'Pro', level: 2, isFree: false },
         subscription: { expiresAt: DateTime.fromISO('2027-01-01T00:00:00.000Z', { zone: 'utc' }) },
@@ -151,6 +161,30 @@ test.group('Plugin billing service', (group) => {
       'E_BILLING_UNTRUSTED_CONTEXT'
     )
     assert.isTrue((deps.resolveSubscription as sinon.SinonStub).notCalled)
+  })
+
+  test('getSubscription reads the plan of the trusted tenant of a context without a user', async ({
+    assert,
+  }) => {
+    const subscription = await createService().getSubscription(TENANT_ONLY_CTX)
+
+    assert.equal(subscription.tier.slug, 'pro')
+    assert.isTrue((deps.resolveSubscription as sinon.SinonStub).calledOnceWith(7))
+  })
+
+  test('purchase methods still require a signed-in member', async ({ assert }) => {
+    await assertBillingError(
+      assert,
+      createService().listPurchasables(TENANT_ONLY_CTX),
+      'E_BILLING_UNTRUSTED_CONTEXT'
+    )
+    await assertBillingError(
+      assert,
+      createService().createPurchaseCheckout(TENANT_ONLY_CTX, CHECKOUT),
+      'E_BILLING_UNTRUSTED_CONTEXT'
+    )
+    assert.isTrue((deps.listActivePrices as sinon.SinonStub).notCalled)
+    assert.isTrue(createPurchaseCheckout.notCalled)
   })
 
   test('listPurchasables joins active prices with declared SKUs only', async ({ assert }) => {

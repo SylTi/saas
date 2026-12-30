@@ -255,6 +255,7 @@ test.group('Plugin billing - tenant subscription', (group) => {
                   requestUserAgent: null,
                 }
               : null,
+          getTenantId: (candidate) => (candidate === ctx ? tenantId : null),
         },
       }),
     }

@@ -2,13 +2,17 @@ import { test } from '@japa/runner'
 import request from 'supertest'
 import type { HttpContext } from '@adonisjs/core/http'
 import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
+import { DateTime } from 'luxon'
 import {
   PluginTenantDisabledError,
   hookRegistry,
   pluginRegistry,
+  type PluginBillingService,
   type PluginManifest,
   type PluginPlatformDb,
 } from '@saas/plugins-core'
+import Subscription from '#models/subscription'
+import SubscriptionTier from '#models/subscription_tier'
 import type Tenant from '#models/tenant'
 import { truncateAllTables } from '../bootstrap.js'
 import { mountPluginFixture, setPluginEnabled } from './helpers/plugin_fixtures.js'
@@ -26,6 +30,7 @@ const manifest: PluginManifest = {
     { capability: 'app:routes', reason: 'Test' },
     { capability: 'app:db:write', reason: 'Test' },
     { capability: 'core:db:platform', reason: 'Test' },
+    { capability: 'app:billing:read', reason: 'Test' },
   ],
   tables: [{ name: TABLE, hasTenantId: true }],
 }
@@ -44,10 +49,13 @@ await adminDb().rawQuery(
 await adminDb().rawQuery('SELECT app.apply_tenant_rls(to_regclass(quote_ident(?)))', [TABLE])
 
 let platform!: PluginPlatformDb
+let billing!: PluginBillingService
 const audited: unknown[] = []
 
-await mountPluginFixture(manifest, async ({ routes, platformDb, audit }) => {
+await mountPluginFixture(manifest, async (context) => {
+  const { routes, platformDb, audit } = context
   platform = platformDb!
+  billing = context.billing!
 
   // A tenantless route that finds its tenant in the request, like an OAuth token endpoint
   await routes.post(
@@ -73,6 +81,26 @@ await mountPluginFixture(manifest, async ({ routes, platformDb, audit }) => {
         const code = error instanceof PluginTenantDisabledError ? error.code : String(error)
         ;(ctx as unknown as HttpContext).response.forbidden({ error: code })
       }
+    },
+    { public: true, tenantless: true }
+  )
+
+  await routes.post(
+    '/public/plan',
+    async (ctx) => {
+      const { tenantId } = (ctx as unknown as HttpContext).request.body()
+      const plan = await platform.tenantTransaction(tenantId, (_tenantDb, txCtx) =>
+        billing.getSubscription(txCtx)
+      )
+      ;(ctx as unknown as HttpContext).response.ok({ plan })
+    },
+    { public: true, tenantless: true }
+  )
+  await routes.post(
+    '/public/plan-without-tenant',
+    async (ctx) => {
+      const plan = await billing.getSubscription(ctx)
+      ;(ctx as unknown as HttpContext).response.ok({ plan })
     },
     { public: true, tenantless: true }
   )
@@ -144,5 +172,33 @@ test.group('Tier C tenant transactions', (group) => {
       assert.equal(response.body.error, 'E_PLUGIN_TENANT_DISABLED', String(tenantId))
     }
     assert.lengthOf(await adminDb().from(TABLE).select('id'), 0)
+  })
+
+  test('billing.getSubscription() reads the plan of the transaction tenant only', async ({
+    assert,
+  }) => {
+    const tier = await SubscriptionTier.findByOrFail('slug', 'tier2')
+    const expiresAt = DateTime.now().plus({ days: 30 }).startOf('second')
+    await Subscription.createForTenant(tenant.id, tier.id, expiresAt)
+    await Subscription.createForTenant(other.id, tier.id, expiresAt.plus({ days: 30 }))
+
+    const response = await request(BASE_URL)
+      .post(`/api/v1/apps/${PLUGIN_ID}/public/plan`)
+      .send({ tenantId: tenant.id })
+      .expect(200)
+
+    assert.equal(response.body.plan.tier.slug, 'tier2')
+    assert.equal(response.body.plan.source, 'subscription')
+    assert.equal(DateTime.fromISO(response.body.plan.expiresAt).toMillis(), expiresAt.toMillis())
+  })
+
+  test('billing.getSubscription() refuses the context of a tenantless route', async ({
+    assert,
+  }) => {
+    const response = await request(BASE_URL)
+      .post(`/api/v1/apps/${PLUGIN_ID}/public/plan-without-tenant`)
+      .expect(403)
+
+    assert.equal(response.body.error, 'E_BILLING_UNTRUSTED_CONTEXT')
   })
 })
